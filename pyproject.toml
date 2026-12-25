@@ -13,6 +13,7 @@ dependencies = [
   "tree-sitter>=0.25,<0.28",
   "tree-sitter-go>=0.25,<0.26",
   "tree-sitter-ruby>=0.23,<0.24",
+  "sqlglot>=30.41,<31",
   "z3-solver>=4.13,<6",
 ]
 
