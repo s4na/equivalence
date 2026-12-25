@@ -92,17 +92,35 @@ type conn struct {
 	transaction *Log
 }
 
+// A connection can fail before a statement reaches the driver. An empty
+// error marker distinguishes that failure from a request that used no SQL.
+func connectionResult(ctx context.Context, err error) error {
+	if err != nil {
+		log, _ := ctx.Value(logKey{}).(*Log)
+		log.record("", nil, true)
+	}
+	return err
+}
+
 func (c connector) Connect(ctx context.Context) (driver.Conn, error) {
 	raw, err := c.Connector.Connect(ctx)
 	if err != nil {
-		return nil, err
+		return nil, connectionResult(ctx, err)
 	}
 	mysql, ok := raw.(mysqlConn)
 	if !ok {
 		raw.Close()
-		return nil, errors.New("unsupported connection for MySQL tracing")
+		return nil, connectionResult(ctx, errors.New("unsupported connection for MySQL tracing"))
 	}
 	return &conn{mysqlConn: mysql}, nil
+}
+
+func (c *conn) Ping(ctx context.Context) error {
+	return connectionResult(ctx, c.mysqlConn.Ping(ctx))
+}
+
+func (c *conn) ResetSession(ctx context.Context) error {
+	return connectionResult(ctx, c.mysqlConn.ResetSession(ctx))
 }
 
 // database/sql serializes driver calls on one connection. Keep the BeginTx

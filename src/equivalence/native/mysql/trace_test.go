@@ -2,6 +2,7 @@ package sqltrace
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"io"
@@ -86,5 +87,52 @@ func TestQueryRows(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type failingConnector struct {
+	driver.Connector
+	err error
+}
+
+func (c failingConnector) Connect(context.Context) (driver.Conn, error) {
+	return nil, c.err
+}
+
+func TestConnectionFailure(t *testing.T) {
+	failure := errors.New("connection failed")
+	db := sql.OpenDB(Wrap(failingConnector{err: failure}))
+	defer db.Close()
+	ctx, log := Capture(context.Background())
+	if _, err := db.QueryContext(ctx, "SELECT 1"); err != failure {
+		t.Fatalf("QueryContext returned %v, want connection failure", err)
+	}
+	got := log.Statements()
+	if len(got) != 1 || !got[0].Error || got[0].SQL != "" {
+		t.Fatalf("expected one failed observation without SQL: %+v", got)
+	}
+}
+
+type sessionConn struct {
+	mysqlConn
+	err error
+}
+
+func (c sessionConn) Ping(context.Context) error         { return c.err }
+func (c sessionConn) ResetSession(context.Context) error { return c.err }
+
+func TestSessionErrors(t *testing.T) {
+	ctx, log := Capture(context.Background())
+	c := &conn{mysqlConn: sessionConn{}}
+	if c.Ping(ctx) != nil || c.ResetSession(ctx) != nil || len(log.Statements()) != 0 {
+		t.Fatal("successful connection checks should not add SQL")
+	}
+	c.mysqlConn = sessionConn{err: driver.ErrBadConn}
+	if c.Ping(ctx) != driver.ErrBadConn || c.ResetSession(ctx) != driver.ErrBadConn {
+		t.Fatal("connection errors must reach database/sql")
+	}
+	got := log.Statements()
+	if len(got) != 2 || !got[0].Error || !got[1].Error {
+		t.Fatalf("expected both connection failures to be recorded: %+v", got)
 	}
 }
