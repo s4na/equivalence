@@ -15,7 +15,11 @@ func (s *store) prices(_ http.ResponseWriter, r *http.Request, m member) (any, e
 	}
 	var revision, published int64
 	err := s.db.QueryRowContext(r.Context(), "SELECT revision, published FROM catalog_state WHERE id=1").Scan(&revision, &published)
-	return map[string]int64{"revision": revision, "published": published}, err
+	t := traceFor(r.Context())
+	return map[string]int64{
+		"revision":  from(t, "revision", revision, "catalog_state.revision"),
+		"published": from(t, "published", published, "catalog_state.published"),
+	}, err
 }
 
 func (s *store) updatePrice(w http.ResponseWriter, r *http.Request, m member) (any, error) {
@@ -28,6 +32,8 @@ func (s *store) updatePrice(w http.ResponseWriter, r *http.Request, m member) (a
 	}
 	price, valid := jsonInt(w, r, "price", 100000)
 	ctx := r.Context()
+	t := traceFor(ctx)
+	t.number("id", id, true)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -48,8 +54,12 @@ func (s *store) updatePrice(w http.ResponseWriter, r *http.Request, m member) (a
 	if err != nil {
 		return nil, err
 	}
+	t.number("price", price, valid)
 	if !valid {
 		return nil, problem{422, "price"}
+	}
+	if t != nil {
+		t.Steps["price.previous"] = current
 	}
 	if price != current {
 		if _, err := tx.ExecContext(ctx, "UPDATE products SET price=? WHERE id=?", price, id); err != nil {
@@ -63,5 +73,8 @@ func (s *store) updatePrice(w http.ResponseWriter, r *http.Request, m member) (a
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return map[string]any{"id": id, "price": price, "revision": revision}, nil
+	return map[string]any{
+		"id": id, "price": from(t, "price", price, "price"),
+		"revision": from(t, "revision", revision, "catalog_state.revision", "price.previous", "price"),
+	}, nil
 }

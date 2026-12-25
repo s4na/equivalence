@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"log"
 	"mime"
@@ -26,6 +27,8 @@ type store struct {
 }
 
 func main() {
+	trace := flag.Bool("trace", false, "run local requests from standard input")
+	flag.Parse()
 	password, err := os.ReadFile(os.Getenv("DB_PASSWORD_FILE"))
 	if err != nil {
 		log.Fatal("cannot read the database password")
@@ -44,12 +47,23 @@ func main() {
 		log.Fatal("invalid Redis configuration")
 	}
 	opts.ContextTimeoutEnabled = true
+	if *trace {
+		connector = traceConnector{connector}
+	}
 	s := store{
 		db:        sql.OpenDB(connector),
 		redis:     redis.NewClient(opts),
 		searchURL: strings.TrimSuffix(os.Getenv("SEARCH_URL"), "/") + "/" + cfg.DBName + "/_search",
 	}
 	s.db.SetMaxOpenConns(10)
+	if *trace {
+		defer s.db.Close()
+		defer s.redis.Close()
+		if err := traceRequests(s.routes(), os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	server := http.Server{
 		Addr: ":8080", Handler: s.routes(),
 		ReadTimeout: 5 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second,
@@ -107,11 +121,14 @@ func jsonInt(w http.ResponseWriter, r *http.Request, field string, limit int) (i
 }
 
 func (s *store) identify(r *http.Request, allowGuest bool) (member, error) {
+	t := traceFor(r.Context())
 	ids := r.Header.Values("X-Member-Id")
 	if allowGuest && len(ids) == 0 {
+		t.number("member_id", 0, false)
 		return member{}, nil
 	}
 	id, ok := positiveInt(r.Header.Get("X-Member-Id"), 2147483647)
+	t.number("member_id", id, ok && len(ids) == 1)
 	if !ok || len(ids) != 1 {
 		return member{}, problem{401, "member"}
 	}
@@ -119,6 +136,9 @@ func (s *store) identify(r *http.Request, allowGuest bool) (member, error) {
 	err := s.db.QueryRowContext(r.Context(), "SELECT tier FROM members WHERE id = ?", id).Scan(&m.tier)
 	if errors.Is(err, sql.ErrNoRows) {
 		return member{}, problem{401, "member"}
+	}
+	if t != nil && err == nil {
+		t.Steps["member.tier"] = m.tier
 	}
 	return m, err
 }

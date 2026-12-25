@@ -67,9 +67,19 @@ func (s *store) products(w http.ResponseWriter, r *http.Request, m member) (any,
 	if err != nil {
 		return nil, err
 	}
+	t := traceFor(r.Context())
+	if t != nil {
+		t.Params["q"], t.Params["category"] = params.Query, params.Category
+		t.Params["size"], t.Params["ruling"] = params.Size, params.Ruling
+		t.Params["sort"], t.Params["in_stock"] = params.Sort, params.InStock
+		t.Params["page"], t.Params["per_page"] = params.Page, params.PerPage
+	}
 	hits, status, err := s.lookup(r.Context(), params)
 	if err != nil {
 		return nil, err
+	}
+	if t != nil {
+		t.Steps["catalog"] = map[string]any{"ids": hits.IDs, "total": hits.Total}
 	}
 	items, err := s.hydrate(r.Context(), m.id, hits.IDs)
 	if err != nil {
@@ -78,8 +88,16 @@ func (s *store) products(w http.ResponseWriter, r *http.Request, m member) (any,
 	if len(items) != len(hits.IDs) {
 		return nil, errors.New("search index and catalog disagree")
 	}
+	if t != nil {
+		t.Steps["products"] = items
+	}
 	w.Header().Set("X-Cache", status)
-	return map[string]any{"items": items, "total": hits.Total, "page": params.Page, "per_page": params.PerPage}, nil
+	return map[string]any{
+		"items":    from(t, "items", items, "catalog.ids", "products"),
+		"total":    from(t, "total", hits.Total, "catalog.total"),
+		"page":     from(t, "page", params.Page, "page"),
+		"per_page": from(t, "per_page", params.PerPage, "per_page"),
+	}, nil
 }
 
 // Cache only ordered IDs and the total. Favorites always come from MySQL.
@@ -93,7 +111,18 @@ func (s *store) lookup(ctx context.Context, p searchParams) (results, string, er
 		return results{}, "", err
 	}
 	key := fmt.Sprintf("search:%d:%x", published, sha256.Sum256(input))
+	t := traceFor(ctx)
+	if t != nil {
+		key = t.prefix + key
+	}
 	raw, err := s.redis.Get(ctx, key).Bytes()
+	if t != nil && (err == nil || errors.Is(err, redis.Nil)) {
+		outcome := "MISS"
+		if err == nil {
+			outcome = "HIT"
+		}
+		t.Steps["redis"] = map[string]any{"published": published, "outcome": outcome}
+	}
 	if err == nil {
 		var hits results
 		err = json.Unmarshal(raw, &hits)
@@ -110,7 +139,11 @@ func (s *store) lookup(ctx context.Context, p searchParams) (results, string, er
 	if err != nil {
 		return results{}, "", err
 	}
-	return hits, "MISS", s.redis.Set(ctx, key, data, time.Minute).Err()
+	const ttl = time.Minute
+	if t != nil {
+		t.Steps["redis.ttl"] = ttl.Seconds()
+	}
+	return hits, "MISS", s.redis.Set(ctx, key, data, ttl).Err()
 }
 
 type clause map[string]any
@@ -171,6 +204,10 @@ func (s *store) search(ctx context.Context, p searchParams) (results, error) {
 		return results{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	t := traceFor(ctx)
+	if t != nil {
+		t.Steps["search.query"] = json.RawMessage(body)
+	}
 	response, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return results{}, err
@@ -198,6 +235,9 @@ func (s *store) search(ctx context.Context, p searchParams) (results, error) {
 	out := results{Total: page.Hits.Total.Value, IDs: make([]int, len(page.Hits.Hits))}
 	for i, hit := range page.Hits.Hits {
 		out.IDs[i] = hit.Source.ID
+	}
+	if t != nil {
+		t.Steps["search.result"] = map[string]any{"ids": out.IDs, "total": out.Total}
 	}
 	return out, nil
 }
