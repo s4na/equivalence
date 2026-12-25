@@ -112,6 +112,9 @@ def flow_details(rows, pair):
             f'<details id="flow-{index}"{opened}><summary class="{row["result"]}">{escape(case)} · {row["result"]}</summary>'
         )
         parts.append(show(a.get("request")))
+        if "variation" in row:
+            parts.append("<b>Changes from the baseline in each application</b>")
+            parts.append(show(row["variation"]))
         if "reason" in row:
             parts.append(escape(row["reason"]) + show(b.get("request")))
         for key, layer in row["layers"].items():
@@ -123,7 +126,9 @@ def flow_details(rows, pair):
             if status == "match":
                 parts.append(show(a[key]))
             else:
-                parts.append(show(layer.get("paths") or layer.get("reasons")))
+                for key_list in ("paths", "reasons"):
+                    if layer.get(key_list):
+                        parts.append(show(layer[key_list]))
                 for title, record in (("Left", a), ("Right", b)):
                     parts.append(f"<b>{title}</b>" + show(record.get(key)))
             parts.append("</details>")
@@ -224,6 +229,10 @@ def main(argv=None):
             cmd.add_argument("--" + side, required=True, type=Path)
         cmd.add_argument("--html", type=Path)
         cmd.add_argument("--json", type=Path)
+        if mode == "flows":
+            cmd.add_argument(
+                "--baseline", help="show changes from a named request on each side"
+            )
         if mode == "graphs":
             cmd.add_argument("--endpoint", action="append", default=[])
             cmd.add_argument("--observed", action="store_true")
@@ -330,7 +339,7 @@ def main(argv=None):
                 load_observations(path.read_text(encoding="utf-8"))
                 for path in (args.left, args.right)
             ]
-            report = flows(*flow_pair)
+            report = flows(*flow_pair, baseline=args.baseline)
             results.extend(report["counts"])
             for row in report["observations"]:
                 if row["result"] != "match":
@@ -341,7 +350,7 @@ def main(argv=None):
                                 " ",
                                 name,
                                 layer["result"],
-                                layer.get("paths") or layer["reasons"],
+                                layer.get("paths", []) + layer.get("reasons", []),
                             )
             print(json.dumps(report["counts"], sort_keys=True))
         elif args.mode == "pixels":

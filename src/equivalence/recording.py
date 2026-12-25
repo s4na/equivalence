@@ -88,15 +88,18 @@ def observe(request, dispatch, snapshot):
     return Sample(request, raw, before, after)
 
 
-def _stable(first, second, adapter):
+def _stable(first, second, adapter, *, trial=False):
     rows = []
     for sample in (first, second):
         record = sample.record(adapter)
         if (
-            record["issues"]
+            (record["issues"] and not trial)
+            or record["issues"].keys() & {"mysql", "order", "jobs", "state"}
             or sample.request.get("method") != "GET"
-            or not 200 <= record["http"]["status"] < 300
+            or type(record["http"].get("status")) is not int
+            or not 200 <= record["http"]["status"] < 600
             or record["state"]
+            or record.get("jobs", {}).get("events")
             or any(
                 event["kind"] in ("insert", "update", "delete")
                 for event in record["order"]["events"]
@@ -109,21 +112,21 @@ def _stable(first, second, adapter):
     return rows[0]
 
 
-def with_sources(baseline, repeat, trials, adapter=None):
-    """Infer input-to-output edges by controlled changes in isolated fixtures.
-
-    Each trial is a pair of samples with the same single fixture change.
-    Retain negative observations too: unchanged fields matter when comparing
-    implementations that chose different producers of the same scalar.
-    """
+def with_sources(baseline, repeat, trials, adapter=None, *, required_paths=()):
+    """Retain every measured layer for each isolated, single-change fixture."""
     record = baseline.record(adapter)
-    record["profile"] = "mysql+sources"
-    record["sources"] = {}
-    record["fixtures"] = []
+    record.update(profile="mysql+sources", sources={}, fixtures=[])
     try:
         _stable(baseline, repeat, adapter)
-        for one, two in trials:
-            trial = _stable(one, two, adapter)
+    except ValueError as exc:
+        record["issues"]["sources"] = str(exc)
+        return record
+
+    gaps = []
+    observed = set()
+    for index, (one, two) in enumerate(trials, 1):
+        try:
+            trial = _stable(one, two, adapter, trial=True)
             if observation_key(one.request) != observation_key(baseline.request):
                 raise ValueError("source trial request changed")
             changed = delta(baseline.before, one.before)
@@ -131,21 +134,45 @@ def with_sources(baseline, repeat, trials, adapter=None):
             if len(names) != 1 or sum(map(len, changed.values())) != 1:
                 raise ValueError("vary exactly one cell or the existence of one row")
             label = fingerprint(one.before)
-            if label in record["fixtures"]:
+            if label in record["sources"]:
                 raise ValueError("duplicate source trial")
-            record["fixtures"].append(label)
+            missing = (set(record) & set(ALL_LAYERS)) - trial.keys() - {"sources"}
+            for layer in sorted(missing):
+                trial["issues"][layer] = "missing trial observation"
+            if trial["issues"]:
+                gaps.append(
+                    f"trial {index}: incomplete layers {sorted(trial['issues'])}"
+                )
+            influence = {
+                layer: list(changes(record[layer], trial[layer]))
+                for layer in ALL_LAYERS
+                if layer in record and layer in trial and layer not in trial["issues"]
+            }
+            paths = influence.get("http", [])
+            observed.update(paths)
+            fields = {
+                key: trial[key]
+                for key in ALL_LAYERS
+                if key in trial and key != "sources"
+            }
             record["sources"][label] = {
                 "source": names[0],
-                "http": trial["http"],
-                "mysql": trial["mysql"],
-                "order": trial["order"],
-                "paths": list(changes(baseline.raw["http"], one.raw["http"])),
+                "row": next(iter(next(iter(changed.values())))),
+                "paths": paths,
+                "influence": {key: value for key, value in influence.items() if value},
+                "issues": trial["issues"],
+                **fields,
             }
-        if not record["fixtures"]:
-            raise ValueError("no source trials")
-        record["fixtures"].sort()
-    except ValueError as exc:
-        record["issues"]["sources"] = str(exc)
+        except ValueError as exc:
+            gaps.append(f"trial {index}: {exc}")
+
+    if not record["sources"]:
+        gaps.append("no valid source trials")
+    record["fixtures"] = sorted(record["sources"])
+    for path in sorted(set(required_paths) - observed):
+        gaps.append(f"no observed influence on {path}")
+    if gaps:
+        record["issues"]["sources"] = gaps
     return record
 
 
