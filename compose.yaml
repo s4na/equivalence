@@ -116,6 +116,24 @@ services:
     volumes:
       - go-password:/run/store:ro
 
+  go:
+    build: ./demo/go
+    depends_on:
+      go-indexer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *go-env
+      REDIS_URL: redis://redis:6379/1
+    volumes:
+      - go-password:/run/store:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
 networks:
   default:
     ipam:
