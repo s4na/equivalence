@@ -1,0 +1,256 @@
+"""Run isolated, synthetic requests against disposable loopback services."""
+
+import json
+import os
+import secrets
+import select
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from collections import Counter, defaultdict
+from http.client import HTTPConnection
+from pathlib import Path
+
+import pymysql
+import redis
+
+from equivalence.graphs import SERVICES, Capture, graphs
+
+APPS = Path(__file__).resolve().parents[1] / "apps"
+LOCAL = "127.0.0.1"
+CASES = {
+    "cold": "/catalog/red",
+    "warm": "/catalog/red",
+    "empty": "/catalog/green",
+    "invalid": "/catalog/7",
+}
+
+
+def start(cls, image, port, *args, env=None):
+    cid = subprocess.check_output(
+        ["docker", "run", "--rm", "-d", "-p", f"{LOCAL}::{port}", *args, image],
+        text=True,
+        env=env,
+    ).strip()
+    cls.addClassCleanup(
+        subprocess.run, ["docker", "stop", cid], stdout=subprocess.DEVNULL, timeout=40
+    )
+    addr = subprocess.check_output(["docker", "port", cid, str(port)], text=True)
+    return int(addr.strip().split(":")[-1])
+
+
+class Services:
+    def __init__(self, cls):
+        key = secrets.token_hex(18)
+        sql_port = start(
+            cls,
+            "mysql:8.0.42",
+            3306,
+            "-e",
+            "MYSQL_DATABASE=demo",
+            "-e",
+            "MYSQL_RANDOM_ROOT_PASSWORD=yes",
+            "-e",
+            "MYSQL_USER=reader",
+            "-e",
+            "MYSQL_PASSWORD",
+            env={**os.environ, "MYSQL_PASSWORD": key},
+        )
+        self.cache = redis.Redis(
+            host=LOCAL, port=start(cls, "redis:7.0-alpine", 6379), socket_timeout=5
+        )
+        self.port = start(
+            cls,
+            "opensearchproject/opensearch:3.10.1",
+            9200,
+            "-e",
+            "discovery.type=single-node",
+            "-e",
+            "DISABLE_INSTALL_DEMO_CONFIG=true",
+            "-e",
+            "DISABLE_SECURITY_PLUGIN=true",
+            "-e",
+            "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m",
+        )
+        for _ in range(100):
+            try:
+                self.cache.ping()
+                self.http("GET", "/")
+                self.db = pymysql.connect(
+                    host=LOCAL,
+                    port=sql_port,
+                    user="reader",
+                    password=key,
+                    database="demo",
+                    autocommit=True,
+                    connect_timeout=3,
+                    read_timeout=5,
+                )
+                break
+            except (OSError, pymysql.MySQLError, redis.RedisError):
+                time.sleep(1)
+        else:
+            raise RuntimeError("temporary services did not start")
+        cls.addClassCleanup(self.db.close)
+        cls.addClassCleanup(self.cache.close)
+        self.http(
+            "PUT",
+            "/catalog",
+            {
+                "settings": {"number_of_replicas": 0},
+                "mappings": {
+                    "properties": {
+                        "color": {"type": "keyword"},
+                        "rank": {"type": "integer"},
+                    }
+                },
+            },
+        )
+        with self.db.cursor() as cur:
+            cur.execute(
+                "CREATE TABLE inventory (id INT PRIMARY KEY, title VARCHAR(32), enabled INT)"
+            )
+            for i, (name, color, rank, enabled) in enumerate(
+                [
+                    ("kite", "red", 3, 1),
+                    ("ball", "red", 1, 1),
+                    ("pen", "blue", 2, 1),
+                    ("box", "red", 4, 0),
+                ],
+                1,
+            ):
+                cur.execute(
+                    "INSERT INTO inventory VALUES (%s,%s,%s)", (i, name, enabled)
+                )
+                self.http("PUT", f"/catalog/_doc/{i}", {"color": color, "rank": rank})
+        self.http("POST", "/catalog/_refresh")
+
+    def http(self, verb, path, body=None):
+        conn = HTTPConnection(LOCAL, self.port, timeout=8)
+        try:
+            conn.request(
+                verb,
+                path,
+                json.dumps(body) if body else None,
+                {"Content-Type": "application/json"},
+            )
+            res = conn.getresponse()
+            data = json.loads(res.read())
+            if res.status >= 400:
+                raise OSError(res.status)
+            return data
+        finally:
+            conn.close()
+
+    def execute(self, kind, args):
+        if kind == "application":
+            return True
+        if kind == "mysql":
+            with self.db.cursor() as cursor:
+                cursor.execute(args[0], (args[1],))
+                row = cursor.fetchone()
+                return row[0] if row else None
+        if kind == "search":
+            data = self.http("POST", "/catalog/_search", args)
+            return [int(hit["_id"]) for hit in data["hits"]["hits"]]
+        if kind == "cache" and args[0] == "GET":
+            value = self.cache.get(args[1])
+            return json.loads(value) if value else None
+        if kind == "cache" and args[0] == "SETEX":
+            return self.cache.setex(args[1], args[2], json.dumps(args[3]))
+        raise ValueError(kind)
+
+
+def trace(proc, services, path):
+    capture = Capture({"method": "GET", "path": path})
+    producers = defaultdict(list, request=[0])
+    counts = Counter(dict.fromkeys(SERVICES, 0))
+    message = path
+    for _ in range(32):
+        proc.stdin.write(json.dumps(message) + "\n")
+        proc.stdin.flush()
+        if not select.select([proc.stdout], [], [], 90)[0]:
+            raise TimeoutError("unresponsive fixture")
+        kind, args, *extra = json.loads(proc.stdout.readline())
+        if kind == "response":
+            return capture.finish(
+                args, *producers["application"][-1:], coverage=dict(counts)
+            )
+        parents = [i for group in extra[0] for i in producers[group]]
+        message = services.execute(kind, args)
+        if kind in SERVICES:
+            counts[kind] += 1
+        token = capture.record(kind, {"operation": args, "result": message}, *parents)
+        producers[kind].append(token)
+    raise RuntimeError("too many interactions")
+
+
+class Catalog(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.services = Services(cls)
+        cls.reference = cls.run_app(APPS / "rails")
+
+    @classmethod
+    def run_app(cls, root):
+        cls.services.cache.flushdb()
+        command = (
+            ["ruby", "catalog_probe.rb"]
+            if root.name == "rails"
+            else ["go", "run", "./cmd/catalog"]
+        )
+        with subprocess.Popen(
+            command,
+            cwd=root,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            env={**os.environ, "GOWORK": "off"},
+        ) as proc:
+            try:
+                records = {
+                    case: trace(proc, cls.services, path)
+                    for case, path in CASES.items()
+                }
+            finally:
+                proc.stdin.close()
+                if proc.wait(timeout=10) != 0:
+                    raise RuntimeError("fixture failed")
+        return {"graphs": records}
+
+    def test_requests(self):
+        actual = self.run_app(APPS / "go")
+        report = graphs(self.reference, actual, runtime=True)
+        self.assertEqual(report["counts"], {"match": 4}, report)
+        for key, counts, response in [
+            ("cold", [3, 1, 2], [200, {"titles": ["ball", "kite"]}]),
+            ("warm", [0, 0, 1], [200, {"titles": ["ball", "kite"]}]),
+            ("empty", [0, 1, 2], [200, {"titles": []}]),
+            ("invalid", [0, 0, 0], [422, {"error": "color"}]),
+        ]:
+            graph = actual["graphs"][key]
+            self.assertEqual(graph["nodes"][-1]["value"], response)
+            self.assertEqual([graph["coverage"][k] for k in SERVICES], counts)
+
+    def test_hidden_changes(self):
+        for old, new, layer in [
+            ("enabled = 1", "enabled > 0", "mysql"),
+            ('"size": 10', '"size": 20', "search"),
+            ("key, 90", "key, 60", "cache"),
+            ('&title, "search"', '&title, "application"', "dependencies"),
+            ("enabled = 1", "enabled = 0", "response"),
+        ]:
+            with self.subTest(layer=layer), tempfile.TemporaryDirectory() as tmp:
+                root = shutil.copytree(APPS / "go", Path(tmp) / "go")
+                file = root / "internal/application/catalog.go"
+                s = file.read_text()
+                self.assertIn(old, s)
+                file.write_text(s.replace(old, new))
+                report = graphs(self.reference, self.run_app(root), runtime=True)
+                row = report["endpoints"][0]
+                self.assertEqual(row["endpoint"], "cold")
+                self.assertEqual(row["layers"][layer]["result"], "different")
+                if layer != "response":
+                    self.assertEqual(row["layers"]["response"]["result"], "match")

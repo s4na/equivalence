@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "equivalence"
+version = "0.1.0"
+license = "MIT"
+description = "Compare endpoint behavior across implementations"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "tree-sitter>=0.25,<0.28",
+  "tree-sitter-go>=0.25,<0.26",
+  "tree-sitter-ruby>=0.23,<0.24",
+  "z3-solver>=4.13,<6",
+]
+
+[project.optional-dependencies]
+services = ["PyMySQL[rsa]>=1.1.2,<2", "redis>=6,<9"]
+visual = ["Pillow>=12,<14"]
+
+[project.scripts]
+equiv = "equivalence.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+equivalence = ["golink/main.go", "inspect_rails.rb", "native/*.rb", "native/*.go", "native/probe/*.go"]
