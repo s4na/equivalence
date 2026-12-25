@@ -15,6 +15,7 @@ from .follow import follow
 from .generate import generate
 from .graphs import graphs
 from .inventory import inventory
+from .rails_report import source_html, source_report
 from .recording import read_json, record_cases
 from .runtime import load_observations, observations, pixels, replay
 
@@ -259,6 +260,22 @@ def main(argv=None):
     )
     for name in ("left", "right", "json"):
         candidates.add_argument("--" + name, type=Path, required=True)
+    trace = commands.add_parser(
+        "trace-rails",
+        help="follow Rails JSON source paths without executing the application",
+    )
+    trace.add_argument("--root", type=Path, required=True)
+    trace.add_argument("--endpoint", action="append", required=True)
+    trace.add_argument("--transparent-block", action="append", default=[])
+    trace.add_argument(
+        "--assigns",
+        action="append",
+        default=[],
+        metavar="HELPER=@VARIABLE",
+        help="explicitly assume a helper stores its arguments in an instance variable",
+    )
+    trace.add_argument("--json", type=Path, required=True)
+    trace.add_argument("--html", type=Path)
     generation = commands.add_parser(
         "generate", help="generate bounded requests from typed input domains"
     )
@@ -375,6 +392,32 @@ def main(argv=None):
     try:
         results = []
         flow_pair = None
+        if args.mode == "trace-rails":
+            report = source_report(
+                args.root, args.endpoint, args.transparent_block, args.assigns
+            )
+            output(args.json, json.dumps(report, indent=2) + "\n")
+            if args.html:
+                output(args.html, source_html(report))
+            print(report["scope"])
+            for i, row in enumerate(report["endpoints"], 1):
+                print(
+                    i,
+                    row["result"],
+                    len(row["queries"]),
+                    "operations",
+                    len(row["outputs"]),
+                    "fields",
+                    sum(bool(o["paths"]) for o in row["outputs"]),
+                    "with input-to-query paths",
+                    len(row["gaps"]),
+                    "gaps",
+                )
+            return (
+                2
+                if any(row["result"] == "unknown" for row in report["endpoints"])
+                else 0
+            )
         if args.mode == "inventory":
             routes = inventory(args.left, args.right, wrappers=args.transparent_block)
             output(args.json, json.dumps(routes, indent=2) + "\n")

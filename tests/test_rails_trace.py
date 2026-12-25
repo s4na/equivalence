@@ -1,10 +1,12 @@
 """Trace independent inputs and DB calls across controller and view boundaries."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from equivalence import trace_rails
+from equivalence.cli import main
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples/rails"
 
@@ -380,6 +382,35 @@ class SourceTrace(unittest.TestCase):
                 self.assertIn("value", outputs(report)["/value"]["paths"])
                 if status == "unknown":
                     self.assertEqual(report["gaps"][0]["file"], "app/models/sample.rb")
+
+    def test_cli_mixed_results_preserve_locations_and_escape_labels(self):
+        self.controller("""def show
+          render json: { "<div>" => Sample.find(params[:id]).value }
+        end""")
+        data = self.root / "report.json"
+        page = self.root / "index.html"
+        code = main(
+            [
+                "trace-rails",
+                "--root",
+                str(self.root),
+                "--endpoint",
+                "GET /samples/4",
+                "--endpoint",
+                "POST /missing",
+                "--json",
+                str(data),
+                "--html",
+                str(page),
+            ]
+        )
+        self.assertEqual(code, 2)
+        found, missing = json.loads(data.read_text())["endpoints"]
+        self.assertEqual(found["result"], "traced")
+        self.assertEqual(missing["result"], "unknown")
+        self.assertNotIn(str(self.root), data.read_text())
+        self.assertIn("&lt;div&gt;", page.read_text())
+        self.assertNotIn("<div>", page.read_text())
 
     def test_conditional_helper_exit_keeps_both_values_and_guard(self):
         self.controller("""
