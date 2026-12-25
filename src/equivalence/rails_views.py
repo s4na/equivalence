@@ -1,0 +1,238 @@
+"""Follow explicit Jbuilder bindings without evaluating application templates."""
+
+import re
+
+from .discovery import children, field, literal, text
+from .model import Unsupported
+from .rails_params import name_of
+
+_NAME = re.compile(r"[\w-]+(?:/[\w-]+)*")
+
+
+def pointer(prefix, key):
+    return prefix + "/" + key.replace("~", "~0").replace("/", "~1")
+
+
+def render_view(ctx, template, env, prefix=""):
+    """Resolve one JSON view and its literal partials, isolating partial locals."""
+    _View(ctx).render(template, env.copy(), prefix)
+
+
+class _View:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.stack = []
+        self.remaining = 64
+
+    def render(self, name, env, prefix, caller=None):
+        if not name or not _NAME.fullmatch(name):
+            self.ctx.gap("dynamic or invalid JSON template", caller)
+            return
+        if name in self.stack or len(self.stack) >= 16 or not self.remaining:
+            self.ctx.gap("recursive or excessive JSON templates", caller)
+            return
+        self.remaining -= 1
+        source = self.ctx.parse(f"app/views/{name}.json.jbuilder")
+        if source is not None:
+            self.stack.append(name)
+            start = len(self.ctx.queries)
+            self.visit(source, env, prefix)
+            # A template or partial can be skipped, cached or repeated.
+            # Writes during rendering are candidates, never definite effects.
+            if any(q["kind"] == "write" for q in self.ctx.queries[start:]):
+                self.ctx.gap("conditional database write during rendering", source)
+            self.stack.pop()
+
+    def bind(self, env, name, value, node):
+        if value is None:
+            env.pop(name, None)
+            self.ctx.gap("unresolved template binding", node)
+        else:
+            env[name] = self.ctx.emit("binding", name, node, [value])
+
+    def visit(self, node, env, prefix):
+        if node is None:
+            return
+        kind = node.type
+        if kind in ("program", "body_statement", "block_body", "then", "else"):
+            for item in children(node):
+                self.visit(item, env, prefix)
+        elif kind == "call" and text(field(node, "receiver")) == "json":
+            self.build(node, env, prefix)
+        elif kind == "assignment":
+            self.ctx.expr(node, env)
+        elif kind in (
+            "if",
+            "unless",
+            "elsif",
+            "if_modifier",
+            "unless_modifier",
+            "case",
+        ):
+            self.branches(node, env, prefix)
+        else:
+            self.ctx.gap("unsupported JSON template statement", node)
+
+    def branches(self, node, env, prefix):
+        # Presence of a key and its value can depend on different inputs.
+        guards = []
+        paths = []
+        states = []
+        for branch, guard in self.ctx.alternatives(node, env):
+            guards.append(guard)
+            self.ctx.guards.append(guard)
+            before = self.ctx.writes
+            self.ctx.writes = before.copy()
+            local = env.copy()
+            self.visit(branch, local, prefix)
+            states.append(self.ctx.writes)
+            self.ctx.writes = before
+            paths.append(local)
+            self.ctx.guards.pop()
+        self.ctx.merge_writes(states, node, guards)
+        self.ctx.merge_locals(env, paths, node, guards)
+
+    def build(self, node, env, prefix):
+        method = text(field(node, "method"))
+        args = children(field(node, "arguments"))
+        block = field(node, "block")
+        if method in ("cache!", "cache_if!"):
+            # Cache keys are not the values serialized inside the block.
+            self.visit(field(block, "body"), env.copy(), prefix)
+            return
+        if method == "set!":
+            name = name_of(args.pop(0)) if args else None
+            if name is None:
+                self.ctx.gap("dynamic JSON key", node)
+                return
+            prefix = pointer(prefix, name)
+        elif method.endswith("!") and method not in (
+            "extract!",
+            "partial!",
+            "array!",
+            "child!",
+        ):
+            self.ctx.gap("unsupported Jbuilder directive", node)
+            return
+        elif method and not method.endswith("!"):
+            prefix = pointer(prefix, method)
+
+        options = {}
+        while args and args[-1].type == "pair":
+            pair = args.pop()
+            key = name_of(field(pair, "key"))
+            if not key or key in options:
+                self.ctx.gap("dynamic JSON options", pair)
+                return
+            options[key] = field(pair, "value") or field(pair, "key")
+
+        if method == "array!" and len(args) == 1 and not options and not block:
+            # Known arrays carry their own dimensions into serialization.
+            value = self.ctx.expr(args[0], env)
+            if value not in self.ctx.elements:
+                prefix += "/*"
+            self.ctx.serialize(value, node, prefix)
+            return
+
+        collection = (
+            method == "array!" or "collection" in options or bool(args and block)
+        )
+        if collection or (method == "child!" and not prefix.endswith("/*")):
+            prefix += "/*"
+        if method == "partial!" or "partial" in options:
+            self.partial(node, env, prefix, args, options, collection)
+            return
+        if options:
+            self.ctx.gap("unsupported JSON options", node)
+            return
+        value = self.ctx.expr(args[0], env) if args else None
+        if block:
+            local = env.copy()
+            params = children(field(block, "parameters"))
+            if args:
+                if len(params) != 1 or params[0].type != "identifier":
+                    self.ctx.gap("unsupported JSON collection binding", node)
+                    return
+                self.ctx.guards.append(self.ctx.collection_guard(value, node))
+                value = self.ctx.collection_item(value, node)
+                self.bind(local, text(params[0]), value, params[0])
+            self.visit(field(block, "body"), local, prefix)
+            if args:
+                self.ctx.guards.pop()
+        elif len(args) > 1:
+            if collection:
+                self.ctx.guards.append(self.ctx.collection_guard(value, node))
+                value = self.ctx.collection_item(value, node)
+            # Supports json.(row, :a, :b), extract!, and array! with keys.
+            for arg in args[1:]:
+                key = name_of(arg)
+                if key is None:
+                    self.ctx.gap("dynamic JSON attribute", arg)
+                    continue
+                prop = self.ctx.read_attribute(value, key, arg, env)
+                self.ctx.serialize(prop, arg, pointer(prefix, key))
+            if collection:
+                self.ctx.guards.pop()
+        elif args and method not in ("", "extract!"):
+            self.ctx.serialize(value, node, prefix)
+        else:
+            self.ctx.gap("missing JSON value", node)
+
+    def partial(self, node, env, prefix, args, options, collection):
+        target = options.pop("partial", None)
+        if target is None and args:
+            target = args.pop(0)
+        try:
+            path = literal(target)
+        except Unsupported:
+            self.ctx.gap("dynamic JSON partial", node)
+            return
+        if not _NAME.fullmatch(path):
+            self.ctx.gap("invalid JSON partial", node)
+            return
+        directory, _, name = path.rpartition("/")
+        if not directory:
+            directory = self.stack[-1].rpartition("/")[0]
+        template = (directory + "/" if directory else "") + "_" + name
+        local = {k: v for k, v in env.items() if k.startswith("@")}
+        options.pop("cached", None)
+        alias = options.pop("as", None)
+        source = options.pop("collection", None) or options.pop("object", None)
+        if source is None and args:
+            source = args.pop(0)
+        if args or (alias and not source) or "object" in options:
+            self.ctx.gap("unsupported JSON partial binding", node)
+            return
+        if source is not None:
+            key = name_of(alias) if alias else name
+            if not key or key in options or (alias and alias.type == "hash_key_symbol"):
+                self.ctx.gap("dynamic JSON partial alias", node)
+                return
+            options[key] = source
+        extra = options.pop("locals", None)
+        if extra is not None:
+            if extra.type != "hash":
+                self.ctx.gap("dynamic JSON partial locals", extra)
+                return
+            for pair in children(extra):
+                key = name_of(field(pair, "key"))
+                if not key or key in options:
+                    self.ctx.gap("dynamic JSON partial local", pair)
+                    return
+                options[key] = field(pair, "value") or field(pair, "key")
+        guard = None
+        for key, arg in options.items():
+            value = (
+                env.get(text(arg))
+                if arg.type == "hash_key_symbol"
+                else self.ctx.expr(arg, env)
+            )
+            if collection and arg is source:
+                guard = self.ctx.collection_guard(value, arg)
+                value = self.ctx.collection_item(value, arg)
+            self.bind(local, key, value, arg)
+        if guard is not None:
+            self.ctx.guards.append(guard)
+        self.render(template, local, prefix, node)
+        if guard is not None:
+            self.ctx.guards.pop()

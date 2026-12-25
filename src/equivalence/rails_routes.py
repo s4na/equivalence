@@ -1,0 +1,263 @@
+"""Resolve one conventional Rails declaration without loading the application."""
+
+import re
+from pathlib import Path
+
+import tree_sitter_ruby
+from tree_sitter import Language, Parser
+
+from .discovery import children, field, literal, route_key, text, walk
+from .inventory import (
+    _DECLARATIONS,
+    _FILE_LIMIT,
+    _VERBS,
+    _symbol,
+    ruby_declaration,
+    validate_wrappers,
+)
+from .model import Unsupported, require
+from .rails_index import singularize
+
+
+def _name(node):
+    return (
+        _symbol(node)
+        if node is not None and node.type == "simple_symbol"
+        else literal(node)
+    )
+
+
+def _options(nodes):
+    options = {}
+    for node in nodes:
+        key = text(field(node, "key")).removeprefix(":")
+        require(key not in options, "duplicate route option")
+        value = field(node, "value")
+        if key == "defaults" and value and value.type == "hash":
+            defaults = children(value)
+            if (
+                len(defaults) == 1
+                and text(field(defaults[0], "key")) == "format"
+                and text(field(defaults[0], "value")) == ":json"
+            ):
+                continue
+        require(
+            key not in ("constraints", "defaults", "format"),
+            "unsupported route conditions",
+        )
+        require(value is not None, "dynamic route option")
+        options[key] = value
+    return options
+
+
+def _plural(name):
+    # Conventional English names only. Applications with custom inflections
+    # can specify their controller explicitly.
+    if name.endswith(("ss", "sh", "ch", "x", "status", "alias")):
+        return name + "es"
+    if re.search(r"[^aeiou]y$", name):
+        return name[:-1] + "ies"
+    return name if name.endswith("s") else name + "s"
+
+
+def _resource(kind, args, options):
+    name = _symbol(args[0])
+    if "controller" in options:
+        controller = _name(options["controller"])
+    else:
+        controller = name if kind == "resources" else _plural(name)
+    param = _name(options["param"]) if "param" in options else "id"
+    require(re.fullmatch(r"[a-z_]\w*", param), "unsupported resource parameter")
+    return controller, param
+
+
+def _target(kind, args, controller):
+    root = kind == "root"
+    first = args[0]
+    options = _options(args if root and first.type == "pair" else args[1:])
+    target = options.get("to")
+    if root and first.type == "string":
+        require("to" not in options, "duplicate root target")
+        target = first
+    elif not root and first.type == "pair":
+        require("to" not in options, "duplicate route target")
+        target = field(first, "value")
+    if target is not None:
+        require(
+            not ({"controller", "action"} & options.keys()), "ambiguous route target"
+        )
+        owner, _, action = literal(target).partition("#")
+        return owner, action
+    if "controller" in options:
+        controller = _name(options["controller"])
+    action = _name(options["action"]) if "action" in options else _name(first)
+    return controller, action
+
+
+def _resolve(call, scopes, method, path, action):
+    modules = []
+    controller = None
+    slots = {}
+    for i, (kind, args, on) in enumerate(scopes):
+        options = _options(args if kind == "scope" else args[1:])
+        if "module" in options:
+            modules.append(_name(options["module"]))
+        elif kind == "namespace":
+            modules.append(_symbol(args[0]))
+        if kind in ("namespace", "scope"):
+            require("controller" not in options, "unsupported controller scope")
+            continue
+        controller, param = _resource(kind, args, options)
+        if kind == "resources" and on != "collection":
+            if on != "member":
+                parent = _name(options.get("as", args[0]))
+                param = f"{singularize(parent)}_{param}"
+            slots[f":parent_{i}"] = ":" + param
+
+    kind = text(field(call, "method"))
+    args = children(field(call, "arguments"))
+    if kind in ("resource", "resources"):
+        options = _options(args[1:])
+        if "module" in options:
+            modules.append(_name(options["module"]))
+        controller, param = _resource(kind, args, options)
+        slots[":id"] = ":" + param
+    else:
+        controller, action = _target(kind, args, controller)
+    require(
+        controller and re.fullmatch(r"[a-z_]\w*", action), "unsupported route action"
+    )
+    owner = (
+        controller[1:]
+        if controller.startswith("/")
+        else "/".join([*modules, controller])
+    )
+    require(
+        re.fullmatch(r"[a-z_]\w*(/[a-z_]\w*)*", owner), "unsupported controller name"
+    )
+    path = "/".join(slots.get(part, part) for part in path.split("/"))
+    _, params = route_key(method, path, "ruby")
+    return {
+        "controller": owner,
+        "action": action,
+        "params": list(params),
+        "line": call.start_point.row + 1,
+        "pattern": method + " " + path,
+    }
+
+
+def _match(pattern, path):
+    expected = pattern.split("/")
+    supplied = path.split("/")
+    return len(expected) == len(supplied) and all(
+        token == value or token.startswith(":") and value
+        for token, value in zip(expected, supplied)
+    )
+
+
+def _may_shadow(call, method, path):
+    """Exclude only declarations with a provably different verb or path."""
+    verb = text(field(call, "method"))
+    args = children(field(call, "arguments"))
+    options = {text(field(a, "key")).lstrip(":"): field(a, "value") for a in args[1:]}
+    if verb in _VERBS and "via" not in options and verb.upper() != method:
+        return False
+    via = text(options.get("via"))
+    if (
+        verb == "match"
+        and via.startswith(":")
+        and via[1:] in _VERBS
+        and via[1:].upper() != method
+    ):
+        return False
+    # A scope, conditional declaration or engine may supply its own prefix.
+    if not args or verb not in _VERBS | {"match"}:
+        return True
+    if call.parent.type not in ("body_statement", "block_body"):
+        return True
+    owner = call.parent.parent.parent
+    if text(field(owner, "method")) != "draw":
+        return True
+    try:
+        first = args[0]
+        pattern = _name(field(first, "key") if first.type == "pair" else first)
+        pattern = "/" + pattern.lstrip("/")
+        route_key(method, pattern, "ruby")
+    except Unsupported:
+        return True
+    return _match(pattern, path)
+
+
+def resolve_route(root: Path, endpoint: str, wrappers=()):
+    """Return a conventional static target, rejecting ambiguous declarations."""
+    validate_wrappers(wrappers)
+    require(
+        not ({"controller", "constraints", "defaults"} & set(wrappers)),
+        "unsupported route context",
+    )
+    root = Path(root)
+    source = root / "config/routes.rb"
+    require(
+        not any(p.is_symlink() for p in (root, source.parent, source))
+        and source.is_file(),
+        "expected a regular Rails route file",
+    )
+    with source.open("rb") as f:
+        data = f.read(_FILE_LIMIT + 1)
+    require(len(data) <= _FILE_LIMIT, "route file size limit exceeded")
+    try:
+        data.decode("utf8")
+    except UnicodeDecodeError:
+        raise Unsupported("unsupported route encoding") from None
+    tree = Parser(Language(tree_sitter_ruby.language())).parse(data)
+    require(not tree.root_node.has_error, "route syntax error")
+
+    parts = endpoint.split("?", 1)[0].split()
+    require(len(parts) in (1, 2), "expected METHOD /path")
+    method = parts[0].upper() if len(parts) == 2 else "GET"
+    path = parts[-1]
+    # Accept the inventory's anonymous placeholders as well as named ones.
+    route_key(
+        method,
+        "/".join(f":slot{i}" if p == ":" else p for i, p in enumerate(path.split("/"))),
+    )
+    candidates = []
+    unsupported = []
+    for call in walk(tree.root_node):
+        if call.type != "call" or text(field(call, "method")) not in _DECLARATIONS:
+            continue
+        try:
+            scopes, paths = ruby_declaration(call, wrappers)
+        except Unsupported:
+            unsupported.append(call)
+            continue
+        matches = [
+            (url, action)
+            for verb, url, action in paths
+            if method == verb and _match(url, path)
+        ]
+        if not matches:
+            continue
+        # A standard resource registers /new ahead of the /:id route.
+        url, action = min(matches, key=lambda pair: pair[0].count(":"))
+        route_key(method, url, "ruby")
+        candidates.append((call, scopes, method, url, action))
+    require(candidates, "no supported route for this endpoint")
+    # Nested collection paths register before the standard member routes
+    # of the enclosing resource. Accept an earlier, strictly narrower path
+    # while refusing duplicate patterns and shadowed static declarations.
+    first = min(candidates, key=lambda candidate: candidate[0].end_byte)
+    for other in candidates:
+        if other is first:
+            continue
+        require(
+            _match(other[3], first[3]) and not _match(first[3], other[3]),
+            "ambiguous Rails route",
+        )
+    route = _resolve(*first)
+    # Keep the candidate for inspection even when we cannot prove priority.
+    for call in unsupported:
+        if call.end_byte < first[0].end_byte and _may_shadow(call, method, path):
+            route["possible_shadow_line"] = call.start_point.row + 1
+            break
+    return route

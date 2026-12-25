@@ -81,11 +81,10 @@ def _options(args, allowed):
     )
 
 
-def _prefix(call, wrappers, on=None):
+def _scopes(call, wrappers, on=None):
     # Resolve nearest parent first. A collection excludes the parent id
     # only at that level. Singular resources never introduce one.
-    parts = []
-    for depth in range(32):
+    for _ in range(32):
         if call.parent.type not in ("body_statement", "block_body"):
             break
         call = call.parent.parent.parent
@@ -99,7 +98,7 @@ def _prefix(call, wrappers, on=None):
                 and on is None,
                 "unsupported route owner",
             )
-            return "".join("/" + p for p in reversed(parts))
+            return
         args = children(field(call, "arguments"))
         require(not field(call, "receiver"), "unsupported route context")
         if kind in wrappers:
@@ -113,17 +112,17 @@ def _prefix(call, wrappers, on=None):
             require(
                 _options(args[1:], _RESOURCE_OPTIONS), "unsupported resource context"
             )
-            if kind == "resources" and on != "collection":
-                parts.append(f":parent_{depth}")
-            parts.append(_symbol(args[0]))
+            yield kind, args, on
             on = None
-        elif kind == "namespace" and _options(args[1:], _OPTIONS | {"module"}):
-            parts.append(_symbol(args[0]))
+            continue
+        if kind == "namespace":
+            require(_options(args[1:], _OPTIONS | {"module"}), "unsupported namespace")
         else:
             require(
                 kind == "scope" and _options(args, _OPTIONS | {"module"}),
                 "unsupported scope",
             )
+        yield kind, args, None
     raise Unsupported("outside a route block")
 
 
@@ -165,13 +164,12 @@ def _resources(prefix, args, plural):
         )
         actions = selected if key == "only" else actions - selected
     return [
-        route_key(method, url, "ruby")[0]
-        for action in actions
-        for method, url in routes[action]
+        (method, url, action) for action in actions for method, url in routes[action]
     ]
 
 
-def _ruby(call, wrappers=()):
+def ruby_declaration(call, wrappers=()):
+    """Retain enclosing scopes and actions until inventory normalizes the path."""
     verb = text(field(call, "method"))
     args = children(field(call, "arguments"))
     require(args and not field(call, "receiver"), "unsupported declaration")
@@ -182,16 +180,23 @@ def _ruby(call, wrappers=()):
             require(on is None and value is not None, "ambiguous resource scope")
             on = _symbol(value)
             require(on in ("member", "collection"), "unsupported resource scope")
-    prefix = _prefix(call, wrappers, on)
+    scopes = list(_scopes(call, wrappers, on))
+    scopes.reverse()
+    prefix = ""
+    for i, (kind, parent_args, member) in enumerate(scopes):
+        if kind != "scope":
+            prefix += "/" + _symbol(parent_args[0])
+        if kind == "resources" and member != "collection":
+            prefix += f"/:parent_{i}"
     if verb in ("resource", "resources"):
-        return _resources(prefix, args, verb == "resources")
+        return scopes, _resources(prefix, args, verb == "resources")
     require(not field(call, "block"), "unsupported route block")
     if verb == "root":
         options = args[1:] if args[0].type == "string" else args
         require(
             _options(options, _OPTIONS | {"to", "action"}), "unsupported root options"
         )
-        return [route_key("GET", prefix or "/", "ruby")[0]]
+        return scopes, [("GET", prefix or "/", None)]
 
     require(
         verb in _VERBS and _options(args[1:], _OPTIONS | {"to", "action", "on"}),
@@ -202,7 +207,12 @@ def _ruby(call, wrappers=()):
     path = _symbol(node) if node.type == "simple_symbol" else literal(node)
     if not path.startswith("/"):
         path = "/" + path
-    return [route_key(verb.upper(), prefix + path, "ruby")[0]]
+    return scopes, [(verb.upper(), prefix + path, None)]
+
+
+def _ruby(call, wrappers=()):
+    _, routes = ruby_declaration(call, wrappers)
+    return [route_key(method, path, "ruby")[0] for method, path, _ in routes]
 
 
 def _scan(root, wrappers=()):
@@ -258,10 +268,10 @@ def _scan(root, wrappers=()):
     }
 
 
-def inventory(left, right, *, wrappers=()):
-    """Compare sets of normalized syntax candidates. Registrations can be inactive."""
+def validate_wrappers(wrappers):
     require(
-        all(
+        isinstance(wrappers, (list, tuple, set, frozenset))
+        and all(
             isinstance(name, str)
             and re.fullmatch(r"[a-z_]\w*", name)
             and name
@@ -271,6 +281,11 @@ def inventory(left, right, *, wrappers=()):
         ),
         "expected path-neutral custom block names",
     )
+
+
+def inventory(left, right, *, wrappers=()):
+    """Compare sets of normalized syntax candidates. Registrations can be inactive."""
+    validate_wrappers(wrappers)
     a, left_counts = _scan(left, wrappers)
     b, right_counts = _scan(right, wrappers)
     return {
