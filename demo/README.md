@@ -1,8 +1,12 @@
 # Compare two stationery stores
 
+**English** · [日本語](README.ja.md) · [Project overview](../README.md)
+
 The storefront sends each API request to both Rails and Go. **Inspect** shows
 the two HTTP statuses and JSON bodies, with the search cache headers alongside.
 A match covers that response. It says nothing about unobserved side effects.
+
+[Start the demo](#start-the-demo) · [API reference](#call-the-apis) · [Compare HTTP](#repeat-the-comparison) · [Trace requests](#compare-request-flows) · [Check known differences](#check-known-differences)
 
 ## Start the demo
 

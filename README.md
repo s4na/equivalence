@@ -1,10 +1,20 @@
 # Equivalence
 
+**English** · [日本語](README.ja.md)
+
 Compare how two implementations of an HTTP endpoint compute a response. Equivalence
 is a Python library and a local CLI. It reads a subset of Rails and Go source,
 follows helper calls and asks Z3 whether a shared input can produce different
 status codes or JSON values. An optional replay step sends generated GET requests
 to local test servers.
+
+| What would you like to check? | Start here |
+| --- | --- |
+| How an input affects OpenSearch, MySQL and JSON | [Run the store demo](#run-the-rails-and-go-store-demo) · [Inspect request flows](demo/README.md#compare-request-flows) |
+| Whether two calculations can disagree | [Try the examples](#try-the-synthetic-examples) · [Check the supported subset](#what-the-result-covers) |
+| Which code handled a request | [Follow a request](#follow-a-request-through-both-applications) · [Read the evidence](#read-the-evidence) |
+| How to compare recorded results | [HTTP and screenshots](#offline-traces-and-screenshots) · [Endpoint graphs](#compare-complete-endpoint-graphs) |
+| How to contribute | [Development and tests](#development) |
 
 See [PLAN.md](PLAN.md) for implementation status, design decisions and the scope of the accuracy tests (in Japanese).
 
@@ -23,7 +33,7 @@ The [demo guide](demo/README.md) also shows how to check search ranking
 after price edits and detect a rolled-back write behind matching responses.
 To compare the request parameters, actual OpenSearch queries, MySQL
 reads and writes, and how each app builds the response, install the Python
-package as below and run the [request flow check](demo/README.md#compare-request-flows).
+package using the [setup commands](#try-the-synthetic-examples) and run the [request flow check](demo/README.md#compare-request-flows).
 It uses the synthetic stores and temporarily changes a price.
 
 ```sh
