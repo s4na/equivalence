@@ -3,7 +3,7 @@
 lint: lint-readmes
 	ruff check src tests scripts demo/*.py demo/setup
 	ruff format --check src tests scripts demo/*.py demo/setup
-	bundle exec rubocop --no-server examples/ruby tests/probes/probe.rb tests/apps/rails src/equivalence/inspect_rails.rb src/equivalence/native \
+	bundle exec rubocop --no-server examples/ruby examples/rails tests/probes/probe.rb tests/apps/rails src/equivalence/inspect_rails.rb src/equivalence/native \
 		demo/rails/app demo/rails/config demo/rails/config.ru demo/rails/Gemfile demo/rails/trace.rb demo/*mutations.rb
 	output=$$(gofmt -l src/equivalence/native examples/go src/equivalence/golink tests/apps/go tests/probes demo/go) && test -z "$$output"
 	go vet src/equivalence/golink/main.go
