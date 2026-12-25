@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 COMPOSE = ["docker", "compose"]
 MYSQL = [*COMPOSE, "exec", "-T", "mysql"]
 GET = {"method": "GET", "path": "/counts/7"}
+POST = {"method": "POST", "path": "/counts/7"}
 PUT = {"method": "PUT", "path": "/counts/7"}
 
 
@@ -103,13 +104,84 @@ def expect(actual, expected):
 def verify(left, right, *differences):
     result = compare_case(left, right)
     required = {"http", "mysql", "state", "order"}
-    if "sources" in left:
-        required.add("sources")
+    required.update({"sources", "jobs"} & left.keys())
     expected = {
         layer: "different" if layer in differences else "match" for layer in required
     }
     expect(result["result"], "different" if differences else "match")
     expect({layer: row["result"] for layer, row in result["layers"].items()}, expected)
+
+
+def check_generated(directory, batch):
+    spec, cases = directory / "inputs.json", directory / "generated.json"
+    active = {"type": "integer", "min": 0, "max": 1, "value": 1}
+    group = {"type": "integer", "min": 1, "max": 9, "value": 7}
+    spec.write_text(
+        json.dumps(
+            {
+                "request": {"method": "GET", "path": "/counts/{group}"},
+                "path": {"group": group},
+                "query": {"active": active},
+                "max_cases": 16,
+            }
+        )
+    )
+    subprocess.run(["equiv", "generate", "--spec", spec, "--out", cases], check=True)
+    left, right = batch("rails", cases), batch("go", cases)
+    report = directory / "variations.json"
+    subprocess.run(
+        [
+            "equiv",
+            "flows",
+            "--left",
+            left,
+            "--right",
+            right,
+            "--baseline",
+            "0000 baseline",
+            "--json",
+            report,
+            "--html",
+            directory / "variations.html",
+        ],
+        check=True,
+    )
+    observations = json.loads(report.read_text())["observations"]
+    expect(len(observations), 16)
+    changed = next(r for r in observations if " + " in r["case"])
+    expect(changed["variation"]["left"], changed["variation"]["right"])
+    expect("/http/body/count" in changed["variation"]["left"]["paths"], True)
+    expect("/mysql/statements/0" in changed["variation"]["left"]["paths"], True)
+
+    # This fixture has one active and one inactive visit. Choosing the first
+    # repeated value changes the SQL, but the counts in the response agree.
+    wrong = json.loads(batch("go", cases, "FIRST_ACTIVE").read_text())
+    records = json.loads(left.read_text())
+    by_path = {r["request"]["path"]: r for r in records.values()}
+    for value in ("0", "10", "invalid"):
+        row = by_path[f"/counts/{value}?active=1"]
+        expect(row["http"], {"status": 422, "body": {"error": "group"}})
+        expect(row["mysql"]["statements"], [])
+    by_query = {
+        path.partition("?")[2]: r
+        for path, r in by_path.items()
+        if path.partition("?")[0] == "/counts/7"
+    }
+    for query in ("active=-1", "active=2", "active=invalid"):
+        expect(by_query[query]["http"], {"status": 422, "body": {"error": "active"}})
+        expect(by_query[query]["mysql"]["statements"], [])
+    for query in ("", "active=1", "active=0", "active=0&active=1", "active=1&active=0"):
+        row = by_query[query]
+        expect(row["http"], {"status": 200, "body": {"count": 1}})
+        expect(len(row["mysql"]["statements"]), 2)
+    expect(by_query[""]["mysql"], by_query["active=1"]["mysql"])
+    expect(by_query["active=0&active=1"]["mysql"], by_query["active=1"]["mysql"])
+    expect(by_query["active=1&active=0"]["mysql"], by_query["active=0"]["mysql"])
+    for name, row in records.items():
+        if "&" in row["request"]["path"]:
+            verify(row, wrong[name], "mysql")
+        else:
+            verify(row, wrong[name])
 
 
 def check(directory, base, variant):
@@ -122,9 +194,7 @@ def check(directory, base, variant):
         text=True,
     )
 
-    def record(service, method, flag=None, *, vary=False):
-        cases = directory / "cases.json"
-        cases.write_text(json.dumps({"count": method}))
+    def batch(service, cases, flag=None, *, vary=False, explore=False, worker=False):
         out = directory / (secrets.token_hex(8) + ".json")
         cmd = [
             "equiv",
@@ -146,16 +216,39 @@ def check(directory, base, variant):
                     shlex.join(changed_cli),
                 ]
             )
+        if worker:
+            cmd.append("--worker")
+        if explore:
+            cmd.extend(
+                [
+                    "--explore",
+                    app(directory, changed, service, flag),
+                    shlex.join(changed_cli),
+                    "--column",
+                    "visits.active",
+                    "--max-trials",
+                    "2",
+                ]
+            )
+            if not flag:
+                cmd.extend(["--require-source", "/body/count"])
         subprocess.run(cmd, check=True)
+        return out
+
+    def record(service, method, flag=None, **options):
+        cases = directory / "cases.json"
+        cases.write_text(json.dumps({"count": method}))
+        out = batch(service, cases, flag, worker=method == POST, **options)
         return json.loads(out.read_text())["count"]
 
-    def write(service, flag=None):
-        saved = record(service, PUT, flag)
+    def write(service, flag=None, method=PUT):
+        saved = record(service, method, flag)
         subprocess.run(
             cli, input="UPDATE visits SET active=0 WHERE id=2;", check=True, text=True
         )
         return saved
 
+    check_generated(directory, batch)
     read = record("rails", GET)
     other = record("go", GET)
     expect(read["http"], {"status": 200, "body": {"count": 1}})
@@ -181,6 +274,33 @@ def check(directory, base, variant):
     rolled_back = write("go", "ROLLBACK")
     expect(rolled_back["state"], {})
     verify(saved, rolled_back, "mysql", "order", "state")
+
+    # The HTTP request only enqueues. A separate worker performs the write.
+    queued = write("rails", method=POST)
+    expect(queued["http"]["status"], 202)
+    expect(queued["jobs"]["foreground"], {})
+    expect(queued["jobs"]["events"][0]["state"], saved["state"])
+    verify(queued, write("go", method=POST))
+    verify(queued, write("go", "ROLLBACK", method=POST), "jobs", "state")
+
+    # Start with an unchanged clone. The recorder selects and restores cells.
+    subprocess.run(
+        changed_cli,
+        input="UPDATE visits SET active=0 WHERE id=2;",
+        check=True,
+        text=True,
+    )
+    measured = record("rails", GET, explore=True)
+    expect(len(measured["sources"]), 2)
+    verify(measured, record("go", GET, explore=True))
+    verify(measured, record("go", GET, "WRONG_SOURCE", explore=True), "sources")
+    for db in (cli, changed_cli):
+        expect(
+            subprocess.check_output(
+                db, input="SELECT active FROM visits ORDER BY id;", text=True
+            ).split(),
+            ["1", "0"],
+        )
 
 
 if __name__ == "__main__":

@@ -175,7 +175,7 @@ changed paths. A repeated value can hide an input's influence on other data.
 | `links` | Selected sources for fields and operations, plus observed changes for each input trial |
 | `http` | Status and decoded JSON, including list order |
 | `state` | Committed row changes between independent MySQL snapshots before and after each request |
-| `order` | Transaction starts, locking reads, writes, commits and rollbacks in execution order |
+| `order` | Transaction starts, locks, reads within transactions or after locks, writes, commits and rollbacks in execution order |
 | `sources` | Response paths and values affected by the extra review, in the final case only |
 
 The [Rails](rails/trace.rb) and [Go](go/trace.go) drivers use shared
@@ -184,7 +184,8 @@ The [Rails](rails/trace.rb) and [Go](go/trace.go) drivers use shared
 and `equiv flows` to compare it without store-specific tables or routes.
 
 The demo [SQL adapter](store_sql.py) groups equivalent preloads and joins by
-the rows they select and collapses repeated identical reads. Unrecognized
+the rows they select and collapses repeated identical reads in `mysql`.
+The independent `order` layer keeps rereads after a lock. Unrecognized
 SQL makes the layer `unknown`. The [store adapter](store_flow.py) ignores
 the order of conjunctive OpenSearch filters but preserves nested boundaries
 and sort order. It records cache hits and explicit source labels, including
@@ -228,9 +229,11 @@ python demo/check_evidence.py
 ```
 
 The [Rails variations](evidence_mutations.rb) leave the initial HTTP responses
-unchanged. Look for three differences.
+unchanged. Look for four differences.
 
 - `order` shows a `FOR UPDATE` lock before a price is rejected with 422.
+- `order` also catches reuse of the old price after locking the row, even
+  when the client submits the current price and no row changes.
 - `state` shows a missing favorite after a rollback despite a 200 response.
 - `sources` detects a card counting variants instead of reviews. Both counts
   start at one. Adding a review exposes the mistake even with identical `links`.

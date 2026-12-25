@@ -56,6 +56,43 @@ class MySQL(unittest.TestCase):
         values = [1, "1", 1.0, True, None, "NULL"]
         self.assertEqual(len({query("SELECT ?", x) for x in values}), len(values))
 
+    def test_order_and_group_bind_is_a_value_not_a_column_position(self):
+        for tail in (
+            "ORDER BY ? DESC, id LIMIT 1",
+            "ORDER BY id, ((?))",
+            "GROUP BY ?",
+            "GROUP BY id, (?)",
+        ):
+            sql = "SELECT rank_no, id FROM entries " + tail
+            with self.subTest(sql=sql):
+                self.assertNotEqual(query(sql, 1), query(sql.replace("?", "1")))
+                self.assertNotEqual(query(sql, 1), query(sql, 2))
+        nested = "SELECT id FROM (SELECT id FROM t ORDER BY ? LIMIT 1) a"
+        self.assertNotEqual(query(nested, 1), query(nested.replace("?", "1")))
+        limit = "SELECT id FROM entries ORDER BY id LIMIT ?"
+        self.assertEqual(query(limit, 1), query(limit.replace("?", "1")))
+
+    def test_update_modifiers_keep_the_write_target_and_conflict_policy(self):
+        for modifier in ("LOW_PRIORITY", "IGNORE", "LOW_PRIORITY IGNORE"):
+            sql = f"UPDATE {modifier} pending p SET p.active=? WHERE p.id=?"
+            with self.subTest(modifier=modifier):
+                result = analyze([statement(sql, 0, 42)])
+                self.assertEqual(result["effects"][0]["tables"], ["pending"])
+                canonical = result["statements"][0]
+                self.assertNotEqual(
+                    canonical, query(sql.replace("pending", "archived"), 0, 42)
+                )
+                self.assertNotEqual(canonical, query(sql.replace(modifier, ""), 0, 42))
+                self.assertEqual(
+                    canonical, query(sql.replace(modifier, modifier.lower()), 0, 42)
+                )
+        self.assertEqual(
+            analyze([statement("UPDATE `LOW_PRIORITY` SET id=1")])["effects"][0][
+                "tables"
+            ],
+            ["LOW_PRIORITY"],
+        )
+
     def test_aliases_preserve_correlations_and_output_labels(self):
         raw = (
             "SELECT p.id FROM nodes p WHERE EXISTS "
@@ -102,6 +139,36 @@ class MySQL(unittest.TestCase):
         self.assertEqual(
             ordered_predicates(item),
             statement("SELECT id FROM bins WHERE floor = 2 AND zone = 'E' LIMIT 5"),
+        )
+
+    def test_transaction_reads_keep_multiplicity_scope_and_order(self):
+        begin, end = statement("BEGIN"), statement("COMMIT")
+        lock = statement("SELECT id FROM queues WHERE id = 7 FOR UPDATE")
+        read = statement("SELECT remaining FROM slots WHERE id = ?", 3)
+        save = statement("UPDATE slots SET remaining=4 WHERE id=3")
+
+        def events(*statements):
+            return analyze(list(statements))["effects"]
+
+        checked = events(read, begin, lock, read, save, end)
+        self.assertEqual(
+            [event["kind"] for event in checked],
+            ["begin", "lock", "read", "update", "commit"],
+        )
+        self.assertEqual(checked[2]["tables"], ["slots"])
+        self.assertNotEqual(checked, events(read, begin, lock, save, end))
+        self.assertNotEqual(checked, events(read, begin, lock, save, read, end))
+        self.assertNotEqual(checked, events(read, begin, lock, save, end, read))
+        other = statement("SELECT remaining FROM slots WHERE id=5")
+        self.assertNotEqual(checked, events(read, begin, lock, other, save, end))
+        self.assertNotEqual(events(read, lock, read), events(read, lock))
+        self.assertEqual(events(read, read), [])
+        batch = statement("SELECT remaining FROM slots WHERE id IN (?)", 3)
+        self.assertEqual(
+            events(begin, lock, batch, end), events(begin, lock, read, end)
+        )
+        self.assertNotEqual(
+            query("SELECT id IN (1) FROM slots"), query("SELECT id = 1 FROM slots")
         )
 
     def test_effects_preserve_order_modes_targets_and_rollback(self):
@@ -172,6 +239,9 @@ class MySQL(unittest.TestCase):
             [statement("SELECT 'unterminated")],
             [statement("SELECT other.id FROM jobs")],
             [statement("UPDATE jobs")],
+            [statement("WITH q AS (SELECT 1) UPDATE LOW_PRIORITY jobs SET value=1")],
+            [statement("UPDATE IGNORE LOW_PRIORITY jobs SET value=1")],
+            [statement("DELETE LOW_PRIORITY FROM jobs")],
             [statement("INSERT INTO jobs")],
             [statement("SELECT * FROM jobs /*!80000 FOR UPDATE */")],
             [statement("SELECT * FROM jobs FOR UPDATE OF jobs")],

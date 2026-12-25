@@ -2,28 +2,23 @@
 
 import hashlib
 import json
+import os
 import shlex
 import subprocess
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import partial
 from queue import Empty, Queue
 from threading import Thread
 
+from .fixtures import explore, plan_trials
 from .flows import ALL_LAYERS, changes
+from .jobs import drain
 from .model import require
-from .runtime import load_observations, observation_key
+from .runtime import observation_key, read_json
+from .services import service_capture
 from .sql import analyze
 from .state import MySQLSnapshot, delta, source_changes
-
-
-def read_json(data):
-    # JSON serialization must preserve the input, including numeric precision.
-    parsed = json.loads(data)
-    require(
-        observation_key(load_observations(data)) == observation_key(parsed),
-        "inexact JSON number",
-    )
-    return parsed
 
 
 def fingerprint(snapshot):
@@ -37,6 +32,7 @@ class Sample:
     raw: dict
     before: dict
     after: dict
+    jobs: dict | None = None
 
     def record(self, adapter=None):
         """Keep the DB observations independent of any application projection."""
@@ -55,6 +51,11 @@ class Sample:
             "invalid driver issues",
         )
         issues.update(reported)
+        if self.jobs is not None:
+            record["jobs"] = self.jobs
+        elif "jobs" in self.raw:
+            issues.setdefault("jobs", "job execution was not observed")
+            issues.setdefault("state", "pending background effects")
         http = record["http"]
         if (
             type(http.get("status")) is not int
@@ -88,15 +89,18 @@ def observe(request, dispatch, snapshot):
     return Sample(request, raw, before, after)
 
 
-def _stable(first, second, adapter):
+def _stable(first, second, adapter, *, trial=False):
     rows = []
     for sample in (first, second):
         record = sample.record(adapter)
         if (
-            record["issues"]
+            (record["issues"] and not trial)
+            or record["issues"].keys() & {"mysql", "order", "jobs", "state"}
             or sample.request.get("method") != "GET"
-            or not 200 <= record["http"]["status"] < 300
+            or type(record["http"].get("status")) is not int
+            or not 200 <= record["http"]["status"] < 600
             or record["state"]
+            or record.get("jobs", {}).get("events")
             or any(
                 event["kind"] in ("insert", "update", "delete")
                 for event in record["order"]["events"]
@@ -109,21 +113,21 @@ def _stable(first, second, adapter):
     return rows[0]
 
 
-def with_sources(baseline, repeat, trials, adapter=None):
-    """Infer input-to-output edges by controlled changes in isolated fixtures.
-
-    Each trial is a pair of samples with the same single fixture change.
-    Retain negative observations too: unchanged fields matter when comparing
-    implementations that chose different producers of the same scalar.
-    """
+def with_sources(baseline, repeat, trials, adapter=None, *, required_paths=()):
+    """Retain every measured layer for each isolated, single-change fixture."""
     record = baseline.record(adapter)
-    record["profile"] = "mysql+sources"
-    record["sources"] = {}
-    record["fixtures"] = []
+    record.update(profile="mysql+sources", sources={}, fixtures=[])
     try:
         _stable(baseline, repeat, adapter)
-        for one, two in trials:
-            trial = _stable(one, two, adapter)
+    except ValueError as exc:
+        record["issues"]["sources"] = str(exc)
+        return record
+
+    gaps = []
+    observed = set()
+    for index, (one, two) in enumerate(trials, 1):
+        try:
+            trial = _stable(one, two, adapter, trial=True)
             if observation_key(one.request) != observation_key(baseline.request):
                 raise ValueError("source trial request changed")
             changed = delta(baseline.before, one.before)
@@ -131,21 +135,45 @@ def with_sources(baseline, repeat, trials, adapter=None):
             if len(names) != 1 or sum(map(len, changed.values())) != 1:
                 raise ValueError("vary exactly one cell or the existence of one row")
             label = fingerprint(one.before)
-            if label in record["fixtures"]:
+            if label in record["sources"]:
                 raise ValueError("duplicate source trial")
-            record["fixtures"].append(label)
+            missing = (set(record) & set(ALL_LAYERS)) - trial.keys() - {"sources"}
+            for layer in sorted(missing):
+                trial["issues"][layer] = "missing trial observation"
+            if trial["issues"]:
+                gaps.append(
+                    f"trial {index}: incomplete layers {sorted(trial['issues'])}"
+                )
+            influence = {
+                layer: list(changes(record[layer], trial[layer]))
+                for layer in ALL_LAYERS
+                if layer in record and layer in trial and layer not in trial["issues"]
+            }
+            paths = influence.get("http", [])
+            observed.update(paths)
+            fields = {
+                key: trial[key]
+                for key in ALL_LAYERS
+                if key in trial and key != "sources"
+            }
             record["sources"][label] = {
                 "source": names[0],
-                "http": trial["http"],
-                "mysql": trial["mysql"],
-                "order": trial["order"],
-                "paths": list(changes(baseline.raw["http"], one.raw["http"])),
+                "row": next(iter(next(iter(changed.values())))),
+                "paths": paths,
+                "influence": {key: value for key, value in influence.items() if value},
+                "issues": trial["issues"],
+                **fields,
             }
-        if not record["fixtures"]:
-            raise ValueError("no source trials")
-        record["fixtures"].sort()
-    except ValueError as exc:
-        record["issues"]["sources"] = str(exc)
+        except ValueError as exc:
+            gaps.append(f"trial {index}: {exc}")
+
+    if not record["sources"]:
+        gaps.append("no valid source trials")
+    record["fixtures"] = sorted(record["sources"])
+    for path in sorted(set(required_paths) - observed):
+        gaps.append(f"no observed influence on {path}")
+    if gaps:
+        record["issues"]["sources"] = gaps
     return record
 
 
@@ -167,10 +195,10 @@ def mysql_reader(command):
 
 
 @contextmanager
-def driver(command):
+def driver(command, *, env=None, timeout=90):
     """Run a trusted line-oriented test driver, never via a shell."""
     with subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env
     ) as proc:
         replies = Queue()
 
@@ -188,7 +216,7 @@ def driver(command):
             proc.stdin.write((json.dumps(request, allow_nan=False) + "\n").encode())
             proc.stdin.flush()
             try:
-                line = replies.get(timeout=90)
+                line = replies.get(timeout=timeout)
             except Empty:
                 raise TimeoutError("test driver did not flush a reply") from None
             if line is None:
@@ -208,10 +236,87 @@ def driver(command):
             reader.join(timeout=5)
 
 
-def record_cases(cases, command, database, variants=()):
-    """Collect cases in input order, from explicit, trusted process pairs."""
-    if not isinstance(cases, dict) or not cases:
-        raise ValueError("expected a map of named requests")
+def _invoke(app, request, capture, seen):
+    """Service relays collect actual commands without application annotations."""
+    capture.begin()
+    try:
+        raw = app(request)
+    finally:
+        trace = capture.end(allow_idle=True)
+    require(isinstance(raw, dict), "expected a driver object")
+    issues = raw.setdefault("issues", {})
+    require(isinstance(issues, dict), "invalid driver issues")
+    issues.update(trace.pop("issues"))
+    for layer, log in trace.items():
+        if log["calls"]:
+            seen.add(layer)
+        if layer in raw:
+            log["driver"] = raw[layer]
+        raw[layer] = log
+    return raw
+
+
+@dataclass
+class _Target:
+    app: object
+    snapshot: MySQLSnapshot
+    capture: object
+    worker: object
+    max_jobs: int
+
+    def measure(self, spec):
+        seen = set()
+        sample = observe(
+            spec, lambda req: _invoke(self.app, req, self.capture, seen), self.snapshot
+        )
+        issues = sample.raw["issues"]
+        if self.worker is not None:
+            try:
+                sample.jobs, sample.after = drain(
+                    sample.raw.get("jobs"),
+                    lambda msg: _invoke(self.worker, msg, self.capture, seen),
+                    self.snapshot,
+                    sample.before,
+                    sample.after,
+                    self.max_jobs,
+                )
+            except ValueError as exc:
+                issues["jobs"] = str(exc)
+                issues["state"] = "missing final worker state"
+        for layer in self.capture.layers:
+            if layer not in seen:
+                issues.setdefault(layer, "no service calls observed")
+        return sample
+
+
+def record_cases(
+    cases,
+    command,
+    database,
+    variants=(),
+    *,
+    redis_port=None,
+    search_port=None,
+    worker=None,
+    max_jobs=64,
+    job_timeout=90,
+    clone=None,
+    columns=(),
+    max_trials=16,
+    required_paths=(),
+):
+    """Run trusted local drivers serially against isolated synthetic fixtures."""
+    require(isinstance(cases, dict) and cases, "expected named requests")
+    require(not (clone and variants), "choose variants or a disposable clone")
+    require(bool(clone) == bool(columns), "use --explore and --column together")
+    require(
+        not required_paths or clone or variants, "source expectations require trials"
+    )
+    require(
+        all(isinstance(p, str) and p.startswith("/") for p in required_paths),
+        "expected HTTP JSON pointers",
+    )
+    require(1 <= max_jobs <= 1024 and 1 <= job_timeout <= 3600, "invalid worker limits")
     for spec in cases.values():
         if (
             not isinstance(spec, dict)
@@ -220,31 +325,86 @@ def record_cases(cases, command, database, variants=()):
             or not isinstance(spec.get("path"), str)
             or not spec["path"].startswith("/")
             or spec["path"].startswith("//")
-            or (variants and spec["method"] != "GET")
+            or ((variants or clone) and spec["method"] != "GET")
         ):
             raise ValueError("expected local paths and GET-only source trials")
-    commands = [
-        (shlex.split(app), shlex.split(db))
-        for app, db in [(command, database), *variants]
-    ]
-    if any(not app or not db for app, db in commands):
+    pairs = [(command, database), *variants]
+    if clone:
+        pairs.append(clone)
+    commands = [(shlex.split(app), shlex.split(db)) for app, db in pairs]
+    if any(not app or not db for app, db in commands) or (
+        worker is not None and not shlex.split(worker)
+    ):
         raise ValueError("expected driver and MySQL commands")
 
+    def ports(value):
+        if value is None:
+            return [None] * len(commands)
+        values = value if isinstance(value, (tuple, list)) else [value]
+        require(
+            all(type(p) is int and 0 < p < 65536 for p in values)
+            and len(values) == len(set(values)) == len(commands),
+            "provide a distinct loopback port per fixture for each recorded service",
+        )
+        return values
+
+    redis, search = ports(redis_port), ports(search_port)
+    require(not (set(redis) & set(search) - {None}), "service ports overlap")
+    readers = [mysql_reader(db) for _, db in commands]
+    if clone:
+        plan_trials(
+            readers[0](), readers[1], columns, max_trials, baseline_reader=readers[0]
+        )
     with ExitStack() as stack:
-        targets = [
-            (stack.enter_context(driver(app)), mysql_reader(db)) for app, db in commands
+
+        def launch(app, reader, r, s):
+            capture = stack.enter_context(service_capture(r, s))
+            env = os.environ.copy()
+            for key in ("EQUIV_REDIS_URL", "EQUIV_SEARCH_URL"):
+                env.pop(key, None)
+            env.update(capture.env)
+            run = stack.enter_context(driver(app, env=env))
+            work = None
+            if worker is not None:
+                cmd = app if worker == "-" else shlex.split(worker)
+                work = stack.enter_context(driver(cmd, env=env, timeout=job_timeout))
+            return _Target(run, reader, capture, work, max_jobs)
+
+        primary, *others = [
+            launch(app, reader, r, s)
+            for (app, _), reader, r, s in zip(
+                commands, readers, redis, search, strict=True
+            )
         ]
         result = {}
-        primary, *others = targets
         for name, spec in cases.items():
-            sample = observe(spec, *primary)
-            if others:
-                repeat = observe(spec, *primary)
-                trials = [
-                    (observe(spec, *target), observe(spec, *target))
-                    for target in others
-                ]
-                result[name] = with_sources(sample, repeat, trials)
-            else:
+            sample = primary.measure(spec)
+            if not others:
                 result[name] = sample.record()
+                continue
+            repeat = primary.measure(spec)
+            if clone:
+                target = others[0]
+                # Verify the unchanged control before varying a single cell.
+                try:
+                    _stable(sample, repeat, None)
+                    _stable(sample, target.measure(spec), None)
+                except ValueError as exc:
+                    row = with_sources(sample, repeat, [])
+                    row["issues"]["sources"] = str(exc)
+                    result[name] = row
+                    continue
+                trials = explore(
+                    sample.before,
+                    target.snapshot,
+                    columns,
+                    max_trials,
+                    partial(target.measure, spec),
+                    baseline_reader=primary.snapshot,
+                )
+            else:
+                trials = [(t.measure(spec), t.measure(spec)) for t in others]
+            result[name] = with_sources(
+                sample, repeat, trials, required_paths=required_paths
+            )
         return result

@@ -99,6 +99,16 @@ def observation_key(value):
     return ("scalar", json.dumps(value, allow_nan=False))
 
 
+def read_json(data):
+    # JSON serialization must preserve the input, including numeric precision.
+    parsed = json.loads(data)
+    require(
+        observation_key(load_observations(data)) == observation_key(parsed),
+        "inexact JSON number",
+    )
+    return parsed
+
+
 def observations(left, right):
     """Inputs are maps of synthetic case keys to ordered, normalized traces."""
     layers = ("http", "mysql", "redis", "search", "dom", "visual", "actions")

@@ -130,3 +130,14 @@ class RecordingTests(unittest.TestCase):
         for data in ('{"a":1,"a":2}', "0.1000000000000000001", "NaN"):
             with self.assertRaises(Unsupported):
                 read_json(data)
+
+    def test_service_ports_are_isolated_between_fixtures(self):
+        for ports in (6379, [6379, 6379], [6379, 0]):
+            with self.assertRaises(Unsupported):
+                record_cases(
+                    {"case": {"method": "GET", "path": "/lots"}},
+                    "unused",
+                    "unused",
+                    [("another", "different")],
+                    redis_port=ports,
+                )

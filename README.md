@@ -295,7 +295,7 @@ python tests/probes/check.py
 1. Prepare isolated copies of the same synthetic data. Use MySQL 8, InnoDB,
    primary keys, simple identifiers and at most 10,000 rows per table. The
    reader needs SELECT access to all tables. Keep other writers and schema
-   changes out of the test. Let background work settle before each reply.
+   changes out of the test. Report queued jobs with `--worker` or wait for background work to finish.
 2. Write a trusted driver that reads one JSON request per line, runs it and
    flushes one JSON response per line on stdout. Each reply needs `http`
    with `status` and `body`, and an ordered `sql` array of `{"sql":"…","args":[]}`
@@ -323,22 +323,134 @@ equiv flows --left reports/left.json --right reports/right.json \
   --html reports/comparison.html
 ```
 
-Omit `--variant` for writes or a single fixture. For GETs, each repeatable
-`--variant` pairs a second driver with a copy that differs by **one cell or
-one row's presence**. Both driver and reader must point to that copy.
-The recorder repeats each request twice per fixture. The `sources` layer
-reports which JSON pointers responded to the change, along with the actual
-response, SQL and ordered events. It needs no field annotations. It tests
-only the changes you supplied. Keep caches isolated and deterministic.
+Use `--variant` on read-only GETs to vary **one cell or one row's presence**
+per copy. Point each driver and reader at the same copy. Omit the option
+for writes. The recorder runs the GET twice per fixture to check stability.
+Each entry in `sources` retains every observed layer, including optional
+`params`, `redis`, `search`, `assembly` and `links` objects. Inspect
+`paths` for affected HTTP fields and `influence` for changes by layer.
 
-The [SQL parser](src/equivalence/sql.py) binds arguments and normalizes table
-aliases and supported pure `AND` predicates. It preserves projections,
-ordering, limits and statement order. Different query strategies may yield
-a SQL difference even when HTTP and saved rows match. The [store adapter](demo/store_sql.py)
-adds its own rules for joins and preloads. `state` measures net row changes
-in one database. `order` reflects observed statements, including locks
-without writes. Different initial rows, mismatched trials and incomplete
-evidence yield `unknown`. Invalid inputs or failed collection exit with code 2.
+The [SQL parser](src/equivalence/sql.py) normalizes aliases and supported
+pure `AND` predicates. It distinguishes positional sorting from bound
+constants and keeps UPDATE modifiers and targets. `order` retains reads in
+transactions and after locks, even when the [store adapter](demo/store_sql.py)
+groups repeated reads. Different query strategies can produce a SQL
+difference despite identical responses and saved rows.
+
+Compare records from the same request, MySQL projection and starting rows.
+A confirmed difference takes precedence over a gap in another layer or
+trial. For example, an unmatched trial leaves `sources` uncertain while
+a 200 versus 404 response still counts as `different`. In the absence of
+a difference, gaps yield `unknown`. Invalid input or failed collection
+exits with code 2. Keep all artifacts private, including cache values,
+job arguments, query results and snapshots.
+
+### Generate requests from field domains
+
+Save this specification as `domains.json`. Use a fresh output path.
+
+```json
+{
+  "request": {"method": "GET", "path": "/counts/{group}"},
+  "path": {"group": {"type": "integer", "min": 1, "max": 9, "value": 7}},
+  "query": {"active": {"type": "integer", "min": 0, "max": 1, "value": 1}},
+  "max_cases": 16
+}
+```
+
+```sh
+equiv generate --spec domains.json --out cases.json
+```
+
+Use the same cases for both recordings. The generator covers a baseline,
+individual changes and then pairs of fields within the budget. It includes
+integer edges and adjacent values, invalid values, omissions, repeated
+query keys in both orders and JSON nulls. Use `integer`, `boolean`,
+`string` or `enum` (with string `values`) in `path`, `query` or flat
+`body`. The driver receives JSON body text as `data`. Specify up to 32
+fields. The default budget is 256 cases, up to 4,096. It must fit all
+single-field changes. This does not exhaust all combinations.
+
+```sh
+equiv flows --left reports/left.json --right reports/right.json \
+  --baseline "0000 baseline" --html reports/inputs.html
+```
+
+The HTML and JSON reports show which paths changed within each app
+relative to that case, including query arguments and response fields.
+Use identical starting data and reset caches for each request. These
+observations help explain the comparison and do not establish causation.
+
+### Find dependencies using a disposable MySQL clone
+
+For read-only GETs, `--explore` can replace hand-built variants. Give it a
+separately named, disposable copy of the test database. Use identical schemas
+and rows, no triggers or concurrent writers, read-only app connections and
+UPDATE access **only on the selected clone columns** for the recorder.
+In `counts.json`, include only requests expected to depend on the count.
+
+```sh
+equiv record --requests counts.json --driver ./test-driver \
+  --database "mysql -BNr sample" \
+  --explore "./test-driver --fixture trial" "mysql -BNr trial" \
+  --column visits.active --max-trials 8 --require-source /body/count \
+  --out reports/sources.json
+```
+
+The recorder checks table and column metadata, primary keys, rows and an
+unchanged control run. It rotates through the selected non-key integer or
+text fields, edits one cell per trial, then restores and verifies the rows.
+The default is 16 trials, at most 128. Discard the clone after an interruption.
+Only the tested values provide evidence. Repeat `--require-source` to flag
+an HTTP JSON pointer as unknown when none of the trials changes it.
+
+### Observe Redis and OpenSearch traffic
+
+Configure the application's clients to use `EQUIV_REDIS_URL` and
+`EQUIV_SEARCH_URL` supplied to the driver and worker. The recorder starts
+temporary loopback relays. The following ports belong to isolated test
+services on the same host. See the [catalog driver](tests/services/wire_driver.py).
+
+```sh
+equiv record --requests search.json --driver ./test-driver \
+  --database "mysql -BNr sample" --redis-port 16379 --search-port 19200 \
+  --out reports/services.json
+```
+
+Use one distinct port per service per fixture, in baseline then trial order.
+The [relays](src/equivalence/services.py) compare supported Redis data
+commands, arguments, expiration and replies, and JSON OpenSearch requests
+and results excluding top-level `took`. Use serial calls, plain unauthenticated
+local services and uncompressed JSON with a known request length. Frames
+and bodies are limited to 4 MiB. Unsupported traffic, concurrent calls to
+one service or no observed call to a configured service in a case leave gaps.
+Keep service state deterministic across repeats.
+
+### Include background jobs
+
+Use `equiv record --worker` to start a second driver process, or pass a
+worker command after the flag. Use an isolated test queue with no other
+consumers. Return a `jobs` array in every foreground reply, empty when no
+jobs were enqueued. Each item needs a unique local `id`, stable `kind`
+and `args` object or array. The worker receives one line per job and must
+echo the token and ID in a single reply after the work settles.
+
+```json
+{"token":"t","job":{"id":"j","kind":"count","args":{"group":7}}}
+```
+
+```json
+{"token":"t","id":"j","status":"completed","attempts":1,"sql":[],"jobs":[]}
+```
+
+Report `completed` or `failed`, all SQL and any child jobs. Include
+`attempts` for retries and optionally `result`. The recorder processes
+jobs breadth-first and compares parent relationships, arguments, outcomes,
+service calls and committed changes at each step. Local IDs and tokens
+are excluded. Defaults are `--max-jobs 64` per request and
+`--job-timeout 90` seconds per reply. Incomplete execution cannot establish
+a match. Only jobs supplied by the driver participate. Live queue scheduling
+and races between workers are outside this test.
 
 ## Follow a request through both applications
 

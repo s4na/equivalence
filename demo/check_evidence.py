@@ -1,9 +1,11 @@
 """Exercise equal-HTTP regressions on the isolated Compose stores."""
 
+import json
 from pathlib import Path
 
 from check import Store, expect, store_port
 from check_flow import capture, request, review_trial
+from check_updates import prices
 from store_flow import normalize
 
 from equivalence.flows import compare_case
@@ -17,8 +19,8 @@ MUTATIONS = [
 ]
 
 
-def compare_effects(spec, status, state):
-    rails = capture("rails", [spec], MUTATIONS)[0].record(normalize)
+def compare_effects(spec, status, state, *flags):
+    rails = capture("rails", [spec], [*MUTATIONS, *flags])[0].record(normalize)
     go = capture("go", [spec])[0].record(normalize)
     row = compare_case(rails, go)
     expect(row["result"], "different", spec["path"])
@@ -39,6 +41,27 @@ def rejected_price():
     expect(go["order"]["events"], [], "no lock on rejected price")
     expect(rails["state"], {}, "rejected price writes")
     print("Invalid price returned 422 on both sides, only Rails took the lock")
+
+
+def stale_price():
+    # Use a no-op update so the second read is the only difference.
+    left, right = prices()
+    expect(left, right, "starting prices")
+    spec = request("/prices/1", 5, "PUT", json.dumps({"price": left}))
+    rails, go = compare_effects(spec, 200, "match", "stale")
+    expect(rails["state"], {}, "same price writes")
+    expect(rails["mysql"], go["mysql"], "same rows")
+    expect(
+        [step["kind"] for step in rails["order"]["events"]],
+        ["begin", "lock", "commit"],
+        "missing read after lock",
+    )
+    expect(
+        [step["kind"] for step in go["order"]["events"]],
+        ["begin", "lock", "read", "commit"],
+        "fresh read after lock",
+    )
+    print("Only Go reread the price after acquiring the lock")
 
 
 def lost_favorite():
@@ -90,5 +113,6 @@ def review_count():
 
 if __name__ == "__main__":
     rejected_price()
+    stale_price()
     lost_favorite()
     review_count()
