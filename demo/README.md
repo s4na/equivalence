@@ -121,6 +121,89 @@ These traces contain HTTP status and decoded JSON only. The script checks
 cache headers separately. It runs a store-specific scenario and does not
 extend static analysis or automatic dependency tracing to these apps.
 
+## Compare request flows
+
+Install the Python package from the repository root (`python -m pip install .`).
+Use an isolated Compose project with the original prices and no concurrent
+clients. Use the same Compose environment, including `COMPOSE_PROJECT_NAME`,
+for startup and checks. Each output directory must be new.
+
+```sh
+python demo/check_flow.py --out reports/flows --mutations
+```
+
+[The driver](check_flow.py) runs 50 requests per app through the real
+Rails router and Go HTTP mux in separate processes inside the running
+containers. It uses test members 3 and 4, edits and restores one price
+as member 5, then checks the stored price and published revisions.
+Revision numbers advance. Each run gets its own short-lived Redis key
+prefix. The web servers have no trace endpoint.
+
+For a read-only comparison, supply one or more GET paths instead. The same
+request twice exercises a cache miss followed by a hit. Use only synthetic
+inputs. The command defaults to member 3.
+
+```sh
+python demo/check_flow.py --member 4 --out reports/one \
+  --get '/products?q=notebook&size=A5&ruling=grid&in_stock=1' \
+  --get '/products?q=notebook&size=A5&ruling=grid&in_stock=1'
+```
+
+Open `index.html` in the output directory. In the full run, **Vary one input**
+compares eight cold searches against the same baseline. For example, changing
+`page` changes the OpenSearch offset, the ranked IDs passed to MySQL and the
+returned cards. Expanding a case shows the original request, values and
+changed paths. A repeated value can hide an input's influence on other data.
+
+| Layer | What the adapters compare |
+| --- | --- |
+| `params` | Parsed path, member, query and body fields reached before the response |
+| `redis` | Cache outcome, published revision and expiration on writes |
+| `search` | Sent DSL, ordered product IDs and total on a miss |
+| `mysql` | Bound row selections, related-item limit, write values and price lock on edits |
+| `assembly` | Membership tier, IDs used, cards, cart rows, stock, discounted amount and previous price when applicable |
+| `links` | Selected sources for fields and operations, plus observed changes for each input trial |
+| `http` | Status and decoded JSON, including list order |
+
+The [Rails probe](rails/trace.rb) reads Active Record notifications and
+observes Redis and HTTP calls. [Go](go/trace.go) records driver calls and
+search requests at their call sites. The [SQL adapter](store_sql.py)
+recognizes the demo queries, including equivalent preloads and joins.
+It collapses repeated identical reads. Unrecognized SQL makes the layer
+unknown. The [store adapter](store_flow.py) ignores empty or reordered
+conjunctive filters and preserves nested boundaries, operators and sort
+order. Cache hits use cached IDs and totals without inventing a search call.
+
+These adapters use explicit source annotations in the apps, including
+the selected product or brand override. They do not infer arbitrary code
+dependencies. Changing an expression without changing its annotations or
+observed values can go undetected. The check covers the listed requests
+and does not trace background jobs or prove that every write committed.
+The separate publication check below exercises an intentional rollback.
+
+### Recheck saved observations
+
+```sh
+equiv flows --left reports/flows/rails.json --right reports/flows/go.json \
+  --json reports/recheck.json --html reports/recheck.html
+```
+
+This command is offline. Each input maps case names to the same request
+and seven layer objects. Use an empty object for an observed but unused
+layer. Report incomplete evidence in `issues`, keyed by layer. Missing
+cases, mismatched requests and incomplete layers yield `unknown`. The
+exit code is 1 for an observed difference, 2 for unknown without a known
+difference or invalid input, and 0 for matching observations. Differences
+use JSON pointers within the layer. Keep the files private, especially
+the `*.raw.json` captures containing SQL and arguments.
+
+With `--mutations`, [five more cases](flow_mutations.rb) exercise the
+adapters in a separate Rails process. The four changes affect input
+normalization, a search operator, the related-product limit and the
+engraving source. Each must be detected despite matching HTTP results.
+Reordering nested filters must still match. Inspect `mutations/index.html`
+for those cases.
+
 ## Check known differences
 
 On an isolated project with the original prices, run the following without

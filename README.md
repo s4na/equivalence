@@ -21,7 +21,18 @@ Open [the store](http://127.0.0.1:8080/) and select **A5**, **Grid** and
 the cart and apply `SAVE10`. Choose **Inspect** to compare both responses.
 The [demo guide](demo/README.md) also shows how to check search ranking
 after price edits and detect a rolled-back write behind matching responses.
-Run `docker compose stop` when finished.
+To compare the request parameters, actual OpenSearch queries, MySQL
+reads and writes, and how each app builds the response, install the Python
+package as below and run the [request flow check](demo/README.md#compare-request-flows).
+It uses the synthetic stores and temporarily changes a price.
+
+```sh
+python demo/check_flow.py --out reports/flows --mutations
+equiv flows --left reports/flows/rails.json --right reports/flows/go.json
+```
+
+Open `reports/flows/index.html` locally to see which fields changed when
+each input varied. Run `docker compose stop` when finished.
 
 ## Try the synthetic examples
 
