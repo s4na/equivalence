@@ -54,33 +54,46 @@ def _digest(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
 
 
+def call_labels(mysql, services):
+    """Keep the names needed for ordinal lookup, without copying service results."""
+    if not isinstance(mysql, dict):
+        return None
+    labels = {"mysql": mysql.get("statements")}
+    for service, key in (("redis", "command"), ("search", "path")):
+        if service not in services:
+            continue
+        data = services[service]
+        if not isinstance(data, dict) or not isinstance(data.get("calls"), list):
+            return None
+        labels[service] = [
+            c.get(key) if isinstance(c, dict) else None for c in data["calls"]
+        ]
+    return labels
+
+
+def timeline_calls(capture):
+    if capture.get("projection") == "adapter":
+        return capture.get("timeline_calls")
+    return call_labels(capture.get("mysql"), capture)
+
+
 def _timeline_complete(capture):
     # The nth occurrence of a service refers to its nth recorded call.
     timeline = capture.get("timeline")
-    if not isinstance(timeline, dict) or not _complete(
-        "mysql", {**capture, "profile": "mysql", "projection": "sql"}
-    ):
+    labels = timeline_calls(capture)
+    if not isinstance(timeline, dict) or not isinstance(labels, dict):
         return False
     events = timeline.get("events")
-    if not isinstance(events, list) or not all(
-        name in ("mysql", "redis", "search") for name in events
-    ):
-        return False
-    expected = Counter(mysql=len(capture["mysql"]["statements"]))
-    for service in ("redis", "search"):
-        if service in capture:
-            data = capture[service]
-            if not isinstance(data, dict) or not isinstance(data.get("calls"), list):
-                return False
-            field = "command" if service == "redis" else "path"
-            if not all(
-                isinstance(c, dict) and isinstance(c.get(field), str) and c[field]
-                for c in data["calls"]
-            ):
-                return False
-            expected[service] = len(data["calls"])
-    return Counter(events) == expected and any(
-        key in capture for key in ("redis", "search")
+    return (
+        {"mysql"} < labels.keys() <= {"mysql", "redis", "search"}
+        and isinstance(events, list)
+        and all(isinstance(name, str) and name in labels for name in events)
+        and all(
+            isinstance(calls, list) and all(isinstance(s, str) and s for s in calls)
+            for calls in labels.values()
+        )
+        and Counter(events)
+        == {name: len(calls) for name, calls in labels.items() if calls}
     )
 
 

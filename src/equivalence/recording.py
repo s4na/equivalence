@@ -6,13 +6,14 @@ import os
 import shlex
 import subprocess
 from contextlib import ExitStack, contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from queue import Empty, Queue
 from threading import Thread
 
 from .fixtures import explore, plan_trials
-from .flows import ALL_LAYERS, changes
+from .flows import ALL_LAYERS, call_labels, changes
 from .jobs import drain
 from .model import require
 from .runtime import observation_key, read_json
@@ -38,12 +39,19 @@ class Sample:
         """Keep the DB observations independent of any application projection."""
         if adapter is None:
             record = {"request": self.request, "http": self.raw["http"], "issues": {}}
-            for key in ("params", "redis", "search", "assembly", "links", "timeline"):
+            for key in ("params", "redis", "search", "assembly", "links"):
                 if key in self.raw:
                     record[key] = self.raw[key]
         else:
-            record = adapter(self.request, self.raw)
+            # Projections may consume or rewrite their inputs. Preserve the
+            # original calls for the recorder's independent sequence.
+            raw = deepcopy(self.raw) if "timeline" in self.raw else self.raw
+            record = adapter(self.request, raw)
             record["projection"] = "adapter"
+            record.pop("timeline", None)
+            record.pop("timeline_calls", None)
+        if "timeline" in self.raw:
+            record["timeline"] = self.raw["timeline"]
         issues = record["issues"]
         reported = self.raw.get("issues", {})
         require(
@@ -71,6 +79,8 @@ class Sample:
             record["order"] = {"events": sql["effects"]}
             if adapter is None:
                 record["mysql"] = {"statements": sql["statements"]}
+            elif "timeline" in record:
+                record["timeline_calls"] = call_labels(sql, self.raw)
         except ValueError as exc:
             issues["order"] = str(exc)
             issues.setdefault("mysql", str(exc))
@@ -161,7 +171,7 @@ def with_sources(baseline, repeat, trials, adapter=None, *, required_paths=()):
             observed.update(paths)
             fields = {
                 key: trial[key]
-                for key in ALL_LAYERS
+                for key in (*ALL_LAYERS, "timeline_calls")
                 if key in trial and key != "sources"
             }
             record["sources"][label] = {

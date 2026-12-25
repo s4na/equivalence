@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import Unsupported, compare
 from .accuracy import accuracy
-from .flows import ALL_LAYERS, flows
+from .flows import ALL_LAYERS, flows, timeline_calls
 from .follow import follow
 from .generate import generate
 from .graphs import graphs
@@ -102,15 +102,11 @@ def _sequence(record):
     """Expand each verified ordinal with its call, for human review."""
     steps = []
     positions = Counter()
+    labels = timeline_calls(record)
     for service in record["timeline"]["events"]:
         index = positions[service]
         positions[service] += 1
-        if service == "mysql":
-            label = record["mysql"]["statements"][index]
-        else:
-            call = record[service]["calls"][index]
-            label = call.get("command") if service == "redis" else call.get("path")
-        steps.append(f"{service}[{index}] {label}")
+        steps.append(f"{service}[{index}] {labels[service][index]}")
     return steps
 
 

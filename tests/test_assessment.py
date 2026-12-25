@@ -20,7 +20,60 @@ def read(count=1):
     return Sample({"method": "GET", "path": "/bins/1"}, raw, db, db)
 
 
+def project(request, raw):
+    # Project service calls into domain values, without any recorder metadata.
+    return {
+        "request": request,
+        "http": raw["http"],
+        "mysql": {"lookup": "bin"},
+        "redis": {"cache": "hit"},
+        "search": {},
+        "params": {},
+        "links": {},
+        "assembly": {},
+        "issues": {},
+    }
+
+
+def ordered(count=1):
+    sample = read(count)
+    sample.raw["redis"] = {"calls": [{"command": "GET", "result": "cached"}]}
+    sample.raw["timeline"] = {"events": ["mysql", "redis"]}
+    return sample
+
+
 class AssessmentTests(unittest.TestCase):
+    def test_adapter_preserves_order_without_replacing_the_projection(self):
+        sample = ordered()
+        a = sample.record(project)
+        self.assertEqual(a["mysql"], {"lookup": "bin"})
+        self.assertEqual(a["redis"], {"cache": "hit"})
+        self.assertEqual(compare_case(a, a, required=["timeline"])["result"], "match")
+        other = ordered()
+        other.raw["timeline"]["events"].reverse()
+        b = other.record(project)
+        pair = ({"case": a}, {"case": b})
+        report = flows(*pair)
+        self.assertEqual(report["counts"], {"different": 1})
+        self.assertEqual(report["layer_counts"]["timeline"], {"different": 1})
+        html = report_html(report, pair)
+        self.assertIn("mysql[0] SELECT", html)
+        self.assertIn("redis[0] GET", html)
+        sample.raw["sql"].append({"sql": "SELECT id FROM bins", "args": []})
+        broken = sample.record(project)
+        self.assertEqual(compare_case(broken, broken)["result"], "unknown")
+
+    def test_adapter_keeps_timeline_evidence_in_source_trials(self):
+        def record(trial):
+            return with_sources(ordered(), ordered(), [(trial, trial)], adapter=project)
+
+        a = record(ordered(2))
+        self.assertEqual(compare_case(a, a)["result"], "match")
+        changed = ordered(2)
+        changed.raw["timeline"]["events"].reverse()
+        row = compare_case(a, record(changed))
+        self.assertEqual(row["layers"]["sources"]["result"], "different")
+
     def test_read_strategy_is_reported_without_certifying_equivalence(self):
         a = read().record()
         b = deepcopy(a)
