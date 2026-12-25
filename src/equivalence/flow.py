@@ -84,6 +84,10 @@ class Frame:
     receiver: int | None = None
 
 
+def redis_key(command, key):
+    return hashlib.sha256((command + "\0" + key).encode()).hexdigest()
+
+
 def varname(key):
     return key.partition("@")[0] if not key.startswith("@") else key
 
@@ -97,6 +101,9 @@ class Execution:
         self.instances = {}
         self.objects = {}
         self.finders = []
+        self.searches = {}
+        self.relations = []
+        self.rows = {}
         self.writes = []
         self.renderers = []
         self.unknown = Counter()
@@ -184,11 +191,53 @@ class Execution:
                     self.link(j, i, "result", varname(key))
         f.returned.clear()
 
+    def materialize(self, kind, i, values):
+        query = values.get("query")
+        if kind == "search_start":
+            self.searches.pop(query, None)
+            self.rows.pop(query, None)
+        elif kind == "relation":
+            self.relations.append((query, []))
+        elif kind == "rows":
+            if not self.relations:
+                self.unknown["unpaired_relation"] += 1
+                return
+            query, statements = self.relations.pop()
+            # Nested preloads may issue unrelated SQL. Require a unique
+            # statement and the exact records returned by the search.
+            if len(statements) == 1:
+                for token in values.values():
+                    self.rows.setdefault(query, {})[token] = statements[0], i
+            elif values:
+                self.unknown["ambiguous_relation"] += 1
+        else:
+            source = self.searches.get(query)
+            used = set()
+            for key, token in values.items():
+                if key == "query" or not token.startswith("ref:"):
+                    continue
+                if source is None:
+                    self.unknown["unpaired_search"] += 1
+                    continue
+                result = self.add("record", "search result")
+                self.link(source, result, "result", "search membership")
+                self.objects[token] = result
+                pair = self.rows.get(query, {}).get(token)
+                if pair:
+                    sql, rows = pair
+                    if pair not in used:
+                        self.link(source, sql, "argument", "populate hits")
+                        self.link(sql, rows, "result", "loaded relation")
+                        used.add(pair)
+                    self.link(rows, result, "member", "returned record")
+
     def external(self, e, f, values):
         kind = e["phase"]
         i = self.add(kind, e["text"])
         self.link(f.site, i, "call", kind)
-        if kind == "template":
+        if kind in ("relation", "rows", "results", "search_start"):
+            self.materialize(kind, i, values)
+        elif kind == "template":
             self.renderers.append([])
         elif kind == "rendered" and self.renderers:
             for j in self.renderers.pop():
@@ -199,6 +248,15 @@ class Execution:
                 self.writes.append(i)
         elif kind == "operation":
             owner = self.nodes[f.site]
+            if e["text"].startswith("redis:"):
+                command = e["text"].split(":", 1)[1]
+                self.nodes[i].update(text=command, effects=["redis"])
+                self.link(f.site, i, "argument", "client call")
+                if values.get("argument", "").startswith("s:"):
+                    self.nodes[i]["fingerprint"] = redis_key(
+                        command, values["argument"]
+                    )
+                return
             owner.setdefault("effects", []).append(e["text"])
             arguments = sorted(
                 (varname(k), v)
@@ -255,7 +313,17 @@ class Execution:
                     self.renderers[-1].append(i)
             if values["value"]:
                 f.returned.append((i, [values["value"]]))
-        elif kind in SERVICES:
+        elif kind in SERVICES or kind == "redis":
+            if kind == "search" and values.get("$query"):
+                self.searches[values["$query"]] = i
+            if kind == "mysql" and self.relations:
+                self.relations[-1][1].append(i)
+            if kind == "redis" and values.get("key", "").startswith("s:"):
+                self.nodes[i]["fingerprint"] = redis_key(e["text"], values["key"])
+            if kind == "redis" and e.get("outcome"):
+                self.nodes[i]["outcome"] = e["outcome"]
+            if kind == "redis" and values.get("value"):
+                f.returned.append((i, [values["value"]]))
             self.nodes[i]["effects"] = [kind]
             if e.get("fingerprint"):
                 self.nodes[i]["fingerprint"] = e["fingerprint"]
@@ -355,7 +423,7 @@ class Execution:
         self.nodes[final]["responses"] = [str(record["status"])]
         for i in self.writes:
             self.link(i, final, "result", "response write")
-        if len(self.frames) != 1 or self.finders or self.renderers:
+        if len(self.frames) != 1 or self.finders or self.renderers or self.relations:
             self.unknown["incomplete_stack"] += 1
         if record["partial"]:
             self.unknown["partial_capture"] += 1

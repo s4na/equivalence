@@ -97,7 +97,12 @@ func (r *rewriter) boundary(call *ast.CallExpr) {
 			kind = "search"
 		}
 	case "Get", "Set", "Del", "SetEX", "HGet", "HSet":
-		if strings.Contains(receiver, "redis") || strings.Contains(receiver, "cache") {
+		if strings.Contains(receiver, "redis") {
+			kind = "redis:" + strings.ToUpper(method)
+			if len(call.Args) > 1 && (r.text(call.Args[0]) == "ctx" || strings.HasSuffix(r.text(call.Args[0]), ".Context()")) {
+				index = 1
+			}
+		} else if strings.Contains(receiver, "cache") {
 			kind = "cache"
 		}
 	}

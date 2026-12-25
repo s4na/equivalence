@@ -114,7 +114,18 @@ def details(graph):
         "service_counts": dict(
             Counter(kind for n in nodes for kind in n.get("effects", []))
         ),
-        "paths": {k: v["path"] for k, v in layers["dependencies"].items()},
+        "chains": {
+            k: [
+                {"node": j, "kind": nodes[j]["kind"], "label": nodes[j]["text"][:96]}
+                for j in v["path"]
+            ]
+            for k, v in layers["chains"].items()
+        },
+        "paths": {
+            k: v["path"]
+            for layer in ("dependencies", "chains")
+            for k, v in layers[layer].items()
+        },
     }
 
 

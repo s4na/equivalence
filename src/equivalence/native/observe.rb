@@ -6,6 +6,7 @@ require 'digest'
 require 'rack/mock'
 require File.expand_path('config/environment', Dir.pwd) unless defined?(Rails) && Rails.application&.initialized?
 
+require_relative 'result_events'
 require_relative 'boundary_events'
 
 # A single synchronous test request. Object identities never leave this execution.
@@ -45,8 +46,8 @@ class RequestTrace
   def snapshot(trace)
     scope = trace.binding
     vars = scope.local_variables.to_h { |k| [k.to_s, stamp(scope.local_variable_get(k))] }
-    trace.self.instance_variables.each do |k|
-      vars[k.to_s] = stamp(trace.self.instance_variable_get(k))
+    Kernel.instance_method(:instance_variables).bind_call(trace.self).each do |k|
+      vars[k.to_s] = stamp(Kernel.instance_method(:instance_variable_get).bind_call(trace.self, k))
     end
     vars
   end

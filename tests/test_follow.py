@@ -3,7 +3,7 @@ import unittest
 
 from equivalence import Unsupported
 from equivalence.flow import Execution
-from equivalence.follow import expand, response
+from equivalence.follow import details, expand, response
 
 
 class TraceTest(unittest.TestCase):
@@ -61,3 +61,80 @@ class TraceTest(unittest.TestCase):
             ],
             [(1, 2), (2, 4)],
         )
+
+
+class RecordFlow(unittest.TestCase):
+    def render(
+        self, member="ref:item", owner="ref:item", query="ref:search", visible=True
+    ):
+        trace = Execution()
+
+        def visit(phase, **args):
+            trace.consume(
+                {"phase": phase, "text": phase, "vars": args, "in_body": visible}
+            )
+
+        visit("search_start", query="ref:search")
+        visit("search", **{"$query": "ref:search"})
+        visit("relation", query="ref:search")
+        visit("mysql")
+        visit("relation", query="ref:search")
+        visit("mysql")
+        visit("rows", item="ref:unused")
+        visit("rows", item="ref:item")
+        visit("results", query=query, item=member)
+        visit("template")
+        visit("attribute", owner=owner, value="s:name")
+        visit("rendered")
+        graph = trace.build(
+            {"events": [], "partial": False, "pattern": "index", "status": 200}
+        )
+        return graph, details(graph | {"http": {}})
+
+    def test_rendered_member(self):
+        graph, report = self.render()
+        trail = report["paths"]["search → mysql → http.200"]
+        self.assertEqual(
+            [graph["nodes"][i]["kind"] for i in trail],
+            ["search", "mysql", "rows", "record", "attribute", "rendered", "response"],
+        )
+        self.assertEqual(trail[1], 4)
+
+    def test_unrelated_objects(self):
+        for change in (
+            {"query": "ref:other"},
+            {"member": "ref:missing"},
+            {"owner": "ref:unused"},
+            {"visible": False},
+        ):
+            with self.subTest(**change):
+                _, report = self.render(**change)
+                self.assertEqual(report["chains"], {})
+
+    def test_redis_key_and_outcome(self):
+        trace = Execution()
+        trace.consume(
+            {
+                "phase": "redis",
+                "text": "GET",
+                "outcome": "miss",
+                "vars": {"key": "s:digest"},
+            }
+        )
+        trace.consume(
+            {
+                "phase": "operation",
+                "text": "redis:GET",
+                "vars": {"argument": "s:digest"},
+            }
+        )
+        trace.consume(
+            {"phase": "operation", "text": "redis:GET", "vars": {"argument": "s:other"}}
+        )
+        graph = trace.build(
+            {"events": [], "partial": False, "pattern": "index", "status": 200}
+        )
+        first, second, third = graph["nodes"][1:4]
+        self.assertEqual(first["fingerprint"], second["fingerprint"])
+        self.assertNotEqual(first["fingerprint"], third["fingerprint"])
+        self.assertEqual(first["outcome"], "miss")

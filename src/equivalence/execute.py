@@ -62,6 +62,7 @@ def rails_run(root, paths, command=None, example=None):
         script = work / "observe.rb"
         shutil.copyfile(NATIVE / "observe.rb", script)
         shutil.copy(NATIVE / "boundary_events.rb", work)
+        shutil.copy(NATIVE / "result_events.rb", work)
         (work / "requests.json").write_text(json.dumps(paths))
         if example:
             require(

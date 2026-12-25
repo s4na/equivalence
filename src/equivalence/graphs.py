@@ -87,6 +87,8 @@ def project(graph, facts):
             starts[i].append(effect)
             add("operations", effect, path(reached, i), loc)
             add(effect, node["text"], [i], loc)
+            if effect == "redis" and node.get("outcome"):
+                add("redis_outcomes", node["text"] + " " + node["outcome"], [i], loc)
             if node.get("fingerprint"):
                 add(effect + "_arguments", node["fingerprint"], [i], loc)
         if node.get("filter"):
@@ -119,6 +121,10 @@ def project(graph, facts):
         for i, targets in data.items()
         if i in reached
     }
+    # Compose only through the very same SQL node. Matching layer names
+    # alone cannot connect a search to an unrelated response.
+    bridges = {}
+    responses = []
     for i, sources in starts.items():
         prev = {i: None}
         todo = deque([i])
@@ -127,6 +133,10 @@ def project(graph, facts):
             for source in sources:
                 for sink in ends[j]:
                     if source != sink or i != j:
+                        if source == "search" and sink == "mysql":
+                            bridges.setdefault(j, path(prev, j))
+                        if source == "mysql" and sink.startswith("http."):
+                            responses.append((i, sink, path(prev, j)))
                         add(
                             "dependencies",
                             source + " → " + sink,
@@ -139,6 +149,14 @@ def project(graph, facts):
                 if k not in prev:
                     prev[k] = j
                     todo.append(k)
+    for sql, sink, trail in responses:
+        if sql in bridges:
+            add(
+                "chains",
+                "search → mysql → " + sink,
+                bridges[sql][:-1] + trail,
+                nodes[trail[-1]].get("loc"),
+            )
     for i in reached:
         node = nodes[i]
         if (

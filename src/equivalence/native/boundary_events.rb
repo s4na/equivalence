@@ -2,27 +2,31 @@
 
 # Framework boundary probes share the request's local event stream.
 module BoundaryEvents
-  WATCH = %i[execute perform_request call with without find render redirect_to head _read_attribute [] to_h
-             to_hash].freeze
+  include ResultEvents
+
+  WATCH = %i[results populate_hits exec_queries execute perform_request call with without find render
+             redirect_to head _read_attribute [] to_h to_hash].freeze
 
   def framework(trace)
     return if trace.event == :line || !WATCH.include?(trace.method_id)
 
     name = trace.defined_class.to_s
-    case [name, trace.method_id]
-    when ['ActionView::Template', :render] then template(trace)
-    when ['ActiveRecord::FinderMethods', :find] then finder(trace)
-    else trace.event == :return ? returned(trace, name) : dispatch(trace, name)
-    end
+    handler = HANDLERS[[name, trace.method_id]]
+    return public_send(handler, trace) if handler
+
+    trace.event == :return ? returned(trace, name) : dispatch(trace, name)
   end
 
-  def template(trace)
-    return emit('template', 'view') if trace.event == :call
-
-    body = trace.return_value
-    emit('rendered', 'view')
-    @views << [@events.last, body.b] if body.is_a?(String) && body.bytesize >= 32 && @views.size < 300
-  end
+  HANDLERS = {
+    ['Sunspot::Search::AbstractSearch', :execute] => :search_scope,
+    ['Sunspot::Search::AbstractSearch', :results] => :results,
+    ['Sunspot::Search::HitEnumerable', :populate_hits] => :hydration,
+    ['ActiveRecord::Relation', :exec_queries] => :relation,
+    ['Redis::Client', :call] => :redis,
+    ['RedisClient', :call] => :redis,
+    ['ActionView::Template', :render] => :template,
+    ['ActiveRecord::FinderMethods', :find] => :finder
+  }.freeze
 
   def dispatch(trace, name)
     case trace.method_id
@@ -31,24 +35,7 @@ module BoundaryEvents
     when :execute, :perform_request then search(trace, name)
     when :with, :without
       restriction(trace, name)
-    when :call
-      emit('cache', 'call', snapshot(trace)) if name.match?(/\ARedis(Client)?(::Client)?\z/)
     end
-  end
-
-  def search_client?(name, method)
-    (name == 'RSolr::Client' && method == :execute) ||
-      (name.start_with?('OpenSearch::') && method == :perform_request)
-  end
-
-  def search(trace, name)
-    return unless search_client?(name, trace.method_id)
-
-    scope = trace.binding
-    fields = %i[request_context body params].filter_map do |key|
-      scope.local_variable_get(key) if scope.local_variable_defined?(key)
-    end
-    emit('search', trace.method_id.to_s, snapshot(trace), fingerprint: digest(fields))
   end
 
   def filter_args(trace)

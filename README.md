@@ -313,6 +313,49 @@ or a runner error. A matching run cannot prove equivalence for all inputs.
 Use identical seeds, repeat an unchanged run and inspect the changed layer
 before attributing a delta to a code change.
 
+### Trace search results into a rendered response
+
+`execution[].chains` displays a witness with node indices and short labels.
+The `chains` layer compares the observed paths on each side. Open the
+corresponding side's graph to inspect all contributing edges.
+
+```mermaid
+flowchart LR
+    S[Search call] -->|same search object| Q[Load hits via SQL]
+    Q --> R[Loaded records]
+    R -->|same instance| H[Returned search member]
+    H --> A[Read attribute]
+    A --> T[Rendered fragment]
+    T -->|present in body| B[HTTP response]
+    Q -.-> P[Association preload]
+```
+
+On Rails, the probe observes Sunspot execution, lazy hit loading through
+Active Record, and the actual collection returned by `results`. Nested
+relations have independent SQL scopes. A relation must have a single
+observed SQL statement and a matching returned record for that SQL link.
+On Go, the probe follows executed assignments, arguments and results.
+Both sides join the two path segments at the same SQL node. A search and an
+unrelated database read in the same request are insufficient. A path
+shows observed data use, not the exact bytes contributed by each field.
+
+### Distinguish Redis calls from cache events
+
+`cache` includes framework notifications. `redis` records supported Ruby
+client calls and Go client call sites identified by naming conventions.
+The key fingerprint includes the operation. Ruby GET and HGET also report
+hit or miss in `redis_outcomes`. These are client observations. Pipelines,
+retries, client wrappers, errors and other protocols can require separate
+server-side verification. An empty layer does not establish a cache hit or
+a cache miss.
+
+For reproducible comparisons, populate isolated test stores from the same
+fixture, check sorted row digests over the same columns, rebuild both search
+indexes and start with empty cache namespaces. Keep request order fixed
+when measuring a warm cache. Compare service counters before and after the
+run. Then change a single displayed value, check both bodies and repeat
+after restoring the fixture. The tool does not reset your stores.
+
 ## Compare complete endpoint graphs
 
 Use `graphs` for external effects. The arithmetic solver in `compare` does
