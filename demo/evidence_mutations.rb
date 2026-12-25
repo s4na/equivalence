@@ -15,6 +15,14 @@ module EvidenceMutations
     end
   end
 
+  # Reuse the price read before the lock, skipping the second SELECT.
+  module StalePrice
+    def update
+      @product.define_singleton_method(:reload) { self }
+      super
+    end
+  end
+
   # Render the ordinary success response and then discard the write.
   module LostFavorite
     def update
@@ -32,7 +40,7 @@ module EvidenceMutations
     end
   end
 
-  PricesController.prepend(EarlyLock)
+  PricesController.prepend(ARGV.first == 'stale' ? StalePrice : EarlyLock)
   FavoritesController.prepend(LostFavorite)
   ProductCard.prepend(WrongCount)
 end

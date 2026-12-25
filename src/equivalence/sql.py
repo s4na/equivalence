@@ -19,7 +19,11 @@ def _require(condition, reason):
 
 
 def _render(node):
-    return node.sql(dialect="mysql", comments=False, unsupported_level=ErrorLevel.RAISE)
+    sql = node.sql(dialect="mysql", comments=False, unsupported_level=ErrorLevel.RAISE)
+    if modifiers := node.meta.get("mysql_update_modifiers"):
+        _require(sql.startswith("UPDATE "), "unsupported UPDATE form")
+        return f"UPDATE {modifiers} {sql.removeprefix('UPDATE ')}"
+    return sql
 
 
 def _literal(value):
@@ -30,6 +34,37 @@ def _literal(value):
     ):
         return exp.convert(value)
     raise ValueError("unsupported SQL argument")
+
+
+def _update_modifiers(tokens):
+    # SQLGlot can read LOW_PRIORITY as the table and the real table as an
+    # alias. Remove only the leading modifier tokens and retain them as part
+    # of the statement, before the parser can mistake them for identifiers.
+    if not tokens or tokens[0].token_type != TokenType.UPDATE:
+        return []
+    modifiers = []
+    for word in ("LOW_PRIORITY", "IGNORE"):
+        index = len(modifiers) + 1
+        if index < len(tokens):
+            token = tokens[index]
+            if (
+                token.token_type in (TokenType.VAR, TokenType.IGNORE)
+                and token.text.upper() == word
+            ):
+                modifiers.append(token)
+    return modifiers
+
+
+def _bind(placeholder, value):
+    # ORDER BY 1 and GROUP BY 1 can refer to the first projection. A
+    # prepared parameter at that position is a constant, even when bound
+    # to an integer. Preserve this distinction through parentheses.
+    parent = placeholder.parent
+    while isinstance(parent, exp.Paren):
+        parent = parent.parent
+    if value.is_int and isinstance(parent, (exp.Ordered, exp.Group)):
+        value = exp.Placeholder(this=f"bound_int_{_render(value)}")
+    placeholder.replace(value)
 
 
 def _bound(statement):
@@ -53,9 +88,10 @@ def _bound(statement):
         c.lstrip().startswith(("!", "+")) for t in tokens for c in t.comments
     ):
         raise ValueError("executable SQL comment or hint")
+    modifiers = _update_modifiers(tokens)
     bindings = {}
-    parts = []
-    pos = 0
+    parts = ["UPDATE "] if modifiers else []
+    pos = modifiers[-1].end + 1 if modifiers else 0
     for index, token in enumerate(positions):
         key = f"eq_bind_{index}"
         bindings[key] = _literal(args[index])
@@ -70,10 +106,22 @@ def _bound(statement):
     tree = trees[0]
     if any(not q.expressions or q.args.get("into") for q in tree.find_all(exp.Select)):
         raise ValueError("unsupported SELECT")
-    if isinstance(tree, exp.Update) and (
-        not tree.expressions or any(not isinstance(e, exp.EQ) for e in tree.expressions)
-    ):
-        raise ValueError("unsupported UPDATE assignments")
+    if isinstance(tree, exp.Update):
+        if not tree.expressions or any(
+            not isinstance(e, exp.EQ) for e in tree.expressions
+        ):
+            raise ValueError("unsupported UPDATE assignments")
+        target = tree.this.this
+        if (
+            isinstance(target, exp.Identifier)
+            and not target.quoted
+            and target.name.upper() in ("LOW_PRIORITY", "IGNORE")
+        ):
+            raise ValueError("unsupported UPDATE modifier")
+        if modifiers:
+            tree.meta["mysql_update_modifiers"] = " ".join(
+                t.text.upper() for t in modifiers
+            )
     if isinstance(tree, exp.Insert) and not tree.expression:
         raise ValueError("missing INSERT values")
     if type(tree) in _BOUNDARIES and (
@@ -86,7 +134,7 @@ def _bound(statement):
         value = bindings.pop(placeholder.name, None)
         if value is None:
             raise ValueError("unresolved SQL parameter")
-        placeholder.replace(value)
+        _bind(placeholder, value)
     if bindings:
         raise ValueError("unused SQL parameter")
     return tree
@@ -255,6 +303,20 @@ def parse(statement):
             if ordered.args.get("desc") is False:
                 ordered.set("desc", None)
         for clause in tree.find_all(exp.Where, exp.Having, exp.Join):
+            # A batch lookup of one integer ID may use either predicate.
+            # Restrict this to simple filters, preserving SELECT labels,
+            # subqueries, multi-value lists and mixed-type conversions.
+            if isinstance(clause, exp.Where):
+                for part in list(_conjuncts(clause.this)):
+                    if (
+                        isinstance(part, exp.In)
+                        and isinstance(part.this, exp.Column)
+                        and len(part.expressions) == 1
+                        and part.expressions[0].is_int
+                    ):
+                        part.replace(
+                            exp.EQ(this=part.this, expression=part.expressions[0])
+                        )
             if isinstance(clause, exp.Join) and clause.kind == "INNER":
                 clause.set("kind", None)
             _order(clause, "on" if isinstance(clause, exp.Join) else "this")
@@ -271,9 +333,19 @@ def _table_name(table):
     return ".".join(p.name for p in table.parts)
 
 
-def _effects(tree, position):
+def _effects(tree, position, track_reads):
     if type(tree) in _BOUNDARIES:
         yield {"kind": _BOUNDARIES[type(tree)]}
+    # A read after a lock is a fresh decision point, even if it queries
+    # the same row as an earlier read. Retain the read order
+    # independently of adapters that group reads or collapse preloads.
+    if track_reads and isinstance(tree, exp.Select) and not tree.find(exp.Lock):
+        where = tree.args.get("where")
+        yield {
+            "kind": "read",
+            "tables": [_table_name(t) for t in tree.find_all(exp.Table)],
+            "where": _render(where.this) if where else None,
+        }
     for lock in tree.find_all(exp.Lock):
         query = lock.parent
         if not isinstance(query, exp.Select) or not query.args.get("from_"):
@@ -296,15 +368,19 @@ def analyze(statements):
     _require(isinstance(statements, list), "missing SQL trace")
     sql, effects = [], []
     transaction = False
+    track_reads = False
     try:
         for statement in statements:
             tree = parse(statement)
             if type(tree) in _BOUNDARIES:
                 begins = isinstance(tree, exp.Transaction)
                 _require(begins != transaction, "unbalanced SQL transaction")
-                transaction = begins
+                transaction = track_reads = begins
+            elif tree.find(exp.Lock):
+                # The trace may include a locking read outside a BEGIN block.
+                track_reads = True
             sql.append(_render(tree))
-            effects.extend(_effects(tree, len(sql)))
+            effects.extend(_effects(tree, len(sql), track_reads))
     except (SqlglotError, RecursionError) as exc:
         raise ValueError("unsupported MySQL syntax") from exc
     _require(not transaction, "incomplete SQL transaction")
