@@ -281,10 +281,9 @@ class Catalog(unittest.TestCase):
                 if layer != "response":
                     self.assertEqual(row["layers"]["response"]["result"], "match")
 
-    def record_cold(self, root):
+    def record_request(self, spec, driver, argument, *, timeline=False):
         services = self.services
-        services.cache.flushdb()
-        script = Path(__file__).with_name("wire_driver.py")
+        script = Path(__file__).with_name(driver)
         database = shlex.join(
             [
                 "docker",
@@ -298,14 +297,75 @@ class Catalog(unittest.TestCase):
         )
         with patch.dict(os.environ, CATALOG_PASSWORD=services.key):
             return record_cases(
-                {"cold": {"method": "GET", "path": CASES["cold"]}},
+                {"case": spec},
                 shlex.join(
-                    [sys.executable, str(script), str(root), str(services.mysql_port)]
+                    [
+                        sys.executable,
+                        str(script),
+                        str(argument),
+                        str(services.mysql_port),
+                    ]
                 ),
                 database,
                 redis_port=services.redis_port,
                 search_port=services.port,
-            )["cold"]
+                timeline=timeline,
+            )["case"]
+
+    def record_cold(self, root, *, timeline=False):
+        self.services.cache.flushdb()
+        return self.record_request(
+            {"method": "GET", "path": CASES["cold"]},
+            "wire_driver.py",
+            root,
+            timeline=timeline,
+        )
+
+    def test_cache_invalidation_before_commit(self):
+        def record(phase):
+            self.services.cache.set("catalog:red", '["ball","kite"]')
+            try:
+                return self.record_request(
+                    {"method": "DELETE", "path": "/inventory/2"},
+                    "update_driver.py",
+                    phase,
+                    timeline=True,
+                )
+            finally:
+                with self.services.db.cursor() as cursor:
+                    cursor.execute("UPDATE inventory SET enabled=1 WHERE id=2")
+
+        # The same item is disabled and the same key removed in either case.
+        # Only the early deletion lets a reader refill the cache before COMMIT.
+        expected, early = record("normal"), record("early")
+        self.assertEqual(expected["http"]["body"], {"updated": 1})
+        self.assertEqual(expected["state"]["inventory"]["[2]"]["after"]["enabled"], 0)
+        self.assertEqual(expected["redis"]["calls"][0]["result"], 1)
+        self.assertEqual(
+            expected["timeline"]["events"],
+            ["search", "mysql", "mysql", "mysql", "redis"],
+        )
+        self.assertEqual(
+            early["timeline"]["events"], ["search", "mysql", "mysql", "redis", "mysql"]
+        )
+        report = compare_case(expected, early)
+        self.assertEqual(report["result"], "different", report)
+        self.assertEqual(report["impact"], "behavior")
+        for layer, row in report["layers"].items():
+            self.assertEqual(
+                row["result"], "different" if layer == "timeline" else "match", layer
+            )
+
+    def test_missing_sql_markers(self):
+        # These drivers return all SQL at the end of each request. Neither
+        # emits markers at execution time, so the order cannot be inferred.
+        rails = self.record_cold(APPS / "rails", timeline=True)
+        go = self.record_cold(APPS / "go", timeline=True)
+        report = compare_case(rails, go)
+        self.assertEqual(report["result"], "unknown")
+        self.assertEqual(report["layers"]["timeline"]["result"], "unknown")
+        for layer in ("mysql", "redis", "search", "http"):
+            self.assertEqual(report["layers"][layer]["result"], "match")
 
     def test_record_service_traffic(self):
         expected = self.record_cold(APPS / "rails")
