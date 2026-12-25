@@ -30,12 +30,12 @@ def changes(a, b, path=""):
         yield path
 
 
-EVIDENCE = ("state", "order", "jobs", "sources")
+EVIDENCE = ("state", "order", "timeline", "jobs", "sources")
 ALL_LAYERS = LAYERS + EVIDENCE
 
 
-def _layers(left, right):
-    required = set()
+def _layers(left, right, required=()):
+    required = set(required)
     for record in (left, right):
         if "profile" in record:
             required.update(("http", "mysql", "order", "state"))
@@ -54,8 +54,47 @@ def _digest(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
 
 
-def _unknown(reason):
-    return {"result": "unknown", "reason": reason, "layers": {}}
+def call_labels(mysql, services):
+    """Keep the names needed for ordinal lookup, without copying service results."""
+    if not isinstance(mysql, dict):
+        return None
+    labels = {"mysql": mysql.get("statements")}
+    for service, key in (("redis", "command"), ("search", "path")):
+        if service not in services:
+            continue
+        data = services[service]
+        if not isinstance(data, dict) or not isinstance(data.get("calls"), list):
+            return None
+        labels[service] = [
+            c.get(key) if isinstance(c, dict) else None for c in data["calls"]
+        ]
+    return labels
+
+
+def timeline_calls(capture):
+    if capture.get("projection") == "adapter":
+        return capture.get("timeline_calls")
+    return call_labels(capture.get("mysql"), capture)
+
+
+def _timeline_complete(capture):
+    # The nth occurrence of a service refers to its nth recorded call.
+    timeline = capture.get("timeline")
+    labels = timeline_calls(capture)
+    if not isinstance(timeline, dict) or not isinstance(labels, dict):
+        return False
+    events = timeline.get("events")
+    return (
+        {"mysql"} < labels.keys() <= {"mysql", "redis", "search"}
+        and isinstance(events, list)
+        and all(isinstance(name, str) and name in labels for name in events)
+        and all(
+            isinstance(calls, list) and all(isinstance(s, str) and s for s in calls)
+            for calls in labels.values()
+        )
+        and Counter(events)
+        == {name: len(calls) for name, calls in labels.items() if calls}
+    )
 
 
 def _complete(layer, capture):
@@ -76,6 +115,11 @@ def _complete(layer, capture):
         return isinstance(data.get("statements"), list) and all(
             isinstance(sql, str) and sql for sql in data["statements"]
         )
+    if layer == "timeline":
+        return not (
+            capture.get("issues", {}).keys()
+            & {"mysql", "redis", "search", "order", "jobs"}
+        ) and _timeline_complete(capture)
     if layer == "jobs":
         if not isinstance(data.get("foreground"), dict) or not isinstance(
             data.get("events"), list
@@ -96,6 +140,10 @@ def _complete(layer, capture):
                 and isinstance(job.get("state"), dict)
                 and _complete("mysql", {**job, "profile": "mysql"})
                 and isinstance(job["mysql"].get("effects"), list)
+                and (
+                    ("timeline" not in capture and "timeline" not in job)
+                    or _timeline_complete(job)
+                )
             ):
                 return False
     if layer == "order":
@@ -194,7 +242,48 @@ def _compare_trials(left, right):
     return _verdict(paths, reasons)
 
 
-def compare_case(left, right):
+def _worker_calls(capture, layer):
+    return _complete("jobs", capture) and any(
+        isinstance(event.get(layer), dict) and event[layer].get("calls")
+        for event in capture["jobs"]["events"]
+    )
+
+
+def _reads_only(capture):
+    sql = capture.get("mysql", {}).get("statements")
+    return isinstance(sql, list) and all(
+        isinstance(statement, str) and statement.startswith("SELECT ")
+        for statement in sql
+    )
+
+
+def _impact(layers, left, right):
+    """Classify observed differences without weakening the comparison verdict."""
+    changed = {name for name, layer in layers.items() if layer["result"] == "different"}
+    if not changed:
+        return (
+            "unknown"
+            if any(x["result"] == "unknown" for x in layers.values())
+            else "match"
+        )
+    # An external operation, saved row, lock or response change merits the
+    # same priority even if other layers are missing. SQL with equal effects
+    # is a candidate implementation change only for two read-only traces.
+    if changed - {"params", "links", "assembly", "mysql"}:
+        return "behavior"
+    if "mysql" in changed and not all(_reads_only(c) for c in (left, right)):
+        return "behavior"
+    if any(x["result"] == "unknown" for x in layers.values()):
+        return "unknown"
+    return "implementation"
+
+
+def compare_case(left, right, *, required=()):
+    require(
+        isinstance(required, (list, tuple, set))
+        and all(k in ALL_LAYERS for k in required),
+        "unknown required layer",
+    )
     for capture in (left, right):
         require(isinstance(capture, dict), "expected a request record")
         issues = capture.get("issues", {})
@@ -202,31 +291,60 @@ def compare_case(left, right):
             isinstance(issues, dict) and issues.keys() <= set(ALL_LAYERS),
             "expected issues keyed by layer",
         )
+    names = _layers(left, right, required)
+    absent = [name for name in ALL_LAYERS if name not in left and name not in right]
+
+    def unknown(reason):
+        return {
+            "result": "unknown",
+            "reason": reason,
+            "layers": {},
+            "impact": "unknown",
+            "gaps": names,
+            "not_recorded": absent,
+        }
+
     request = left.get("request")
     if (
         not isinstance(request, dict)
         or not request
         or observation_key(request) != observation_key(right.get("request"))
     ):
-        return _unknown("missing or different request")
+        return unknown("missing or different request")
     if "profile" in left or "profile" in right:
         if any(
             r.get("profile") not in ("mysql", "mysql+sources") for r in (left, right)
         ):
-            return _unknown("different or unsupported capture profiles")
+            return unknown("different or unsupported capture profiles")
         if left.get("projection", "sql") != right.get("projection", "sql"):
-            return _unknown("different MySQL projections")
+            return unknown("different MySQL projections")
         if not _digest(left.get("initial")) or left["initial"] != right.get("initial"):
-            return _unknown("missing or different initial database contents")
+            return unknown("missing or different initial database contents")
     elif any(key in record for record in (left, right) for key in EVIDENCE):
-        return _unknown("missing capture profile")
+        return unknown("missing capture profile")
 
     layers = {}
-    for layer in _layers(left, right):
+    for layer in names:
         if layer == "sources":
             layers[layer] = _compare_trials(left, right)
             continue
         paths, reasons = _compare_layer(layer, left, right)
+        if (
+            not reasons
+            and layer in required
+            and layer in ("redis", "search", "params", "assembly", "links")
+        ):
+            for side, cap in (("left", left), ("right", right)):
+                data = cap[layer]
+                if not data or (
+                    layer in ("redis", "search")
+                    and "calls" in data
+                    and not data["calls"]
+                    and not _worker_calls(cap, layer)
+                ):
+                    reasons.append(f"{side}: empty required observation")
+            if reasons:
+                paths = []
         layers[layer] = _verdict(paths, reasons)
 
     results = {row["result"] for row in layers.values()}
@@ -237,7 +355,13 @@ def compare_case(left, right):
         if "unknown" in results
         else "match"
     )
-    return {"result": result, "layers": layers}
+    return {
+        "result": result,
+        "layers": layers,
+        "impact": _impact(layers, left, right),
+        "gaps": [name for name, layer in layers.items() if layer.get("reasons")],
+        "not_recorded": absent,
+    }
 
 
 def _variation(base, current):
@@ -260,10 +384,12 @@ def _variation(base, current):
     return {"paths": paths, "unknown": gaps}
 
 
-def flows(left, right, *, baseline=None):
+def flows(left, right, *, baseline=None, required=(), requirements=None):
     """Adapters supply normalized values, producer links and any coverage issues."""
     require(
-        isinstance(left, dict) and isinstance(right, dict) and (left or right),
+        isinstance(left, dict)
+        and isinstance(right, dict)
+        and (left or right or requirements),
         "expected non-empty flow observations",
     )
     if baseline is not None:
@@ -271,10 +397,26 @@ def flows(left, right, *, baseline=None):
             all(isinstance(side.get(baseline), dict) for side in (left, right)),
             "expected the named baseline on both sides",
         )
+    if requirements is None:
+        requirements = {}
+    require(
+        isinstance(requirements, dict)
+        and all(
+            isinstance(case, str)
+            and case
+            and isinstance(names, list)
+            and names
+            and all(name in ALL_LAYERS for name in names)
+            for case, names in requirements.items()
+        ),
+        "expected nonempty per-case layer lists",
+    )
     rows = []
     counts = {}
-    for case in sorted(left.keys() | right.keys()):
-        row = compare_case(left.get(case, {}), right.get(case, {}))
+    for case in sorted(left.keys() | right.keys() | requirements.keys()):
+        needed = [*required, *requirements.get(case, ())]
+        a, b = left.get(case, {}), right.get(case, {})
+        row = compare_case(a, b, required=needed)
         if baseline is not None and case != baseline:
             row["variation"] = {
                 "baseline": baseline,
@@ -282,7 +424,7 @@ def flows(left, right, *, baseline=None):
                 "right": _variation(right[baseline], right.get(case)),
             }
         rows.append({"case": case, **row})
-        for name in _layers(left.get(case, {}), right.get(case, {})):
+        for name in row["layers"] or row["gaps"]:
             counts.setdefault(name, Counter())[
                 row["layers"][name]["result"] if row["layers"] else "unknown"
             ] += 1
@@ -290,6 +432,10 @@ def flows(left, right, *, baseline=None):
         "version": 1,
         "scope": "Observed request flows only. Paths are JSON pointers within each layer.",
         "observations": rows,
+        "impact_counts": Counter(row["impact"] for row in rows),
+        "unrecorded_counts": Counter(
+            name for row in rows for name in row["not_recorded"]
+        ),
         "layer_counts": counts,
         "counts": Counter(row["result"] for row in rows),
     }

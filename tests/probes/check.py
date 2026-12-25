@@ -155,7 +155,8 @@ def check_generated(directory, batch):
 
     # This fixture has one active and one inactive visit. Choosing the first
     # repeated value changes the SQL, but the counts in the response agree.
-    wrong = json.loads(batch("go", cases, "FIRST_ACTIVE").read_text())
+    candidate = batch("go", cases, "FIRST_ACTIVE")
+    wrong = json.loads(candidate.read_text())
     records = json.loads(left.read_text())
     by_path = {r["request"]["path"]: r for r in records.values()}
     for value in ("0", "10", "invalid"):
@@ -177,11 +178,43 @@ def check_generated(directory, batch):
     expect(by_query[""]["mysql"], by_query["active=1"]["mysql"])
     expect(by_query["active=0&active=1"]["mysql"], by_query["active=1"]["mysql"])
     expect(by_query["active=1&active=0"]["mysql"], by_query["active=0"]["mysql"])
+    # Label the injected fault from the input alone, including the negatives.
+    labels = {
+        name: {
+            "http": "match",
+            "mysql": "different" if "&" in request["path"] else "match",
+        }
+        for name, request in json.loads(cases.read_text()).items()
+    }
     for name, row in records.items():
-        if "&" in row["request"]["path"]:
+        if labels[name]["mysql"] == "different":
             verify(row, wrong[name], "mysql")
         else:
             verify(row, wrong[name])
+    expected = directory / "labels.json"
+    expected.write_text(json.dumps(labels))
+    scored = directory / "scored.json"
+    run = subprocess.run(
+        [
+            "equiv",
+            "flows",
+            "--left",
+            left,
+            "--right",
+            candidate,
+            "--expected",
+            expected,
+            "--json",
+            scored,
+        ],
+        check=False,
+    )
+    expect(run.returncode, 1)
+    score = json.loads(scored.read_text())["accuracy"]
+    expect(score["mistakes"], [])
+    expect(score["overall"]["tp"], 2)
+    expect(score["overall"]["tn"], 30)
+    expect(score["overall"]["unknown_rate"]["denominator"], 32)
 
 
 def check(directory, base, variant):

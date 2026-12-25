@@ -53,7 +53,7 @@ def drain(jobs, work, snapshot, initial, foreground, limit):
             "mysql": analyze(reply.get("sql")),
             "state": delta(before, after),
         }
-        for key in ("result", "redis", "search"):
+        for key in ("result", "redis", "search", "timeline"):
             if key in reply:
                 event[key] = reply[key]
         pending.extend((len(events), child) for child in reply["jobs"])

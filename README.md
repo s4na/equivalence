@@ -10,6 +10,7 @@ to local test servers.
 
 | What would you like to check? | Start here |
 | --- | --- |
+| Which routes to test and which layers are missing | [List route candidates](#list-route-candidates) · [Check coverage](#compare-service-order-and-check-coverage) |
 | How an input affects OpenSearch, MySQL and JSON | [Run the store demo](#run-the-rails-and-go-store-demo) · [Inspect request flows](demo/README.md#compare-request-flows) |
 | Which rows were saved or locked, and which fields depend on them | [Record MySQL effects](#record-mysql-effects) |
 | Whether two calculations can disagree | [Try the examples](#try-the-synthetic-examples) · [Check the supported subset](#what-the-result-covers) |
@@ -84,6 +85,29 @@ The returned object can be encoded as JSON. Treat it as private when analyzing
 your own code. It may contain route templates, function names, input keys and
 generated values. Output files are created only on request. Choose a fresh
 destination on each run.
+
+## List route candidates
+
+Run this first to plan which requests to test. It reads source files locally
+without loading application code. The same command works with two revisions
+of an application.
+
+```sh
+equiv inventory --left demo/rails --right demo/go --json reports/routes.json
+```
+
+Inspect `shared`, `left_only` and `right_only`. A colon marks a variable
+segment by position. The inventory reads literal Rails routes in
+`config/routes.rb`, including nested resources, namespaces and member or
+collection paths. It also recognizes Go `Handle` and `HandleFunc` calls
+with a literal method and path, including registrations inside functions.
+
+Review unsupported declarations, duplicates and syntax errors on each side.
+A resource can generate several candidates. Conditions, controller bindings,
+custom mounts and middleware may change the effective routes. Use
+`--transparent-block NAME` only for a custom Rails block you have checked
+does not change paths. This assumption is saved in the report. A shared
+candidate does not imply equal behavior or even an active registration.
 
 ## What the result covers
 
@@ -425,6 +449,71 @@ local services and uncompressed JSON with a known request length. Frames
 and bodies are limited to 4 MiB. Unsupported traffic, concurrent calls to
 one service or no observed call to a configured service in a case leave gaps.
 Keep service state deterministic across repeats.
+
+### Compare service order and check coverage
+
+If a cache entry is deleted before MySQL commits, another request can put
+the old value back. Use `--timeline` with at least one service port to
+distinguish this from deletion after commit. Keep each driver, worker and
+relay in the same loopback network namespace. Use serial database calls.
+
+```sh
+equiv record --requests writes.json --driver ./test-driver \
+  --database "mysql -BNr sample" --redis-port 16379 --timeline \
+  --out reports/write-left.json
+```
+
+The bundled Rails and Go SQL probes acknowledge each statement through
+`EQUIV_SQL_EVENTS`. A [custom driver](tests/services/update_driver.py)
+opens a new TCP connection to that loopback address after each statement,
+sends `SQL 0\n`, `SQL 1\n` and so on, and waits for `OK\n` before continuing.
+Start at zero for each request and each job. The timeline interleaves SQL,
+Redis and search calls by position. Worker sequences appear under `jobs`.
+Missing markers and observed overlaps leave the order unknown. This
+protocol cannot reconstruct concurrent database calls or unreported work.
+
+Record the other implementation with the same inputs and independent data.
+Require every layer you rely on, even if both drivers might omit it.
+
+```sh
+equiv flows --left reports/write-left.json --right reports/write-right.json \
+  --require-layer redis --require-layer timeline \
+  --html reports/writes.html --json reports/writes.json
+```
+
+For mixed cases, `--requirements file.json` accepts a map such as
+`{"write":["redis","timeline"],"listing":["search"]}`. Missing cases and
+required observations become `unknown`. The report lists unrecorded layers,
+including optional ones. A confirmed difference still takes precedence.
+
+The separate `impact` field helps prioritize review. `behavior` includes
+responses, saved data, external service interactions, ordering, job and
+fixture differences. `implementation` flags changes confined to internal
+projections or SELECT statements with matching observed effects. A changed
+filter can still be a defect. Check more inputs and fixtures. Both kinds of
+difference retain `different` and exit code 1.
+
+### Evaluate known differences
+
+Label test cases independently of the tool. For an intentional change to
+cache invalidation order, save the following as `labels.json`.
+
+```json
+{"write":{"http":"match","state":"match","timeline":"different"}}
+```
+
+```sh
+equiv flows --left reports/write-left.json --right reports/write-right.json \
+  --expected labels.json --json reports/scores.json
+```
+
+Include at least one label per case. Labels also require the corresponding
+observations. Each labeled case and layer counts once. The report gives
+precision, recall and the fraction unknown, with numerators and denominators
+for each layer and overall. Unobserved positive cases count against recall.
+An undefined rate is null. Inspect `accuracy.mistakes` for missing observations
+and incorrect verdicts. Confirmed differences and incorrect definitive
+verdicts exit with code 1. Gaps alone exit with code 2.
 
 ### Include background jobs
 

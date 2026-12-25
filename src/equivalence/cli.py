@@ -9,10 +9,12 @@ from html import escape
 from pathlib import Path
 
 from . import Unsupported, compare
-from .flows import flows
+from .accuracy import accuracy
+from .flows import ALL_LAYERS, flows, timeline_calls
 from .follow import follow
 from .generate import generate
 from .graphs import graphs
+from .inventory import inventory
 from .recording import read_json, record_cases
 from .runtime import load_observations, observations, pixels, replay
 
@@ -96,6 +98,18 @@ def variation_table(rows, pair):
     )
 
 
+def _sequence(record):
+    """Expand each verified ordinal with its call, for human review."""
+    steps = []
+    positions = Counter()
+    labels = timeline_calls(record)
+    for service in record["timeline"]["events"]:
+        index = positions[service]
+        positions[service] += 1
+        steps.append(f"{service}[{index}] {labels[service][index]}")
+    return steps
+
+
 def flow_details(rows, pair):
     def show(value):
         return (
@@ -112,6 +126,13 @@ def flow_details(rows, pair):
         parts.append(
             f'<details id="flow-{index}"{opened}><summary class="{row["result"]}">{escape(case)} · {row["result"]}</summary>'
         )
+        parts.append(f"<p>Impact · {escape(row['impact'])}</p>")
+        for title, names in (
+            ("Not recorded on either side", row["not_recorded"]),
+            ("Incomplete", row["gaps"]),
+        ):
+            if names:
+                parts.append(f"<p>{title} · {escape(', '.join(names))}</p>")
         parts.append(show(a.get("request")))
         if "variation" in row:
             parts.append("<b>Changes from the baseline in each application</b>")
@@ -124,7 +145,10 @@ def flow_details(rows, pair):
             parts.append(
                 f'<details{opened}><summary class="{status}">{escape(key)} · {status}</summary>'
             )
-            if status == "match":
+            if key == "timeline" and status != "unknown":
+                for title, record in (("Left", a), ("Right", b)):
+                    parts.append(f"<b>{title}</b>" + show(_sequence(record)))
+            elif status == "match":
                 parts.append(show(a[key]))
             else:
                 for key_list in ("paths", "reasons"):
@@ -151,7 +175,26 @@ th{background:#eef3f8}pre{white-space:pre-wrap;overflow-wrap:anywhere}.different
                 f"<td>{counts.get(k, 0)}" for k in ("match", "different", "unknown")
             )
         body += "</table>"
+    if "accuracy" in report:
+        score = report["accuracy"]
+        body += "<h2>Labeled observations</h2><table><tr><th>Layer<th>Precision<th>Recall<th>Unknown"
+        for name, stats in [("Overall", score["overall"]), *score["layers"].items()]:
+            body += "<tr><td>" + escape(name)
+            for key in ("precision", "recall", "unknown_rate"):
+                rate = stats[key]
+                body += (
+                    f"<td>{rate['numerator']}/{rate['denominator']}"
+                    if rate["denominator"]
+                    else "<td>—"
+                )
+        body += (
+            "</table><pre>" + escape(json.dumps(score["mistakes"], indent=2)) + "</pre>"
+        )
     if flow_pair:
+        body += (
+            "<h2>Impact</h2><p>" + escape(json.dumps(report["impact_counts"])) + "</p>"
+        )
+        body += "<p>Behavior includes external effects and service calls. Implementation differences still require review. Match covers recorded layers only.</p>"
         body += flow_details(report["observations"], flow_pair)
     elif "endpoints" in report:
         body += "<table><tr><th>Route<th>Model<th>Evidence"
@@ -205,6 +248,17 @@ def main(argv=None):
         "go-tags",
     ):
         run.add_argument("--" + key)
+    candidates = commands.add_parser(
+        "inventory", help="list literal route candidates without executing applications"
+    )
+    candidates.add_argument(
+        "--transparent-block",
+        action="append",
+        default=[],
+        help="treat a verified Rails wrapper as path-neutral",
+    )
+    for name in ("left", "right", "json"):
+        candidates.add_argument("--" + name, type=Path, required=True)
     generation = commands.add_parser(
         "generate", help="generate bounded requests from typed input domains"
     )
@@ -239,6 +293,11 @@ def main(argv=None):
         type=int,
         action="append",
         help="observe a loopback OpenSearch test port",
+    )
+    record.add_argument(
+        "--timeline",
+        action="store_true",
+        help="correlate SQL with observed service calls",
     )
     record.add_argument(
         "--worker",
@@ -276,6 +335,23 @@ def main(argv=None):
         cmd.add_argument("--json", type=Path)
         if mode == "flows":
             cmd.add_argument(
+                "--require-layer",
+                choices=ALL_LAYERS,
+                action="append",
+                default=[],
+                help="require this layer in every case, including when missing on both sides",
+            )
+            cmd.add_argument(
+                "--requirements",
+                type=Path,
+                help="JSON map of case names to required layers",
+            )
+            cmd.add_argument(
+                "--expected",
+                type=Path,
+                help="score observations against independent per-case layer labels",
+            )
+            cmd.add_argument(
                 "--baseline", help="show changes from a named request on each side"
             )
         if mode == "graphs":
@@ -299,6 +375,20 @@ def main(argv=None):
     try:
         results = []
         flow_pair = None
+        if args.mode == "inventory":
+            routes = inventory(args.left, args.right, wrappers=args.transparent_block)
+            output(args.json, json.dumps(routes, indent=2) + "\n")
+            print(
+                "Route candidates only",
+                json.dumps(
+                    {
+                        k: len(v) if isinstance(v, list) else v
+                        for k, v in routes.items()
+                    },
+                    sort_keys=True,
+                ),
+            )
+            return 0
         if args.mode == "generate":
             cases = generate(read_json(args.spec.read_text(encoding="utf-8")))
             output(args.out, json.dumps(cases, indent=2, allow_nan=False) + "\n")
@@ -314,6 +404,7 @@ def main(argv=None):
                 args.variant,
                 redis_port=args.redis_port,
                 search_port=args.search_port,
+                timeline=args.timeline,
                 worker=args.worker,
                 max_jobs=args.max_jobs,
                 job_timeout=args.job_timeout,
@@ -402,11 +493,55 @@ def main(argv=None):
                 load_observations(path.read_text(encoding="utf-8"))
                 for path in (args.left, args.right)
             ]
-            report = flows(*flow_pair, baseline=args.baseline)
+            requirements = {}
+            if args.requirements:
+                requirements = load_observations(
+                    args.requirements.read_text(encoding="utf-8")
+                )
+                if (
+                    not isinstance(requirements, dict)
+                    or not requirements
+                    or not all(
+                        isinstance(names, list) and names
+                        for names in requirements.values()
+                    )
+                ):
+                    raise Unsupported("expected per-case requirements")
+            if args.expected:
+                labels = load_observations(args.expected.read_text(encoding="utf-8"))
+                if not isinstance(labels, dict) or not all(
+                    isinstance(v, dict) for v in labels.values()
+                ):
+                    raise Unsupported("expected per-case layer labels")
+                for case, layers in labels.items():
+                    requirements.setdefault(case, []).extend(layers)
+            report = flows(
+                *flow_pair,
+                baseline=args.baseline,
+                required=args.require_layer,
+                requirements=requirements,
+            )
             results.extend(report["counts"])
+            if args.expected:
+                score = report["accuracy"] = accuracy(report, labels)
+                print(
+                    "Labeled observations", json.dumps(score["overall"], sort_keys=True)
+                )
+                for mistake in score["mistakes"]:
+                    results.append(
+                        "unknown" if mistake["actual"] == "unknown" else "different"
+                    )
+            print("Impact", json.dumps(report["impact_counts"], sort_keys=True))
+            if report["unrecorded_counts"]:
+                print(
+                    "Not recorded on either side",
+                    json.dumps(report["unrecorded_counts"], sort_keys=True),
+                )
             for row in report["observations"]:
                 if row["result"] != "match":
-                    print(row["case"], row["result"], row.get("reason", ""))
+                    print(
+                        row["case"], row["result"], row["impact"], row.get("reason", "")
+                    )
                     for name, layer in row["layers"].items():
                         if layer["result"] != "match":
                             print(
@@ -451,6 +586,13 @@ def main(argv=None):
             output(args.html, report_html(report, flow_pair))
         return 1 if "different" in results else 2 if "unknown" in results else 0
     except Unsupported as exc:
+        if args.mode == "compare" and str(exc) in (
+            "source syntax error",
+            "no supported literal routes found",
+        ):
+            parser.error(
+                f"{exc}. Use equiv inventory to list route candidates separately."
+            )
         parser.error(str(exc))
     except subprocess.SubprocessError:
         parser.error("A recording command timed out or failed.")

@@ -19,7 +19,8 @@ _LIMIT = 4 * 1024 * 1024
 
 
 class _Capture:
-    def __init__(self):
+    def __init__(self, timeline):
+        self.timeline = timeline
         self.env = {}
         self.layers = []
         self.lock = threading.Lock()
@@ -33,6 +34,9 @@ class _Capture:
                 raise ValueError("already capturing a request")
             self.active = {name: {"calls": []} for name in self.layers}
             self.active["issues"], self.gaps = self.gaps, {}
+            if self.timeline:
+                self.active["timeline"] = {"events": []}
+                self.next_sql = 0
 
     def end(self, *, allow_idle=False):
         """Optional segments may be idle. Failure and pending calls remain issues."""
@@ -47,6 +51,8 @@ class _Capture:
                     trace["issues"].setdefault(
                         name, "missing or unfinished service call"
                     )
+            if self.timeline and (self.pending or trace["issues"]):
+                trace["issues"].setdefault("timeline", "incomplete service order")
             return trace
 
     def fail(self, name):
@@ -62,6 +68,8 @@ class _Capture:
             trace = self.active
             if name in self.pending or trace is None:
                 raise ValueError("concurrent or unscoped service call")
+            if self.timeline and self.pending:
+                trace["issues"]["timeline"] = "overlapping service calls"
             self.pending.add(name)
         call = {}
         try:
@@ -69,11 +77,23 @@ class _Capture:
         finally:
             with self.lock:
                 self.pending.remove(name)
-                if self.active is trace:
-                    if call:
-                        trace[name]["calls"].append(call)
-                    else:
-                        trace["issues"][name] = "incomplete service call"
+                self._finish(trace, name, call)
+
+    def _finish(self, trace, name, call):
+        if self.active is not trace:
+            # Reject a late SQL acknowledgement across request boundaries.
+            call.clear()
+            return
+        if not call:
+            layer = "timeline" if name == "mysql" else name
+            trace["issues"][layer] = "incomplete service call"
+            return
+        if name == "mysql":
+            self.next_sql += 1
+        else:
+            trace[name]["calls"].append(call)
+        if self.timeline:
+            trace["timeline"]["events"].append(name)
 
 
 class _Relay(ThreadingTCPServer):
@@ -107,11 +127,38 @@ class _Relay(ThreadingTCPServer):
         self.capture.fail(self.layer)
 
 
+class _SQLMarker(StreamRequestHandler):
+    """Acknowledge each finished SQL call before its driver can continue."""
+
+    timeout = _TIMEOUT
+
+    def handle(self):
+        capture = self.server.capture
+        with capture.observe("mysql") as marker:
+            expected = f"SQL {capture.next_sql}\n".encode()
+            with suppress(OSError):
+                if self.rfile.readline(32) == expected:
+                    marker["valid"] = True
+        if marker:
+            self.wfile.write(b"OK\n")
+
+
 @contextmanager
-def service_capture(redis_port=None, search_port=None):
+def service_capture(redis_port=None, search_port=None, *, timeline=False):
     """Route trusted drivers via ephemeral loopback listeners, one per target."""
-    capture = _Capture()
+    capture = _Capture(timeline)
     with ExitStack() as stack:
+
+        def listen(handler, layer, port):
+            server = stack.enter_context(_Relay(handler, capture, layer, port))
+            thread = threading.Thread(
+                target=server.serve_forever, args=(0.05,), daemon=True
+            )
+            thread.start()
+            stack.callback(thread.join, 1)
+            stack.callback(server.shutdown)
+            return f"{_LOCAL}:{server.server_address[1]}"
+
         for layer, port, scheme, handler in (
             ("redis", redis_port, "redis", _Redis),
             ("search", search_port, "http", _Search),
@@ -120,16 +167,11 @@ def service_capture(redis_port=None, search_port=None):
                 continue
             if type(port) is not int or not 1 <= port <= 65535:
                 raise ValueError("expected a local service port")
-            server = stack.enter_context(_Relay(handler, capture, layer, port))
             capture.layers.append(layer)
-            url = f"{scheme}://{_LOCAL}:{server.server_address[1]}"
-            capture.env[f"EQUIV_{layer.upper()}_URL"] = url
-            thread = threading.Thread(
-                target=server.serve_forever, args=(0.05,), daemon=True
-            )
-            thread.start()
-            stack.callback(thread.join, 1)
-            stack.callback(server.shutdown)
+            address = listen(handler, layer, port)
+            capture.env[f"EQUIV_{layer.upper()}_URL"] = f"{scheme}://{address}"
+        if timeline:
+            capture.env["EQUIV_SQL_EVENTS"] = listen(_SQLMarker, "timeline", None)
         yield capture
 
 

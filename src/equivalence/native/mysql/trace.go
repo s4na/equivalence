@@ -8,8 +8,13 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net"
+	"net/netip"
+	"os"
 	"reflect"
+	"strconv"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -53,8 +58,40 @@ func (l *Log) record(query string, args []driver.NamedValue, failed bool) int {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	index := len(l.statements)
+	if !markStatement(index) {
+		event.Error = true
+	}
 	l.statements = append(l.statements, event)
-	return len(l.statements) - 1
+	return index
+}
+
+// Only the position crosses the wire. Wait for its acknowledgement so the
+// next synchronous service request cannot overtake the SQL notification.
+func markStatement(index int) bool {
+	endpoint, enabled := os.LookupEnv("EQUIV_SQL_EVENTS")
+	if !enabled {
+		return true
+	}
+	addr, err := netip.ParseAddrPort(endpoint)
+	if err != nil || addr.Addr().String() != "127.0.0.1" || addr.Port() == 0 {
+		return false
+	}
+	const limit = 2 * time.Second
+	c, err := net.DialTimeout("tcp4", addr.String(), limit)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	if c.SetDeadline(time.Now().Add(limit)) != nil {
+		return false
+	}
+	if _, err := io.WriteString(c, "SQL "+strconv.Itoa(index)+"\n"); err != nil {
+		return false
+	}
+	var ack [3]byte
+	_, err = io.ReadFull(c, ack[:])
+	return err == nil && string(ack[:]) == "OK\n"
 }
 
 // Binary and temporal binds would silently become strings in JSON.

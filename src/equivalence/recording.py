@@ -6,13 +6,14 @@ import os
 import shlex
 import subprocess
 from contextlib import ExitStack, contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from queue import Empty, Queue
 from threading import Thread
 
 from .fixtures import explore, plan_trials
-from .flows import ALL_LAYERS, changes
+from .flows import ALL_LAYERS, call_labels, changes
 from .jobs import drain
 from .model import require
 from .runtime import observation_key, read_json
@@ -42,8 +43,15 @@ class Sample:
                 if key in self.raw:
                     record[key] = self.raw[key]
         else:
-            record = adapter(self.request, self.raw)
+            # Projections may consume or rewrite their inputs. Preserve the
+            # original calls for the recorder's independent sequence.
+            raw = deepcopy(self.raw) if "timeline" in self.raw else self.raw
+            record = adapter(self.request, raw)
             record["projection"] = "adapter"
+            record.pop("timeline", None)
+            record.pop("timeline_calls", None)
+        if "timeline" in self.raw:
+            record["timeline"] = self.raw["timeline"]
         issues = record["issues"]
         reported = self.raw.get("issues", {})
         require(
@@ -71,9 +79,19 @@ class Sample:
             record["order"] = {"events": sql["effects"]}
             if adapter is None:
                 record["mysql"] = {"statements": sql["statements"]}
+            elif "timeline" in record:
+                record["timeline_calls"] = call_labels(sql, self.raw)
         except ValueError as exc:
             issues["order"] = str(exc)
             issues.setdefault("mysql", str(exc))
+        if "timeline" in record and issues.keys() & {
+            "mysql",
+            "order",
+            "redis",
+            "search",
+            "jobs",
+        }:
+            issues["timeline"] = "incomplete cross-service order"
         return record
 
 
@@ -153,7 +171,7 @@ def with_sources(baseline, repeat, trials, adapter=None, *, required_paths=()):
             observed.update(paths)
             fields = {
                 key: trial[key]
-                for key in ALL_LAYERS
+                for key in (*ALL_LAYERS, "timeline_calls")
                 if key in trial and key != "sources"
             }
             record["sources"][label] = {
@@ -247,6 +265,21 @@ def _invoke(app, request, capture, seen):
     issues = raw.setdefault("issues", {})
     require(isinstance(issues, dict), "invalid driver issues")
     issues.update(trace.pop("issues"))
+    if "timeline" in raw:
+        issues["timeline"] = "timeline must come from the recorder"
+        raw.pop("timeline")
+    if "timeline" in trace:
+        # The recorder owns the sequence. An absent marker must never look
+        # like an execution that simply used fewer SQL statements.
+        order = trace.pop("timeline")
+        sql = raw.get("sql")
+        if (
+            not isinstance(sql, list)
+            or len(sql) != order["events"].count("mysql")
+            or issues.keys() & {"mysql", "redis", "search", "order"}
+        ):
+            issues["timeline"] = "incomplete cross-service order"
+        raw["timeline"] = order
     for layer, log in trace.items():
         if log["calls"]:
             seen.add(layer)
@@ -297,6 +330,7 @@ def record_cases(
     *,
     redis_port=None,
     search_port=None,
+    timeline=False,
     worker=None,
     max_jobs=64,
     job_timeout=90,
@@ -350,6 +384,7 @@ def record_cases(
 
     redis, search = ports(redis_port), ports(search_port)
     require(not (set(redis) & set(search) - {None}), "service ports overlap")
+    require(not timeline or redis_port or search_port, "timeline needs a service port")
     readers = [mysql_reader(db) for _, db in commands]
     if clone:
         plan_trials(
@@ -358,9 +393,9 @@ def record_cases(
     with ExitStack() as stack:
 
         def launch(app, reader, r, s):
-            capture = stack.enter_context(service_capture(r, s))
+            capture = stack.enter_context(service_capture(r, s, timeline=timeline))
             env = os.environ.copy()
-            for key in ("EQUIV_REDIS_URL", "EQUIV_SEARCH_URL"):
+            for key in ("EQUIV_REDIS_URL", "EQUIV_SEARCH_URL", "EQUIV_SQL_EVENTS"):
                 env.pop(key, None)
             env.update(capture.env)
             run = stack.enter_context(driver(app, env=env))

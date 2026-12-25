@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'socket'
+
 module Equivalence
   # Capture a single synchronous test request in an isolated Rails process.
   # Include transaction notifications, even when a rollback returns HTTP 200.
@@ -20,10 +22,28 @@ module Equivalence
       payload = event.payload
       return if payload[:cached] || payload[:name] == 'SCHEMA'
 
-      @statements << statement(payload)
+      entry = statement(payload)
+      entry[:error] = true unless mark_statement
+      @statements << entry
     end
 
     private
+
+    # Only the zero-based position crosses this connection.
+    def mark_statement
+      endpoint = ENV.fetch('EQUIV_SQL_EVENTS') { return true }
+
+      match = /\A127\.0\.0\.1:(\d{1,5})\z/.match(endpoint)
+      return false unless match && (1..65_535).cover?(match[1].to_i)
+
+      Socket.tcp('127.0.0.1', match[1].to_i, connect_timeout: 2) do |socket|
+        socket.timeout = 2
+        socket.puts "SQL #{@statements.length}"
+        socket.gets(4) == "OK\n"
+      end
+    rescue SystemCallError, IOError
+      false
+    end
 
     def statement(payload)
       query = payload.fetch(:sql)
