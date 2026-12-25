@@ -10,7 +10,8 @@ A match covers that response. It says nothing about unobserved side effects.
 
 ## Start the demo
 
-Run from the repository root using a version of Docker Compose that supports `--wait`.
+Run from the repository root with Docker Compose support for `--wait` and
+`build.additional_contexts`.
 The first run builds both applications and downloads the service images.
 
 ```sh
@@ -128,20 +129,25 @@ extend static analysis or automatic dependency tracing to these apps.
 ## Compare request flows
 
 Install the Python package from the repository root (`python -m pip install .`).
-Use an isolated Compose project with the original prices and no concurrent
-clients. Use the same Compose environment, including `COMPOSE_PROJECT_NAME`,
-for startup and checks. Each output directory must be new.
+Use an isolated Compose project with identical starting data, the original
+prices and no concurrent clients. Use the same Compose environment, including
+`COMPOSE_PROJECT_NAME`, for startup and checks. Choose a new output directory.
 
 ```sh
 python demo/check_flow.py --out reports/flows --mutations
 ```
 
-[The driver](check_flow.py) runs 50 requests per app through the real
-Rails router and Go HTTP mux in separate processes inside the running
-containers. It uses test members 3 and 4, edits and restores one price
-as member 5, then checks the stored price and published revisions.
-Revision numbers advance. Each run gets its own short-lived Redis key
-prefix. The web servers have no trace endpoint.
+The full report has **51 cases**. For the first 50, [the driver](check_flow.py)
+sends one request per app through the Rails router and Go HTTP mux. It uses test
+members 3 and 4, edits and restores one price as member 5, then checks the
+stored price and published revisions. Revision numbers advance. Each run
+uses separate processes in the containers and a fresh Redis key prefix.
+The web servers have no trace endpoint.
+
+The last case tests which fields depend on reviews. Each app receives
+`GET /products/4` twice before and twice after the driver inserts one
+synthetic review. The driver removes the added row afterward. Expand
+`sources` to see which response paths changed, including `/body/review_count`.
 
 For a read-only comparison, supply one or more GET paths instead. The same
 request twice exercises a cache miss followed by a hit. Use only synthetic
@@ -164,26 +170,30 @@ changed paths. A repeated value can hide an input's influence on other data.
 | `params` | Parsed path, member, query and body fields reached before the response |
 | `redis` | Cache outcome, published revision and expiration on writes |
 | `search` | Sent DSL, ordered product IDs and total on a miss |
-| `mysql` | Bound row selections, related-item limit, write values and price lock on edits |
+| `mysql` | Bound row selections, related-item limit, write values and price locks |
 | `assembly` | Membership tier, IDs used, cards, cart rows, stock, discounted amount and previous price when applicable |
 | `links` | Selected sources for fields and operations, plus observed changes for each input trial |
 | `http` | Status and decoded JSON, including list order |
+| `state` | Committed row changes between independent MySQL snapshots before and after each request |
+| `order` | Transaction starts, locking reads, writes, commits and rollbacks in execution order |
+| `sources` | Response paths and values affected by the extra review, in the final case only |
 
-The [Rails probe](rails/trace.rb) reads Active Record notifications and
-observes Redis and HTTP calls. [Go](go/trace.go) records driver calls and
-search requests at their call sites. The [SQL adapter](store_sql.py)
-recognizes the demo queries, including equivalent preloads and joins.
-It collapses repeated identical reads. Unrecognized SQL makes the layer
-unknown. The [store adapter](store_flow.py) ignores empty or reordered
-conjunctive filters and preserves nested boundaries, operators and sort
-order. Cache hits use cached IDs and totals without inventing a search call.
+The [Rails](rails/trace.rb) and [Go](go/trace.go) drivers use shared
+[SQL probes](../src/equivalence/native/mysql). For other apps, use
+[`equiv record`](../README.md#record-mysql-effects) to capture normalized SQL
+and `equiv flows` to compare it without store-specific tables or routes.
 
-These adapters use explicit source annotations in the apps, including
-the selected product or brand override. They do not infer arbitrary code
-dependencies. Changing an expression without changing its annotations or
-observed values can go undetected. The check covers the listed requests
-and does not trace background jobs or prove that every write committed.
-The separate publication check below exercises an intentional rollback.
+The demo [SQL adapter](store_sql.py) groups equivalent preloads and joins by
+the rows they select and collapses repeated identical reads. Unrecognized
+SQL makes the layer `unknown`. The [store adapter](store_flow.py) ignores
+the order of conjunctive OpenSearch filters but preserves nested boundaries
+and sort order. It records cache hits and explicit source labels, including
+whether the engraving setting came from the product or its brand.
+
+`state` shows the net change. For prices, the driver waits for the worker
+to publish the revision before reading the final snapshot. The worker's
+own calls are outside `order`. A source trial measures only the data varied
+in that trial. Untested dependencies can remain hidden.
 
 ### Recheck saved observations
 
@@ -192,21 +202,38 @@ equiv flows --left reports/flows/rails.json --right reports/flows/go.json \
   --json reports/recheck.json --html reports/recheck.html
 ```
 
-This command is offline. Each input maps case names to the same request
-and seven layer objects. Use an empty object for an observed but unused
-layer. Report incomplete evidence in `issues`, keyed by layer. Missing
-cases, mismatched requests and incomplete layers yield `unknown`. The
-exit code is 1 for an observed difference, 2 for unknown without a known
-difference or invalid input, and 0 for matching observations. Differences
+This command runs offline. Keep the request, profile, initial database
+fingerprint and layer data together for each case. A missing case, mismatched
+request or different initial data yields `unknown`. Incomplete observations
+appear in `issues`, keyed by layer. The exit code is 1 for an observed
+difference, 2 for unknown without a known difference or invalid input,
+and 0 for matching observations. Differences
 use JSON pointers within the layer. Keep the files private, especially
 the `*.raw.json` captures containing SQL and arguments.
 
-With `--mutations`, [five more cases](flow_mutations.rb) exercise the
+With `--mutations`, [six more cases](flow_mutations.rb) exercise the
 adapters in a separate Rails process. The four changes affect input
 normalization, a search operator, the related-product limit and the
 engraving source. Each must be detected despite matching HTTP results.
-Reordering nested filters must still match. Inspect `mutations/index.html`
-for those cases.
+The other two cases reorder nested search filters or SQL `AND` predicates.
+Both must still match. Inspect `mutations/index.html` for those cases.
+
+### Detect differences behind the same HTTP response
+
+Run [this check](check_evidence.py) separately on the same isolated project.
+It clears member 3's favorite for product 2 and removes its test review.
+
+```sh
+python demo/check_evidence.py
+```
+
+The [Rails variations](evidence_mutations.rb) leave the initial HTTP responses
+unchanged. Look for three differences.
+
+- `order` shows a `FOR UPDATE` lock before a price is rejected with 422.
+- `state` shows a missing favorite after a rollback despite a 200 response.
+- `sources` detects a card counting variants instead of reviews. Both counts
+  start at one. Adding a review exposes the mistake even with identical `links`.
 
 ## Check known differences
 
