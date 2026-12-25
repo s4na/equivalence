@@ -6,6 +6,7 @@ require 'active_record'
 require 'mysql2'
 require_relative '../../src/equivalence/native/mysql/active_record'
 
+# Isolated request and job handlers for comparing count updates.
 module Probe
   # Boot an API with its own routes, without a web server.
   class Application < Rails::Application
@@ -17,30 +18,51 @@ module Probe
     config.logger = Logger.new(nil)
   end
 
-  # Both reads are always executed. Only the returned count can differ.
+  def self.activate(group)
+    ActiveRecord::Base.with_connection do |db|
+      db.transaction do
+        db.execute("UPDATE visits SET active = 1 WHERE group_id = #{group}")
+        raise ActiveRecord::Rollback if ENV['ROLLBACK'] == '1'
+      end
+    end
+  end
+
+  # Compare visits with the requested active state.
   class CountsController < ActionController::API
     def show
+      group = Integer(params.fetch(:group), 10, exception: false)
+      return render json: { error: 'group' }, status: 422 unless (1..9).cover?(group)
+
+      active = params.fetch(:active, '1')
+      return render json: { error: 'active' }, status: 422 unless %w[0 1].include?(active)
+
+      render json: { count: selected_count(group, active.to_i) }
+    end
+
+    def create
       group = Integer(params.fetch(:group), 10)
-      count = ActiveRecord::Base.with_connection do |db|
-        if ENV['EXTRA_LOCK'] == '1'
-          db.transaction { db.select_all("SELECT id FROM visits WHERE group_id = #{group} FOR UPDATE") }
-        end
-        visits = db.select_value("SELECT COUNT(*) FROM visits WHERE group_id = #{group} AND active = 1")
-        badges = db.select_value("SELECT COUNT(*) FROM badges WHERE group_id = #{group} AND active = 1")
-        ENV['WRONG_SOURCE'] == '1' ? badges : visits
-      end
-      render json: { count: }
+      request.env.fetch('probe.jobs') << { id: SecureRandom.uuid, kind: 'activate', args: { group: } }
+      render json: { queued: true }, status: :accepted
     end
 
     def update
       group = Integer(params.fetch(:group), 10)
-      ActiveRecord::Base.with_connection do |db|
-        db.transaction do
-          db.execute("UPDATE visits SET active = 1 WHERE group_id = #{group}")
-          raise ActiveRecord::Rollback if ENV['ROLLBACK'] == '1'
-        end
-      end
+      Probe.activate(group)
       render json: { saved: true }
+    end
+
+    private
+
+    # Run both queries to keep SQL identical when changing the response source.
+    def selected_count(group, active)
+      ActiveRecord::Base.with_connection do |db|
+        if ENV['EXTRA_LOCK'] == '1'
+          db.transaction { db.select_all("SELECT id FROM visits WHERE group_id = #{group} FOR UPDATE") }
+        end
+        visits = db.select_value("SELECT COUNT(*) FROM visits WHERE group_id = #{group} AND active = #{active}")
+        badges = db.select_value("SELECT COUNT(*) FROM badges WHERE group_id = #{group} AND active = #{active}")
+        ENV['WRONG_SOURCE'] == '1' ? badges : visits
+      end
     end
   end
 end
@@ -48,6 +70,7 @@ end
 Probe::Application.initialize!
 Rails.application.routes.draw do
   get '/counts/:group', to: 'probe/counts#show'
+  post '/counts/:group', to: 'probe/counts#create'
   put '/counts/:group', to: 'probe/counts#update'
 end
 
@@ -58,11 +81,22 @@ ActiveRecord::Base.establish_connection(
 $stdout.sync = true
 $stdin.each_line do |line|
   spec = JSON.parse(line)
+  if (job = spec['job'])
+    raise 'unknown job' unless job.fetch('kind') == 'activate'
+
+    _, sql = Equivalence::SQLTrace.capture { Probe.activate(Integer(job.dig('args', 'group'))) }
+    puts JSON.generate({ token: spec.fetch('token'), id: job.fetch('id'), status: 'completed', sql:, jobs: [] })
+    next
+  end
+
+  jobs = []
   session = ActionDispatch::Integration::Session.new(Rails.application)
   session.host! 'localhost'
   http, sql = Equivalence::SQLTrace.capture do
-    session.process(spec.fetch('method').downcase.to_sym, spec.fetch('path'))
+    session.process(spec.fetch('method').downcase.to_sym, spec.fetch('path'), env: { 'probe.jobs' => jobs })
     { status: session.response.status, body: JSON.parse(session.response.body) }
   end
-  puts JSON.generate({ http:, sql: })
+  reply = { http:, sql: }
+  reply[:jobs] = jobs if spec['method'] == 'POST'
+  puts JSON.generate(reply)
 end

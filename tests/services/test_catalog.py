@@ -4,19 +4,25 @@ import json
 import os
 import secrets
 import select
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
+from unittest.mock import patch
 
 import pymysql
 import redis
 
+from equivalence.flows import compare_case
 from equivalence.graphs import SERVICES, Capture, graphs
+from equivalence.recording import record_cases
 
 APPS = Path(__file__).resolve().parents[1] / "apps"
 LOCAL = "127.0.0.1"
@@ -38,13 +44,66 @@ def start(cls, image, port, *args, env=None):
         subprocess.run, ["docker", "stop", cid], stdout=subprocess.DEVNULL, timeout=40
     )
     addr = subprocess.check_output(["docker", "port", cid, str(port)], text=True)
-    return int(addr.strip().split(":")[-1])
+    return cid, int(addr.strip().split(":")[-1])
 
 
-class Services:
+def mysql(sql_port, key):
+    return pymysql.connect(
+        host=LOCAL,
+        port=sql_port,
+        user="reader",
+        password=key,
+        database="demo",
+        autocommit=True,
+        connect_timeout=3,
+        read_timeout=5,
+    )
+
+
+class Clients:
+    def __init__(self, db, cache, port):
+        self.db, self.cache, self.port = db, cache, port
+
+    def http(self, verb, path, body=None):
+        conn = HTTPConnection(LOCAL, self.port, timeout=8)
+        try:
+            conn.request(
+                verb,
+                path,
+                json.dumps(body) if body else None,
+                {"Content-Type": "application/json"},
+            )
+            res = conn.getresponse()
+            data = json.loads(res.read())
+            if res.status >= 400:
+                raise OSError(res.status)
+            return data
+        finally:
+            conn.close()
+
+    def execute(self, kind, args):
+        if kind == "application":
+            return True
+        if kind == "mysql":
+            with self.db.cursor() as cursor:
+                cursor.execute(args[0], (args[1],))
+                row = cursor.fetchone()
+                return row[0] if row else None
+        if kind == "search":
+            data = self.http("POST", "/catalog/_search", args)
+            return [int(hit["_id"]) for hit in data["hits"]["hits"]]
+        if kind == "cache" and args[0] == "GET":
+            value = self.cache.get(args[1])
+            return json.loads(value) if value else None
+        if kind == "cache" and args[0] == "SETEX":
+            return self.cache.setex(args[1], args[2], json.dumps(args[3]))
+        raise ValueError(kind)
+
+
+class Services(Clients):
     def __init__(self, cls):
-        key = secrets.token_hex(18)
-        sql_port = start(
+        self.key = secrets.token_hex(18)
+        self.mysql_id, self.mysql_port = start(
             cls,
             "mysql:8.0.42",
             3306,
@@ -56,12 +115,11 @@ class Services:
             "MYSQL_USER=reader",
             "-e",
             "MYSQL_PASSWORD",
-            env={**os.environ, "MYSQL_PASSWORD": key},
+            env={**os.environ, "MYSQL_PASSWORD": self.key},
         )
-        self.cache = redis.Redis(
-            host=LOCAL, port=start(cls, "redis:7.0-alpine", 6379), socket_timeout=5
-        )
-        self.port = start(
+        _, self.redis_port = start(cls, "redis:7.0-alpine", 6379)
+        self.cache = redis.Redis(host=LOCAL, port=self.redis_port, socket_timeout=5)
+        _, self.port = start(
             cls,
             "opensearchproject/opensearch:3.10.1",
             9200,
@@ -78,16 +136,7 @@ class Services:
             try:
                 self.cache.ping()
                 self.http("GET", "/")
-                self.db = pymysql.connect(
-                    host=LOCAL,
-                    port=sql_port,
-                    user="reader",
-                    password=key,
-                    database="demo",
-                    autocommit=True,
-                    connect_timeout=3,
-                    read_timeout=5,
-                )
+                self.db = mysql(self.mysql_port, self.key)
                 break
             except (OSError, pymysql.MySQLError, redis.RedisError):
                 time.sleep(1)
@@ -127,41 +176,6 @@ class Services:
                 self.http("PUT", f"/catalog/_doc/{i}", {"color": color, "rank": rank})
         self.http("POST", "/catalog/_refresh")
 
-    def http(self, verb, path, body=None):
-        conn = HTTPConnection(LOCAL, self.port, timeout=8)
-        try:
-            conn.request(
-                verb,
-                path,
-                json.dumps(body) if body else None,
-                {"Content-Type": "application/json"},
-            )
-            res = conn.getresponse()
-            data = json.loads(res.read())
-            if res.status >= 400:
-                raise OSError(res.status)
-            return data
-        finally:
-            conn.close()
-
-    def execute(self, kind, args):
-        if kind == "application":
-            return True
-        if kind == "mysql":
-            with self.db.cursor() as cursor:
-                cursor.execute(args[0], (args[1],))
-                row = cursor.fetchone()
-                return row[0] if row else None
-        if kind == "search":
-            data = self.http("POST", "/catalog/_search", args)
-            return [int(hit["_id"]) for hit in data["hits"]["hits"]]
-        if kind == "cache" and args[0] == "GET":
-            value = self.cache.get(args[1])
-            return json.loads(value) if value else None
-        if kind == "cache" and args[0] == "SETEX":
-            return self.cache.setex(args[1], args[2], json.dumps(args[3]))
-        raise ValueError(kind)
-
 
 def trace(proc, services, path):
     capture = Capture({"method": "GET", "path": path})
@@ -187,6 +201,41 @@ def trace(proc, services, path):
     raise RuntimeError("too many interactions")
 
 
+@contextmanager
+def app(root):
+    command = (
+        ["ruby", "catalog_probe.rb"]
+        if root.name == "rails"
+        else ["go", "run", "./cmd/catalog"]
+    )
+    with subprocess.Popen(
+        command,
+        cwd=root,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "GOWORK": "off"},
+    ) as proc:
+        try:
+            yield proc
+        finally:
+            proc.stdin.close()
+            if proc.wait(timeout=10) != 0:
+                raise RuntimeError("fixture failed")
+
+
+@contextmanager
+def changed_go(old, new):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = shutil.copytree(APPS / "go", Path(tmp) / "go")
+        file = root / "internal/application/catalog.go"
+        source = file.read_text()
+        if source.count(old) != 1:
+            raise ValueError("expected one mutation target")
+        file.write_text(source.replace(old, new))
+        yield root
+
+
 class Catalog(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -196,28 +245,10 @@ class Catalog(unittest.TestCase):
     @classmethod
     def run_app(cls, root):
         cls.services.cache.flushdb()
-        command = (
-            ["ruby", "catalog_probe.rb"]
-            if root.name == "rails"
-            else ["go", "run", "./cmd/catalog"]
-        )
-        with subprocess.Popen(
-            command,
-            cwd=root,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-            env={**os.environ, "GOWORK": "off"},
-        ) as proc:
-            try:
-                records = {
-                    case: trace(proc, cls.services, path)
-                    for case, path in CASES.items()
-                }
-            finally:
-                proc.stdin.close()
-                if proc.wait(timeout=10) != 0:
-                    raise RuntimeError("fixture failed")
+        with app(root) as proc:
+            records = {
+                case: trace(proc, cls.services, path) for case, path in CASES.items()
+            }
         return {"graphs": records}
 
     def test_requests(self):
@@ -242,15 +273,56 @@ class Catalog(unittest.TestCase):
             ('&title, "search"', '&title, "application"', "dependencies"),
             ("enabled = 1", "enabled = 0", "response"),
         ]:
-            with self.subTest(layer=layer), tempfile.TemporaryDirectory() as tmp:
-                root = shutil.copytree(APPS / "go", Path(tmp) / "go")
-                file = root / "internal/application/catalog.go"
-                s = file.read_text()
-                self.assertIn(old, s)
-                file.write_text(s.replace(old, new))
+            with self.subTest(layer=layer), changed_go(old, new) as root:
                 report = graphs(self.reference, self.run_app(root), runtime=True)
                 row = report["endpoints"][0]
                 self.assertEqual(row["endpoint"], "cold")
                 self.assertEqual(row["layers"][layer]["result"], "different")
                 if layer != "response":
                     self.assertEqual(row["layers"]["response"]["result"], "match")
+
+    def record_cold(self, root):
+        services = self.services
+        services.cache.flushdb()
+        script = Path(__file__).with_name("wire_driver.py")
+        database = shlex.join(
+            [
+                "docker",
+                "exec",
+                "-i",
+                services.mysql_id,
+                "sh",
+                "-ec",
+                'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -ureader -BNr demo',
+            ]
+        )
+        with patch.dict(os.environ, CATALOG_PASSWORD=services.key):
+            return record_cases(
+                {"cold": {"method": "GET", "path": CASES["cold"]}},
+                shlex.join(
+                    [sys.executable, str(script), str(root), str(services.mysql_port)]
+                ),
+                database,
+                redis_port=services.redis_port,
+                search_port=services.port,
+            )["cold"]
+
+    def test_record_service_traffic(self):
+        expected = self.record_cold(APPS / "rails")
+        actual = self.record_cold(APPS / "go")
+        report = compare_case(expected, actual)
+        self.assertEqual(report["result"], "match", report)
+        self.assertEqual(
+            actual["http"], {"status": 200, "body": {"titles": ["ball", "kite"]}}
+        )
+        self.assertEqual(len(actual["mysql"]["statements"]), 3)
+        for old, new, layer, path in [
+            ("key, 90", "key, 60", "redis", "/calls/1/ttl_ms"),
+            ("90, titles", "90, titles[:1]", "redis", "/calls/1/args/1"),
+            ('"size": 10', '"size": 20', "search", "/calls/0/body/size"),
+        ]:
+            with self.subTest(path=path), changed_go(old, new) as root:
+                report = compare_case(expected, self.record_cold(root))
+                self.assertEqual(report["result"], "different", report)
+                self.assertEqual(report["layers"][layer]["paths"], [path])
+                self.assertEqual(report["layers"]["http"]["result"], "match")
