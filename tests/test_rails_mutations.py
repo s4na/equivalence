@@ -104,6 +104,73 @@ class RecordMutations(unittest.TestCase):
         self.assertIn(write, fields["/amount"]["paths"]["value"])
         self.assertEqual(fields["/tag"]["inputs"], ["id", "label"])
 
+    def test_presence_shares_writes_without_combining_columns(self):
+        fields, (read, write) = self.update(
+            """
+              original = row.presence
+              original.update!(value: params[:amount], label: params[:tag])
+              render json: { value: row.presence.value, label: row.label }
+            """,
+            expected="traced",
+        )
+        for name, key in (("/value", "amount"), ("/label", "tag")):
+            self.assertEqual(set(fields[name]["paths"]), {"id", key})
+            self.assertEqual(fields[name]["queries"], [read, write])
+            self.assertIn(write, fields[name]["paths"][key])
+
+    def test_presence_keeps_the_latest_write_on_the_original_record(self):
+        fields, (_, first, last) = self.update(
+            """
+              row.update!(value: params[:initial])
+              current = row.presence
+              row.update!(value: params[:replacement])
+              render json: { result: current.value }
+            """,
+            expected="traced",
+        )
+        result = fields["/result"]
+        self.assertEqual(result["inputs"], ["id", "replacement"])
+        self.assertIn(last, result["paths"]["replacement"])
+        self.assertNotIn(first, result["queries"])
+
+    def test_explicit_presence_method_wins_over_the_default(self):
+        fields, (_, write) = self.update(
+            """
+              row.update!(value: params[:value], label: params[:label])
+              render json: { result: row.presence }
+            """,
+            model="def presence; label; end",
+            expected="traced",
+        )
+        self.assertEqual(fields["/result"]["inputs"], ["id", "label"])
+        self.assertIn(write, fields["/result"]["paths"]["label"])
+
+    def test_custom_presence_predicate_is_not_assumed_true(self):
+        for definition in (
+            "def present?; enabled; end",
+            "delegate :present?, to: :enabled",
+        ):
+            with self.subTest(definition=definition):
+                self.update(
+                    "render json: { result: row.presence ? 1 : 0 }",
+                    model=definition,
+                    expected="unknown",
+                )
+
+    def test_presence_preserves_the_identity_of_an_associated_record(self):
+        fields, (read, write) = self.update(
+            """
+              parent = row.parent
+              parent.update!(label: params[:name])
+              render json: { owner: parent.presence.label, own: row.label }
+            """,
+            model='belongs_to :parent, class_name: "Sample"',
+            expected="traced",
+        )
+        self.assertEqual(fields["/owner"]["queries"], [read, write])
+        self.assertIn(write, fields["/owner"]["paths"]["name"])
+        self.assertEqual(fields["/own"]["inputs"], ["id"])
+
     def test_record_method_wins_over_an_aggregate_with_the_same_name(self):
         fields, (read, write) = self.update(
             """
