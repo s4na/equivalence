@@ -16,6 +16,7 @@ class ProductCard
   def self.details(product, member)
     favorite = member.present? && member.favorites.exists?(product_id: product.id)
     reviews = product.reviews.as_json(only: %i[rating body])
+    StoreTrace.observer&.detail
     new(product).summary(favorite, reviews.length).merge(reviews:, related_ids: product.related_ids)
   end
 
@@ -24,9 +25,12 @@ class ProductCard
   end
 
   def summary(favorite, review_count)
-    @product.slice(:id, :name, :category, :price, :stock).merge(
+    fields = @product.slice(:id, :name, :category, :price, :stock)
+    card = fields.merge(
       favorite:, review_count:, brand: @product.brand.name, engraving: @product.engraving_available?,
       variants: @product.variants.as_json(only: %i[size ruling stock])
     )
+    StoreTrace.observer&.card(@product, fields.keys, card)
+    card
   end
 end

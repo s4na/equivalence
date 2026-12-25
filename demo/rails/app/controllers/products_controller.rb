@@ -8,6 +8,7 @@ class ProductsController < ApplicationController
 
   def index
     ids, total, cache = ProductSearch.new(@query).results
+    StoreTrace.observer&.catalog(ids, total, @page, @per_page)
     items = ProductCard.list(ids, @member)
     response.set_header('X-Cache', cache)
     render json: { items:, total:, page: @page, per_page: @per_page }

@@ -12,7 +12,7 @@ RUN bundle install --jobs 4
 
 FROM base
 COPY --from=gems /usr/local/bundle /usr/local/bundle
-COPY Gemfile Gemfile.lock config.ru ./
+COPY Gemfile Gemfile.lock config.ru trace.rb ./
 COPY app ./app
 COPY config ./config
 USER nobody

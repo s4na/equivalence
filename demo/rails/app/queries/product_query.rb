@@ -20,8 +20,11 @@ class ProductQuery
   end
 
   def valid?
-    SORTS.key?(@sort) && [nil, 'A5', 'B5'].include?(@size) &&
-      [nil, 'grid', 'plain'].include?(@ruling) && %w[0 1].include?(@in_stock)
+    return false unless valid_options?
+
+    StoreTrace.observer&.filters(q: @term.to_s, category: @category.to_s, size: @size.to_s, ruling: @ruling.to_s,
+                                 in_stock: @in_stock == '1', sort: @sort)
+    true
   end
 
   def body
@@ -32,6 +35,11 @@ class ProductQuery
   end
 
   private
+
+  def valid_options?
+    SORTS.key?(@sort) && [nil, 'A5', 'B5'].include?(@size) &&
+      [nil, 'grid', 'plain'].include?(@ruling) && %w[0 1].include?(@in_stock)
+  end
 
   def normalize(value)
     # Match Go's strings.TrimSpace, including full-width spaces.

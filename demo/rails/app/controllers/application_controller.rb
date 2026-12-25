@@ -20,11 +20,13 @@ class ApplicationController < ActionController::API
   def load_member
     id = positive_integer(request.get_header('HTTP_X_MEMBER_ID'))
     @member = Member.find_by(id:) if id
+    StoreTrace.observer&.member(id, @member)
     render json: { error: 'member' }, status: 401 unless @member
   end
 
   def load_product
     id = positive_integer(request.path_parameters[:id])
+    StoreTrace.observer&.param(:id, id) if id
     @product = Product.find_by(id:) if id
     render json: { error: 'product' }, status: 404 unless @product
   end

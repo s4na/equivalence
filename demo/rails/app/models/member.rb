@@ -7,6 +7,7 @@ class Member < ActiveRecord::Base
 
   def cart
     rows = cart_items.joins(:product).order(:product_id).pluck(:product_id, :quantity, 'products.price')
+    StoreTrace.observer&.cart(rows)
     items = rows.map do |id, quantity, price|
       { id:, quantity:, unit_price: price, line_total: quantity * price }
     end
