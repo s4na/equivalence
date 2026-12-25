@@ -1,0 +1,444 @@
+"""Keep Active Record receivers, predicate values and mutations separate."""
+
+from .discovery import children, field, text
+from .rails_graph import Evidence
+from .rails_index import classify
+from .rails_params import name_of
+
+_RELATION = {
+    "where",
+    "not",
+    "missing",
+    "associated",
+    "order",
+    "reorder",
+    "group",
+    "having",
+    "limit",
+    "offset",
+    "joins",
+    "left_joins",
+    "left_outer_joins",
+    "includes",
+    "preload",
+    "eager_load",
+    "distinct",
+    "references",
+    "select",
+    "reselect",
+    "merge",
+    "from",
+    "lock",
+    "readonly",
+    "all",
+    "none",
+    "unscoped",
+    "or",
+    "and",
+    "unscope",
+}
+_READS = {
+    "find",
+    "find_by",
+    "find_by!",
+    "first",
+    "first!",
+    "last",
+    "last!",
+    "take",
+    "take!",
+    "sole",
+    "ids",
+    "pluck",
+    "pick",
+    "sum",
+    "count",
+    "maximum",
+    "minimum",
+    "average",
+    "exists?",
+    "load",
+    "reload",
+    "find_each",
+}
+_WRITES = {
+    "create",
+    "create!",
+    "save",
+    "save!",
+    "update",
+    "update!",
+    "update_all",
+    "update_column",
+    "update_columns",
+    "destroy",
+    "destroy!",
+    "delete",
+    "delete_all",
+    "destroy_all",
+    "insert",
+    "insert_all",
+    "upsert",
+    "upsert_all",
+    "find_or_create_by",
+    "find_or_create_by!",
+    "touch",
+}
+
+
+_DIRECT_WRITES = {"update_column", "update_columns", "update_all"}
+_ASSIGNMENTS = {"create", "create!", "update", "update!"} | _DIRECT_WRITES
+_SAVE = {"save", "validation", "commit", "rollback"}
+_CALLBACK_EVENTS = {
+    "create": _SAVE | {"create", "initialize"},
+    "find_or_create_by": _SAVE | {"create", "find", "initialize"},
+    "update": _SAVE | {"update"},
+    "save": _SAVE | {"create", "update"},
+    "destroy": {"destroy", "commit", "rollback"},
+    "destroy_all": {"destroy", "commit", "rollback", "find", "initialize"},
+    "touch": {"touch", "commit", "rollback"},
+}
+_SCALARS = {
+    "pluck",
+    "ids",
+    "pick",
+    "exists?",
+    "count",
+    "sum",
+    "average",
+    "minimum",
+    "maximum",
+}
+_RECORDS = (_READS - _SCALARS - {"load", "find_each"}) | {
+    "create",
+    "create!",
+    "find_or_create_by",
+    "find_or_create_by!",
+}
+
+
+class Relations(Evidence):
+    def column_name(self, info, name, node):
+        seen = set()
+        while info and name in info.aliases:
+            if name in seen:
+                self.gap("cyclic attribute alias", node)
+                break
+            seen.add(name)
+            name = info.aliases[name]
+        return name
+
+    def record_receiver(self, source):
+        origin = self.nodes[self.origins.get(source, source)]
+        return origin["kind"] == "query" and origin["label"] in _RECORDS
+
+    def check_callbacks(self, model, method):
+        info = self.index.model(model)
+        if not info or not info.model_callbacks:
+            return
+        if method in _RELATION or method in _READS - _SCALARS:
+            events = {"find", "initialize"}
+        else:
+            events = _CALLBACK_EVENTS.get(method.removesuffix("!"), set())
+        for event, node in info.model_callbacks:
+            callback = text(field(node, "method"))
+            touch_commit = (
+                method == "touch"
+                and event in ("save", "update")
+                and callback.endswith(("_commit", "_rollback"))
+            )
+            if touch_commit or events and (event == "*" or event in events):
+                self.gap("untraced model callback: " + callback, node)
+
+    def property(self, source, key, node, through=()):
+        if source is None:
+            self.gap("unknown attribute receiver", node)
+            return None
+        owner = self.types.get(source)
+        info = self.index.model(owner) if owner else None
+        record = self.origins.get(source, source)
+        if (
+            info
+            and info.record
+            and key
+            in (
+                "attributes",
+                "attributes_before_type_cast",
+                "as_json",
+                "serializable_hash",
+                "to_json",
+                "to_hash",
+                "to_h",
+            )
+        ):
+            self.gap("implicit serialization fields", node)
+            writes = [
+                value for (origin, _), value in self.writes.items() if origin == record
+            ]
+            return self.emit("unknown", key, node, [source, *writes])
+        if info and key in info.unresolved_associations:
+            self.gap("unresolved association target: " + key, node)
+            keys = info.unresolved_associations[key]
+            writes = [
+                self.writes.get((record, self.column_name(info, column, node)))
+                for column in keys
+                if column
+            ]
+            selection = self.created.get(record, source)
+            return self.emit("association", key, node, [selection, *writes])
+        target = info.associations.get(key) if info else None
+        if target:
+            self.check_callbacks(target, "find")
+            attribute = info.association_keys[key]
+            if not attribute:
+                self.gap("unresolved association key", node)
+            column = self.column_name(info, attribute, node)
+            parent = self.writes.get((record, column))
+            if parent is None:
+                parent = source
+                if record in self.created:
+                    parent = self.written_attribute(
+                        column, node, record, self.created[record], None
+                    )
+            if key in info.through:
+                # The intermediate relation can have an owner-dependent
+                # scope. Its presence does not resolve the final SQL join.
+                self.gap("unresolved through association join", node)
+                via = info.through[key]
+                if (
+                    via in info.associations
+                    and via not in (*through, key)
+                    and len(through) < 12
+                ):
+                    parent = self.property(source, via, node, (*through, key))
+            result = self.emit("association", key, node, [parent])
+            self.types[result] = target
+            scope = info.association_scopes.get(key)
+            if scope is not None:
+                params = children(field(scope, "parameters"))
+                if scope.type != "lambda" or len(params) > 1:
+                    self.gap("unresolved association scope", scope)
+                    return result
+                # Rails evaluates the lambda on the target relation and
+                # supplies the owner as its optional first argument.
+                body = self.invoke(
+                    key, scope, {}, params, [source] if params else [], result
+                )
+                if self.types.get(body) != target:
+                    self.gap("unresolved association scope result", scope)
+                result = self.emit("scope", key, node, [result, body])
+                self.types[result] = target
+            return result
+        # Rails context objects often expose an accessor with the same
+        # underscored name as a model. Record that assumption explicitly.
+        if self.nodes[source]["kind"] == "constant" and key.isidentifier():
+            candidate = classify(key)
+            if self.index.model(candidate):
+                result = self.emit("inferred receiver", key, node, [source])
+                self.types[result] = candidate
+                self.gap("model inferred from an accessor name", node)
+                return result
+        column = key
+        if info and info.record and key.endswith("?"):
+            # A generated predicate reads the underlying attribute, or
+            # the enum column for a named value. We never load the schema.
+            reader = key[:-1]
+            column = info.enums[reader][0] if reader in info.enums else reader
+            self.gap("assumed generated attribute predicate: " + key, node)
+        selected = self.writes.get((record, self.column_name(info, column, node)))
+        if selected is not None:
+            return self.emit("attribute", key, node, [selected])
+        if record in self.created:
+            return self.written_attribute(key, node, record, self.created[record], None)
+        return self.emit(
+            "attribute", key, node, [self.fields.get(source, {}).get(key, source)]
+        )
+
+    def written_attribute(self, name, node, query, selection, value):
+        result = self.emit("attribute", name, node, [selection, value])
+        self.nodes[result]["write"] = query
+        return result
+
+    def merge_writes(self, states, node, guards=()):
+        """Join the latest values of each column independently across paths."""
+        if len(states) == 1:
+            self.writes = states[0]
+            return
+        self.writes = {}
+        for record, column in sorted(set().union(*states)):
+            key = (record, column)
+            values = [state.get(key) for state in states]
+            if len(set(values)) == 1:
+                self.writes[key] = values[0]
+            else:
+                if None in values:
+                    values.append(self.property(record, column, node))
+                self.writes[key] = self.emit("merge", column, node, [*values, *guards])
+
+    def relation_base(self, method, node, receiver, args):
+        """Drop canceled clauses from a simple chain, leaving the original intact."""
+        if method == "unscoped":
+            model = self.types[receiver]
+            base = self.emit("constant", model, node)
+            self.types[base] = model
+            return base
+        if method == "unscope":
+            removed = {name_of(arg) for arg in args}
+            if not removed or not removed <= {
+                "where",
+                "order",
+                "select",
+                "limit",
+                "offset",
+                "group",
+                "having",
+            }:
+                self.gap("selective or dynamic unscope", node)
+                return receiver
+        elif method in ("reorder", "reselect"):
+            removed = {method[2:]}
+        else:
+            return receiver
+        if "where" in removed:
+            removed.update(("not", "missing", "associated"))
+        for name in ("order", "select"):
+            if name in removed:
+                removed.add("re" + name)
+        base = receiver
+        while True:
+            origin = self.origins.get(base, base)
+            entry = self.nodes[origin]
+            if entry["kind"] != "query" or entry["label"] not in removed:
+                break
+            base = entry["parents"][0]
+        if self.nodes[self.origins.get(base, base)]["kind"] != "constant":
+            self.gap("partially resolved relation clauses", node)
+        return base
+
+    def operation(self, method, node, receiver, args, values):
+        """Recognize operations on a model or relation, not arbitrary Ruby calls."""
+        model = self.types.get(receiver)
+        if not model or method not in _RELATION | _READS | _WRITES:
+            return None
+        self.check_callbacks(model, method)
+        receiver = self.relation_base(method, node, receiver, args)
+        record = self.origins.get(receiver, receiver)
+        selection = self.created.get(record, receiver)
+        key = self.emit(
+            "query",
+            method,
+            node,
+            [selection if method == "reload" else receiver, *values],
+        )
+        if method == "reload":
+            # reload returns self. Preserve the latest possible write to
+            # each attribute independently, including through aliases.
+            self.origins[key] = record
+            for (origin, column), previous in self.writes.items():
+                if record == origin:
+                    self.writes[record, column] = self.emit(
+                        "attribute", column, node, [key, previous]
+                    )
+        predicates = {}
+        for i, (arg, value) in enumerate(zip(args, values, strict=True)):
+            if value in self.fields and arg.type != "pair":
+                predicates.update(self.fields[value])
+            else:
+                name = name_of(field(arg, "key")) or str(i)
+                predicates[name] = value
+        if method == "update_column":
+            column = name_of(args[0]) if args else None
+            if column and len(args) == 2:
+                predicates = {column: values[1]}
+            else:
+                self.gap("dynamic or unsupported column update", node)
+        args_by_name = {
+            name: {"node": value, "inputs": self.inputs([value])}
+            for name, value in predicates.items()
+        }
+        kind = (
+            "write"
+            if method in _WRITES
+            else "relation"
+            if method in _RELATION
+            else "read"
+        )
+        self.queries.append(
+            {
+                "node": key,
+                "model": model,
+                "operation": method,
+                "kind": kind,
+                "receiver": receiver,
+                "arguments": args_by_name,
+                "inputs": self.inputs(values),
+                "receiver_inputs": self.inputs([selection]),
+            }
+        )
+        if method not in _SCALARS and method not in _DIRECT_WRITES | {
+            "update",
+            "update!",
+        }:
+            self.types[key] = model
+        if kind == "write" and record in self.ambiguous_origins:
+            self.gap("ambiguous record origin for write", node)
+        if kind == "write" and (method == "update_all" or method not in _ASSIGNMENTS):
+            # A relation-wide write does not refresh already loaded objects.
+            # Preserve possible values on that relation without claiming a reload.
+            self.gap("unverified record state after " + method, node)
+        if method in _ASSIGNMENTS:
+            if method in ("create", "create!"):
+                record = key
+                self.created[key] = selection
+            if predicates and not any(k.isdigit() for k in predicates):
+                info = self.index.model(model)
+                for name, value in predicates.items():
+                    column = self.column_name(info, name, node)
+                    if info and method not in _DIRECT_WRITES:
+                        setter = info.methods.get(name + "=") or info.methods.get(
+                            column + "="
+                        )
+                        if setter:
+                            self.gap("untraced custom attribute setter", setter)
+                    self.writes[record, column] = self.written_attribute(
+                        column, node, key, selection, value
+                    )
+            else:
+                self.gap("unresolved attribute write", node)
+        if method in ("ids", "pluck"):
+            # A query yields an unknown number of rows. For multiple
+            # columns each row is itself an array of projected values.
+            if method == "pluck" and (
+                not args or any(name_of(a) is None for a in args)
+            ):
+                self.gap("dynamic projection shape", node)
+            item = key
+            if method == "pluck" and len(args) > 1:
+                item = self.emit("transform", "projected row", node, [key])
+                self.elements[item] = (key,)
+            guard = self.emit("guard", "query rows", node, [key])
+            rows = self.emit("transform", "projection", node, [item, guard])
+            self.elements[rows] = (item,)
+            return rows
+        return key
+
+    def pairs(self, entries, env):
+        args = {}
+        for pair in entries:
+            k = name_of(field(pair, "key"))
+            if k is None:
+                self.gap("dynamic key", pair)
+                continue
+            args[k] = self.pair_value(pair, env)
+        return args
+
+    def pair_value(self, pair, env):
+        value = field(pair, "value")
+        if value is not None:
+            return self.expr(value, env)
+        return self.identifier(text(field(pair, "key")), pair, env)
+
+    def mapping(self, method, node, items):
+        key = self.emit("transform", method, node, items.values())
+        self.fields[key] = items
+        return key
