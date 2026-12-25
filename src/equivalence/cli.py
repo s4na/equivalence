@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import subprocess
 from collections import Counter
 from html import escape
 from pathlib import Path
@@ -11,6 +12,7 @@ from . import Unsupported, compare
 from .flows import flows
 from .follow import follow
 from .graphs import graphs
+from .recording import read_json, record_cases
 from .runtime import load_observations, observations, pixels, replay
 
 
@@ -197,6 +199,25 @@ def main(argv=None):
         "go-tags",
     ):
         run.add_argument("--" + key)
+    record = commands.add_parser(
+        "record", help="run a trusted test driver against an isolated MySQL fixture"
+    )
+    record.add_argument(
+        "--requests", type=Path, required=True, help="JSON object of named requests"
+    )
+    record.add_argument("--driver", required=True, help="line-oriented test command")
+    record.add_argument(
+        "--database", required=True, help="MySQL CLI command with -BNr and a database"
+    )
+    record.add_argument(
+        "--variant",
+        nargs=2,
+        metavar=("DRIVER", "DATABASE"),
+        action="append",
+        default=[],
+        help="repeat GETs against a single-change fixture",
+    )
+    record.add_argument("--out", type=Path, required=True)
     for mode in ("compare", "traces", "pixels", "graphs", "flows"):
         cmd = commands.add_parser(mode)
         for side in ("left", "right"):
@@ -224,6 +245,13 @@ def main(argv=None):
     try:
         results = []
         flow_pair = None
+        if args.mode == "record":
+            if os.path.lexists(args.out):
+                raise Unsupported("choose a new output file")
+            cases = read_json(args.requests.read_text(encoding="utf-8"))
+            records = record_cases(cases, args.driver, args.database, args.variant)
+            output(args.out, json.dumps(records, indent=2, allow_nan=False) + "\n")
+            return 2 if any(row["issues"] for row in records.values()) else 0
         if args.mode == "follow":
             if args.out.exists():
                 raise Unsupported("choose a new output directory")
@@ -352,6 +380,8 @@ def main(argv=None):
         return 1 if "different" in results else 2 if "unknown" in results else 0
     except Unsupported as exc:
         parser.error(str(exc))
+    except subprocess.SubprocessError:
+        parser.error("A recording command timed out or failed.")
     except (OSError, ValueError):
         parser.error("Check the input format and paths. Output files must be new.")
 
