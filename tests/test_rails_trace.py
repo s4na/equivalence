@@ -80,6 +80,113 @@ class SourceTrace(unittest.TestCase):
             + "\nend",
         )
 
+    def trace_filter(self, body, *, parent="ApplicationRecord", source="Sample"):
+        self.add("app/models/sample.rb", f"class Sample < {parent}\n{body}\nend")
+        self.controller(f"""
+          def index
+            rows = {source}.matching(params[:code])
+            render json: rows.map {{ |row| {{ value: row.value }} }}
+          end
+        """)
+        return trace_rails(self.root, "GET /samples")
+
+    def test_last_direct_definition_selects_the_scope_or_class_method(self):
+        scope = "scope :matching, ->(key) { where(code: key) }"
+        for method in (
+            "def self.matching(_key); all; end",
+            "def Sample.matching(_key); all; end",
+            "define_singleton_method(:matching) { |_key| all }",
+            "class << self; def matching(_key); all; end; end",
+            "class << self; define_method(:matching) { |_key| all }; end",
+        ):
+            for body, operation, inputs in (
+                (f"{scope}\n{method}", "all", []),
+                (f"{method}\n{scope}", "where", ["code"]),
+            ):
+                with self.subTest(body=body):
+                    report = self.trace_filter(body)
+                    self.assertEqual(report["gaps"], [])
+                    self.assertEqual(
+                        [q["operation"] for q in report["queries"]], [operation]
+                    )
+                    value = outputs(report)["/*/value"]
+                    self.assertEqual(value["inputs"], inputs)
+                    self.assertEqual(list(value["paths"]), inputs)
+                    self.assertEqual(value["guard_inputs"], inputs)
+
+    def test_child_method_replaces_an_inherited_scope_on_a_relation(self):
+        self.add(
+            "app/models/base_sample.rb",
+            """
+          class BaseSample < ApplicationRecord
+            scope :matching, ->(key) { where(discarded: key) }
+          end
+        """,
+        )
+        report = self.trace_filter(
+            "def self.matching(key); where(code: key); end",
+            parent="BaseSample",
+            source="Sample.where(group: params[:group])",
+        )
+        self.assertEqual(report["gaps"], [])
+        self.assertEqual(list(report["queries"][-1]["arguments"]), ["code"])
+        self.assertEqual(outputs(report)["/*/value"]["inputs"], ["code", "group"])
+
+    def test_included_scopes_are_installed_at_the_include_site(self):
+        self.add(
+            "app/models/concerns/filtered.rb",
+            """
+          module Filtered
+            extend ActiveSupport::Concern
+            included do
+              scope :matching, ->(key) { where(code: key) }
+            end
+            class_methods do
+              def matching(_key); all; end
+            end
+          end
+        """,
+        )
+        self.add(
+            "app/models/concerns/independent.rb",
+            """
+          module Independent
+            def self.matching(_key); all; end
+          end
+        """,
+        )
+        method = "def self.matching(_key); all; end"
+        for body, inputs in (
+            ("include Filtered", ["code"]),
+            ("include Filtered\ninclude Independent", ["code"]),
+            (method + "\ninclude Filtered", ["code"]),
+            ("include Filtered\n" + method, []),
+        ):
+            with self.subTest(body=body):
+                report = self.trace_filter(body)
+                self.assertEqual(report["gaps"], [])
+                self.assertEqual(outputs(report)["/*/value"]["inputs"], inputs)
+
+    def test_conditional_override_prevents_a_definite_trace(self):
+        for override in (
+            "scope :matching, ->(key) { all } if enabled?",
+            "def self.matching(key); all; end if enabled?",
+        ):
+            with self.subTest(override=override):
+                report = self.trace_filter(
+                    "scope :matching, ->(key) { where(code: key) }\n" + override
+                )
+                self.assertEqual(report["result"], "unknown")
+
+    def test_unresolved_scope_does_not_fall_back_to_an_earlier_method(self):
+        report = self.trace_filter("""
+          def self.matching(key); where(old: key); end
+          self.scope :matching, build_filter
+        """)
+        self.assertEqual(report["result"], "unknown")
+        self.assertFalse(any(q["operation"] == "where" for q in report["queries"]))
+        self.assertTrue(any("named scope" in g["reason"] for g in report["gaps"]))
+
     def test_inline_json_keeps_independent_predicates_and_unrelated_reads_apart(self):
         self.add(
             "app/models/sample.rb",

@@ -450,6 +450,16 @@ class Trace(Relations):
                     del self.stack[decl.id]
         return self.property(source, key, node)
 
+    def record_presence(self, source, info, node):
+        # Active Support returns the same object when present. A wrapper
+        # shares its column writes even if the alias predates the update.
+        if any(
+            name in info.methods or name in info.delegates
+            for name in ("present?", "blank?", "empty?")
+        ):
+            self.gap("custom record presence check", node)
+        return self.emit("wrapper", "presence", node, [source])
+
     def append_items(self, node, source, items):
         # Keep candidate JSON fields on aliases of the same literal array.
         # General mutations can depend on control flow and are not replayed.
@@ -488,16 +498,14 @@ class Trace(Relations):
                 return result
         values = [self.expr(a, env) for a in args]
         info = self.index.model(self.types[source]) if source in self.types else None
-        if info and self.record_receiver(source) and name in info.methods:
-            return self.invoke(name, info.methods[name], env, args, values, source)
-        if (
-            info
-            and self.record_receiver(source)
-            and name in info.delegates
-            and not args
-            and not block
-        ):
-            return self.read_attribute(source, name, node, env)
+        if info and self.record_receiver(source):
+            if name in info.methods:
+                return self.invoke(name, info.methods[name], env, args, values, source)
+            if not args and not block:
+                if name in info.delegates:
+                    return self.read_attribute(source, name, node, env)
+                if name == "presence":
+                    return self.record_presence(source, info, node)
         if source in self.elements and name in ("push", "append", "<<"):
             return self.append_items(node, source, values)
         if source in self.elements and name == "sort" and not args and not block:
@@ -543,31 +551,24 @@ class Trace(Relations):
                     name, self.controller.methods[name], env, args, values
                 )
         if source in self.types:
-            if (
-                info
-                and not args
-                and self.record_receiver(source)
-                and (
-                    name in info.scopes
-                    or name in info.enums
-                    or name in info.class_methods
-                )
-            ):
-                return self.read_attribute(source, name, node, env)
-            if info and info.record and name in info.enums and not args:
-                column, decl = info.enums[name]
-                result = self.operation("where", decl, source, [], [])
-                self.queries[-1]["enum"] = {column: name}
-                return self.emit("scope", name, node, [result])
-            if info and name in info.scopes:
-                body = self.invoke(name, info.scopes[name], env, args, values, source)
-                value = self.emit("scope", name, node, [source, body])
-                self.types[value] = self.types[source]
-                return value
             if info and name in info.class_methods:
-                return self.invoke(
-                    name, info.class_methods[name], env, args, values, source
-                )
+                if not args and self.record_receiver(source):
+                    return self.read_attribute(source, name, node, env)
+                kind, decl = info.class_methods[name]
+                if kind == "method":
+                    return self.invoke(name, decl, env, args, values, source)
+                if kind == "scope":
+                    body = self.invoke(name, decl, env, args, values, source)
+                    value = self.emit("scope", name, node, [source, body])
+                    self.types[value] = self.types[source]
+                    return value
+                if kind == "enum" and info.record and not args:
+                    column, _ = info.enums[name]
+                    result = self.operation("where", decl, source, [], [])
+                    self.queries[-1]["enum"] = {column: name}
+                    return self.emit("scope", name, node, [result])
+                self.gap("unresolved named scope: " + name, decl)
+                return self.emit("unknown", name, node, [source, *values])
             query = (
                 self.operation(name, node, source, args, values)
                 if info and info.record
@@ -579,6 +580,10 @@ class Trace(Relations):
                 return self.invoke(name, info.methods[name], env, args, values, source)
             if info and name in info.delegates and not args:
                 return self.read_attribute(source, name, node, env)
+            if info and info.record and name == "presence" and not args:
+                # Associations and elements of a relation can supply typed
+                # receivers even without an explicit record lookup.
+                return self.record_presence(source, info, node)
         if (
             source is not None
             and not args

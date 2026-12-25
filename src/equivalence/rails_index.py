@@ -44,20 +44,14 @@ _MODEL_CALLBACKS.update(
 )
 
 
-def _conditional_calls(node):
+def _conditional_declarations(node):
     """Collect possible registrations without entering method or block bodies."""
     pending = children(node)
     while pending:
         item = pending.pop()
-        if item.type == "call":
+        if item.type in ("call", "method", "singleton_method", "singleton_class"):
             yield item
-        elif item.type not in (
-            "class",
-            "module",
-            "method",
-            "singleton_method",
-            "lambda",
-        ):
+        elif item.type not in ("class", "module", "lambda"):
             pending.extend(children(item))
 
 
@@ -127,6 +121,8 @@ class _Members:
     record: bool = False
     methods: dict = factory(default_factory=dict)
     private: set = factory(default_factory=set)
+    # Named scopes, generated enum scopes and explicit singleton methods
+    # share a single Ruby method table. Only the winning definition survives.
     class_methods: dict = factory(default_factory=dict)
     callbacks: list = factory(default_factory=list)
     model_callbacks: list = factory(default_factory=list)
@@ -137,7 +133,6 @@ class _Members:
     association_scopes: dict = factory(default_factory=dict)
     association_keys: dict = factory(default_factory=dict)
     through: dict = factory(default_factory=dict)
-    scopes: dict = factory(default_factory=dict)
     enums: dict = factory(default_factory=dict)
     constants: dict = factory(default_factory=dict)
 
@@ -227,7 +222,7 @@ class Index:
         elif not action and name != "ApplicationRecord":
             self.ctx.gap("unresolved model ancestor", reference)
 
-    def _load(self, source, members, action, seen):
+    def _load(self, source, members, action, seen, direct=None):
         owner, declaration, namespace = source
         if owner in seen:
             return
@@ -244,10 +239,16 @@ class Index:
             parent = self._resolve(ref, namespace, action)
             if parent:
                 self._load(parent, members, action, seen)
-        # A class's own methods win over included modules, even for a late include.
+        # Each class has a fresh singleton table over its inherited methods.
+        # A concern's included block writes directly to the host at the point
+        # of inclusion. Its ClassMethods module has lower lookup priority.
+        host = direct is None
+        if host:
+            direct = {}
         own = _Members()
         for node, private, singleton, defaults in self._declarations(
-            field(declaration, "body")
+            field(declaration, "body"),
+            module_body=not host and declaration.type == "module",
         ):
             if node.type == "assignment":
                 if field(node, "left").type == "constant":
@@ -257,21 +258,35 @@ class Index:
             elif node.type == "method":
                 name = text(field(node, "name"))
                 if singleton:
-                    own.class_methods[name] = node
+                    target = own.class_methods if singleton == "extension" else direct
+                    target[name] = ("method", node)
                 else:
                     own.methods[name] = node
                     if private:
                         own.private.add(name)
                     else:
                         own.private.discard(name)
-            elif (
-                node.type == "singleton_method"
-                and text(field(node, "object")) == "self"
-            ):
-                own.class_methods[text(field(node, "name"))] = node
-            elif node.type == "call" and not singleton:
+            elif node.type == "singleton_method":
+                receiver = text(field(node, "object"))
+                if receiver in ("self", owner, owner.removeprefix(namespace)):
+                    direct[text(field(node, "name"))] = ("method", node)
+            elif node.type == "call":
                 method = text(field(node, "method"))
                 receiver = field(node, "receiver")
+                if not action and text(receiver) in ("", "self"):
+                    if singleton and method == "define_method":
+                        target = (
+                            own.class_methods if singleton == "extension" else direct
+                        )
+                        self._define_class_method(target, method, node)
+                    elif not singleton and method in (
+                        "scope",
+                        "define_singleton_method",
+                    ):
+                        self._define_class_method(direct, method, node)
+                        continue
+                if singleton:
+                    continue
                 if not action and method == "default_scope":
                     self.ctx.gap("untraced default scope", node)
                     continue
@@ -319,7 +334,7 @@ class Index:
                     for ref in reversed(args):
                         module = self._resolve(ref, owner + "::", action)
                         if module:
-                            self._load(module, members, action, seen)
+                            self._load(module, members, action, seen, direct)
                 elif method in ("private", "protected", "public"):
                     for arg in args:
                         if arg.type == "method":
@@ -336,12 +351,27 @@ class Index:
                         node, members.callbacks, action, method, args, keywords
                     )
                 elif not action and args:
-                    self._model_macro(members, method, args, keywords)
+                    self._model_macro(members, direct, method, args, keywords)
         members.private.difference_update(own.methods)
         members.private.update(own.private)
         members.methods.update(own.methods)
         members.class_methods.update(own.class_methods)
+        if host:
+            members.class_methods.update(direct)
         members.constants.update(own.constants)
+
+    def _define_class_method(self, target, method, node):
+        args = children(field(node, "arguments"))
+        key = _name(args[0]) if args else ""
+        if not key:
+            self.ctx.gap("dynamic class method name", node)
+        elif method == "scope" and len(args) == 2 and args[1].type == "lambda":
+            target[key] = ("scope", args[1])
+        elif method != "scope" and len(args) == 1 and field(node, "block"):
+            target[key] = ("method", field(node, "block"))
+        else:
+            # A callable we cannot inspect still replaces an older definition.
+            target[key] = ("unknown", node)
 
     def _mixin_gap(self, node, method):
         # Concern's included/class_methods blocks are handled below. Other
@@ -355,7 +385,9 @@ class Index:
                 return
         self.ctx.gap("unsupported Ruby ancestry change: " + method, node)
 
-    def _declarations(self, body, *, singleton=False, defaults=None, depth=0):
+    def _declarations(
+        self, body, *, singleton=None, module_body=False, defaults=None, depth=0
+    ):
         """Enter declaration blocks only; never register DSL calls from method bodies."""
         if depth >= 16:
             self.ctx.gap("nested Rails declarations", body)
@@ -363,6 +395,15 @@ class Index:
         private = False
         for node in children(body):
             method = text(field(node, "method"))
+            # Methods on the module object are not mixed into its host.
+            # An included block below runs with the host as self.
+            if (module_body or singleton) and node.type in (
+                "singleton_method",
+                "singleton_class",
+            ):
+                continue
+            if module_body and method == "define_singleton_method":
+                continue
             if method in _MIXINS and (
                 method != "include" or singleton or field(node, "receiver")
             ):
@@ -379,25 +420,42 @@ class Index:
                 node.type == "module" and text(field(node, "name")) == "ClassMethods"
             ):
                 yield from self._declarations(
-                    field(node, "body"), singleton=True, depth=depth + 1
+                    field(node, "body"),
+                    singleton="extension" if node.type == "module" else "direct",
+                    depth=depth + 1,
                 )
             elif node.type == "call" and not field(node, "receiver"):
                 block = field(field(node, "block"), "body")
                 if method in ("included", "class_methods") and block:
                     yield from self._declarations(
-                        block, singleton=method == "class_methods", depth=depth + 1
+                        block,
+                        singleton="extension" if method == "class_methods" else None,
+                        depth=depth + 1,
                     )
                 elif method == "with_options" and block:
                     opts = options(children(field(node, "arguments")))
                     yield from self._declarations(
-                        block, defaults={**(defaults or {}), **opts}, depth=depth + 1
+                        block,
+                        singleton=singleton,
+                        module_body=module_body,
+                        defaults={**(defaults or {}), **opts},
+                        depth=depth + 1,
                     )
                 else:
                     yield node, private, singleton, defaults or {}
             elif node.type in ("if", "unless", "if_modifier", "unless_modifier"):
-                for call in _conditional_calls(node):
+                for call in _conditional_declarations(node):
                     method = text(field(call, "method"))
-                    if method in _CALLBACKS:
+                    if (
+                        call.type in ("singleton_method", "singleton_class")
+                        or (
+                            singleton
+                            and (call.type == "method" or method == "define_method")
+                        )
+                        or method in ("scope", "define_singleton_method")
+                    ):
+                        self.ctx.gap("conditional class method declaration", call)
+                    elif method in _CALLBACKS:
                         self.ctx.gap("conditional callback declaration", node)
                     elif method == "alias_attribute":
                         self.ctx.gap("conditional attribute alias", call)
@@ -426,13 +484,11 @@ class Index:
         members.model_callbacks.append((event, node))
 
     @staticmethod
-    def _model_macro(members, method, args, keywords):
+    def _model_macro(members, direct, method, args, keywords):
         key = _name(args[0])
         if not key:
             return
-        if method == "scope" and len(args) == 2 and args[1].type == "lambda":
-            members.scopes[key] = args[1]
-        elif method == "enum" and len(args) == 2 and not keywords:
+        if method == "enum" and len(args) == 2 and not keywords:
             values = args[1]
             if (
                 values.type == "call"
@@ -450,6 +506,7 @@ class Index:
                     label = _name(field(value, "key") or value)
                     if label:
                         members.enums[label] = (key, value)
+                        direct[label] = ("enum", value)
         elif method in _ASSOCIATIONS or method == "delegated_type":
             members.associations.pop(key, None)
             members.unresolved_associations.pop(key, None)
