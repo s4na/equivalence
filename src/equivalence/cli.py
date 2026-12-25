@@ -13,6 +13,7 @@ from .flows import flows
 from .follow import follow
 from .generate import generate
 from .graphs import graphs
+from .inventory import inventory
 from .recording import read_json, record_cases
 from .runtime import load_observations, observations, pixels, replay
 
@@ -205,6 +206,17 @@ def main(argv=None):
         "go-tags",
     ):
         run.add_argument("--" + key)
+    candidates = commands.add_parser(
+        "inventory", help="list literal route candidates without executing applications"
+    )
+    candidates.add_argument(
+        "--transparent-block",
+        action="append",
+        default=[],
+        help="treat a verified Rails wrapper as path-neutral",
+    )
+    for name in ("left", "right", "json"):
+        candidates.add_argument("--" + name, type=Path, required=True)
     generation = commands.add_parser(
         "generate", help="generate bounded requests from typed input domains"
     )
@@ -299,6 +311,20 @@ def main(argv=None):
     try:
         results = []
         flow_pair = None
+        if args.mode == "inventory":
+            routes = inventory(args.left, args.right, wrappers=args.transparent_block)
+            output(args.json, json.dumps(routes, indent=2) + "\n")
+            print(
+                "Route candidates only",
+                json.dumps(
+                    {
+                        k: len(v) if isinstance(v, list) else v
+                        for k, v in routes.items()
+                    },
+                    sort_keys=True,
+                ),
+            )
+            return 0
         if args.mode == "generate":
             cases = generate(read_json(args.spec.read_text(encoding="utf-8")))
             output(args.out, json.dumps(cases, indent=2, allow_nan=False) + "\n")
@@ -451,6 +477,13 @@ def main(argv=None):
             output(args.html, report_html(report, flow_pair))
         return 1 if "different" in results else 2 if "unknown" in results else 0
     except Unsupported as exc:
+        if args.mode == "compare" and str(exc) in (
+            "source syntax error",
+            "no supported literal routes found",
+        ):
+            parser.error(
+                f"{exc}. Use equiv inventory to list route candidates separately."
+            )
         parser.error(str(exc))
     except subprocess.SubprocessError:
         parser.error("A recording command timed out or failed.")
