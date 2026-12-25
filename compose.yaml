@@ -89,6 +89,24 @@ services:
     volumes:
       - rails-password:/run/store:ro
 
+  rails:
+    build: ./demo/rails
+    depends_on:
+      rails-indexer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *rails-env
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - rails-password:/run/store:ro
+    healthcheck:
+      test: ["CMD", "ruby", "-rnet/http", "-e", "exit Net::HTTP.get_response(URI('http://127.0.0.1:8080/health')).code == '200'"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+
   go-indexer:
     <<: *indexer
     environment: &go-env
