@@ -1,0 +1,6 @@
+*
+!Gemfile
+!Gemfile.lock
+!config.ru
+!app/
+!config/

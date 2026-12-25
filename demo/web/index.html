@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fold — Stationery · Equivalence demo</title>
+  <link rel="stylesheet" href="store.css">
+  <script defer src="store.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true">
+    <defs>
+      <symbol id="heart" viewBox="0 0 24 24">
+        <path d="M12 21C9 18 2 13 2 8a5.5 5.5 0 0110-3 5.5 5.5 0 0110 3c0 5-7 10-10 13Z"/>
+      </symbol>
+      <pattern id="grid" width="7" height="7" patternUnits="userSpaceOnUse">
+        <path d="M7 0H0V7" fill="none" stroke="#fff" stroke-opacity=".45"/>
+      </pattern>
+      <pattern id="ticks" width="10" height="10" patternUnits="userSpaceOnUse">
+        <path d="M0 0v10M5 0v5" stroke="#303735"/>
+      </pattern>
+      <linearGradient id="brass" x2="0" y2="1">
+        <stop stop-color="#bd7a2e"/><stop offset=".3" stop-color="#ffdf8f"/>
+        <stop offset=".6" stop-color="#e2ab50"/><stop offset="1" stop-color="#9a5f15"/>
+      </linearGradient>
+      <g id="book">
+        <rect x="-42" y="-55" width="84" height="118" rx="4" fill="#32342e"/>
+        <rect x="-40" y="-55" width="81" height="116" rx="3" fill="#fff8da"/>
+        <rect x="-42" y="-59" width="84" height="117" rx="4"/>
+        <path d="M-37-59V58" stroke="black" opacity=".18" stroke-width="3"/>
+      </g>
+      <g id="art1" transform="rotate(-14)">
+        <use href="#book" fill="#28574c"/>
+        <path d="M-24-36h43m-43 4h32m-32 4h20" stroke="#f4ce86" stroke-width="1.6"/>
+        <path d="M30-59V59" stroke="#102e28" stroke-width="4"/>
+        <path d="M-5 58v11l4-3 3 3V58" fill="#e76633"/>
+      </g>
+      <g id="art2" transform="rotate(12)">
+        <use href="#book" fill="#557fba"/>
+        <path d="M-34-59H42V57H-34Z" fill="url(#grid)"/>
+        <path d="M-24-38h54v26h-54Z" fill="#fffbef"/>
+        <path d="M-17-30h20m-20 5h40" stroke="#557fba" stroke-width="2"/>
+      </g>
+      <g id="art3" transform="rotate(-38)">
+        <path d="M-81 0l17-7H72l3 3v8l-3 3H-64Z" fill="url(#brass)"/>
+        <path d="M-76 0h-9M14-7V7M68-7V7" stroke="#59442d" stroke-width="2"/>
+        <rect x="22" y="-10" width="46" height="4" rx="2" fill="url(#brass)"/>
+      </g>
+      <g id="art4" transform="rotate(-12)">
+        <rect x="-66" y="-40" width="132" height="80" fill="#dd713b" rx="7"/>
+        <path d="M-66-32H66" stroke="#583c30" stroke-width="5"/>
+        <path d="M-66-32H66" stroke="#cdab6d" stroke-dasharray="2 1" stroke-width="3"/>
+        <path d="M-56-34l-22 10" stroke="#643618" stroke-width="6"/>
+        <path d="M-61-26v60H61v-60" fill="none" stroke="#ffa06c" stroke-dasharray="3 2"/>
+        <rect x="-18" y="-8" width="36" height="19" fill="#f7e6bb"/>
+        <path d="M-9-1H9M-6 4H6" stroke="#725134" stroke-width="2"/>
+      </g>
+      <g id="art5" transform="rotate(-8) scale(.8)">
+        <use href="#book" fill="#cb583b"/>
+        <path d="M-30-36H30M-30-28H30M-30-20H20" stroke="#ffe590" stroke-width="2"/>
+      </g>
+      <g id="art6" transform="rotate(-32)">
+        <rect x="-87" y="-14" width="174" height="28" rx="2" fill="#a6a8ab"/>
+        <rect x="-87" y="-14" width="174" height="24" rx="2" fill="#dbdedf"/>
+        <rect x="-80" y="-10" width="160" height="10" fill="url(#ticks)"/>
+        <circle cx="-79" cy="5" r="3" fill="#858784"/>
+      </g>
+      <g id="art7" transform="rotate(7)">
+        <path d="M-20-25q0-75 40 0" stroke="#be9c62" stroke-width="9" fill="none"/>
+        <path d="M-50-30H50L45 60H-45Z" fill="#dcb97e"/>
+        <path d="M-47-25H47M-42 52H42" stroke="#af884c" stroke-dasharray="2 2"/>
+        <path d="M-24 33L0-8l24 41H0V12L-12 33Z" fill="#1a5948"/>
+      </g>
+      <g id="art8" transform="rotate(14)">
+        <use href="#book" fill="#d8a03d"/>
+        <path d="M-40-46H-30M-40-30H-30M-40-14H-30M-40 2H-30M-40 18H-30M-40 34H-30M-40 50H-30" stroke="#33352f" stroke-width="4"/>
+        <path d="M-17-37h42m-42 6h27" stroke="#fff5d9" stroke-width="3"/>
+      </g>
+      <g id="art9" transform="rotate(25)">
+        <path d="M-21-72L20 18L9 23ZM21-72L-20 18L-9 23Z" fill="#a5a9aa"/>
+        <g stroke="#313934" stroke-width="8" fill="none">
+          <ellipse cx="-19" cy="37" rx="14" ry="21"/><ellipse cx="19" cy="37" rx="14" ry="21"/>
+        </g>
+        <circle r="5" fill="#cda363"/>
+      </g>
+    </defs>
+  </svg>
+  <header>
+    <div class="brand"><svg width="31" height="32" aria-hidden="true"><path d="M1 9L16 1H30L15 9ZM1 19l15-8h14l-15 8ZM1 29l15-8v8Z" fill="#d54b23"/></svg>Fold</div>
+    <label>Member <select id="member"><option value="1">Standard</option><option value="2">Gold · 5% off</option></select></label>
+    <a href="#basket">Cart (<span id="count">0</span>)</a>
+  </header>
+  <div id="monitor">
+    <strong>Rails ⇄ Go</strong>
+    <span id="status" role="status">Comparing responses…</span>
+    <button id="inspect">Inspect →</button>
+  </div>
+  <main>
+    <section>
+      <form id="search" role="search">
+        <div class="bar">
+          <h1>Stationery</h1>
+          <div class="search-box">
+            <input type="search" name="q" aria-label="Search products" placeholder="Search products">
+            <button aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg></button>
+          </div>
+        </div>
+        <div class="bar categories">
+          <nav id="categories" aria-label="Categories">
+            <button type="button" value="" aria-pressed="true">All goods</button>
+            <button type="button" value="paper">Paper</button>
+            <button type="button" value="tools">Tools</button>
+            <button type="button" value="carry">Carry</button>
+          </nav>
+          <small id="total" role="status"></small>
+        </div>
+        <fieldset id="filters" aria-label="Sort and filter products">
+          <select name="sort" aria-label="Sort by">
+            <option value="">Catalog order</option>
+            <option value="price_asc">Price ↑</option>
+            <option value="price_desc">Price ↓</option>
+          </select>
+          <select name="size" aria-label="Paper size">
+            <option value="">Any size</option><option>A5</option><option>B5</option>
+          </select>
+          <select name="ruling" aria-label="Paper ruling">
+            <option value="">Any ruling</option><option value="grid">Grid</option><option value="plain">Plain</option>
+          </select>
+          <label><input type="checkbox" name="in_stock" value="1">In stock</label>
+          <button id="clear" type="button" hidden>Clear all</button>
+        </fieldset>
+      </form>
+      <div id="products"></div>
+      <nav id="pages" aria-label="Pages">
+        <button id="prev" aria-label="Previous page">←</button><span id="page"></span>
+        <button id="next" aria-label="Next page">→</button>
+      </nav>
+    </section>
+    <aside id="basket">
+      <h2>Your cart</h2>
+      <div id="items"></div>
+      <label class="coupon"><input type="checkbox" id="coupon">Apply SAVE10 <small>10% off, up to ¥500</small></label>
+      <dl id="quote"></dl>
+      <small>Free delivery on orders of ¥5,000 or more after discounts, before tax.</small>
+    </aside>
+  </main>
+  <dialog id="details" aria-label="Product details">
+    <button class="close" aria-label="Close">×</button>
+    <div id="product"></div>
+    <section id="stock" aria-label="Stock"></section>
+    <section id="reviews"></section>
+  </dialog>
+  <dialog id="responses" aria-label="Response comparison">
+    <button class="close" aria-label="Close">×</button>
+    <h2>Rails ⇄ Go</h2>
+    <p>Checks HTTP status and JSON values. Cache headers are shown separately.</p>
+    <div id="requests"></div>
+  </dialog>
+  <template id="card">
+    <article>
+      <button class="view"><svg class="art" viewBox="-120 -84 240 168" aria-hidden="true"><use/></svg><b></b></button>
+      <small class="maker"></small>
+      <button class="like"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#heart"/></svg></button>
+      <div class="bar"><span class="price"></span><button class="add">+ Add</button></div>
+    </article>
+  </template>
+</body>
+</html>
