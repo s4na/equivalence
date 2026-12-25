@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from equivalence import trace_rails
 from equivalence.discovery import text
 from equivalence.rails_graph import Evidence
 from equivalence.rails_index import Index
@@ -72,6 +73,37 @@ class RailsDeclarations(unittest.TestCase):
             self.index.controller("api/labels", "new").callbacks, ["audit"]
         )
         self.assertEqual(self.ctx.gaps, [])
+
+    def test_prepended_action_cannot_be_reported_as_fully_traced(self):
+        (self.root / "config").mkdir()
+        (self.root / "config/routes.rb").write_text(
+            "Rails.application.routes.draw { resources :racks }"
+        )
+        self.add("models/rack", "class Rack < ApplicationRecord; end")
+        self.add(
+            "controllers/concerns/alternate",
+            """
+            module Alternate
+              def show
+                render json: { override: params[:source] }
+              end
+            end
+        """,
+        )
+        self.add(
+            "controllers/racks_controller",
+            """
+            class RacksController
+              prepend Alternate
+              def show
+                render json: { size: Rack.find(params[:id]).size }
+              end
+            end
+        """,
+        )
+        trace = trace_rails(self.root, "/racks/1")
+        self.assertEqual(trace["result"], "unknown")
+        self.assertTrue(any("prepend" in gap["reason"] for gap in trace["gaps"]))
 
     def test_unsupported_model_mixins_include_singleton_and_conditional_calls(self):
         self.add(
@@ -217,6 +249,30 @@ class RailsDeclarations(unittest.TestCase):
                     )
                     self.assertEqual(len(ctx.gaps), 1)
                     self.assertIn(name, ctx.gaps[0]["reason"])
+
+    def test_around_block_prevents_a_complete_trace(self):
+        (self.root / "config").mkdir()
+        (self.root / "config/routes.rb").write_text(
+            "Rails.application.routes.draw { resources :racks }"
+        )
+        self.add("models/rack", "class Rack < ApplicationRecord; end")
+        self.add(
+            "controllers/racks_controller",
+            """
+            class RacksController
+              around_action only: :show do |controller, action|
+                action.call if controller.params[:allow]
+              end
+              def show
+                render json: { size: Rack.find(params[:id]).size }
+              end
+            end
+        """,
+        )
+        trace = trace_rails(self.root, "/racks/1")
+        self.assertEqual(trace["result"], "unknown")
+        self.assertTrue(any("around_action" in g["reason"] for g in trace["gaps"]))
+        self.assertEqual(trace["outputs"][0]["inputs"], ["id"])
 
     def test_dynamic_callback_and_invalid_references_are_not_assumed(self):
         self.add(
