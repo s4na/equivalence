@@ -58,6 +58,11 @@ def main(argv=None):
         cmd.add_argument("--html", type=Path)
         cmd.add_argument("--json", type=Path)
         if mode == "compare":
+            cmd.add_argument(
+                "--verify-rails",
+                action="store_true",
+                help="boot trusted Rails apps in test mode and verify routes and Ruby methods",
+            )
             cmd.add_argument("--endpoint", action="append", default=[])
             cmd.add_argument(
                 "--ports",
@@ -71,7 +76,9 @@ def main(argv=None):
         results = []
         if args.mode == "compare":
             endpoints = [item for value in args.endpoint for item in value.split(",")]
-            report = compare(args.left, args.right, endpoints)
+            report = compare(
+                args.left, args.right, endpoints, verify_rails=args.verify_rails
+            )
             if args.ports:
                 replay(report, args.ports)
             for row in report["endpoints"]:

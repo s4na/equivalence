@@ -9,6 +9,7 @@ import tree_sitter_go
 import tree_sitter_ruby
 from tree_sitter import Language, Parser
 
+from .link import resolve
 from .model import Unsupported, require
 
 
@@ -95,6 +96,8 @@ class Endpoint:
     names: dict
     functions: dict
     handler: str
+    references: dict
+    locations: dict
     overlaps: bool = False
     active: bool = True
 
@@ -137,7 +140,7 @@ def startup_calls(top):
     return calls
 
 
-def go_route(call, scope):
+def go_route(call, scope, module, references):
     if text(field(call, "function")) != "http.HandleFunc":
         return
     args = children(field(call, "arguments"))
@@ -147,7 +150,7 @@ def go_route(call, scope):
     if len(words) == 2:
         handler = ""
         if args[1].type in ("identifier", "selector_expression"):
-            handler = text(args[1])
+            handler = references.get(args[1], "") if module else text(args[1])
         return *words, scope, handler
 
 
@@ -183,6 +186,7 @@ def discover(root, language=None):
     parser = Parser(Language((tree_sitter_ruby if ruby else tree_sitter_go).language()))
     routes = []
     functions = defaultdict(lambda: defaultdict(list))
+    sources = {}
     for file in sorted(root.rglob("*.rb" if ruby else "*.go")):
         rel = file.relative_to(root)
         if any(
@@ -192,18 +196,44 @@ def discover(root, language=None):
             continue
         if file.is_symlink() or not file.is_file() or file.name.endswith("_test.go"):
             continue
-        tree = parser.parse(file.read_bytes())
+        sources[rel.as_posix()] = file.read_text(encoding="utf8")
+    module, links = ("", {}) if ruby else resolve(root, sources)
+    references = {}
+    locations = {}
+    class_methods = defaultdict(list)
+    for relative, source in sources.items():
+        rel = Path(relative)
+        tree = parser.parse(source.encode())
         top = tree.root_node
         require(not top.has_error, "source syntax error")
-        scope = rel.parent
+        scope = module or rel.parent
+        if module:
+            targets = links.get(relative, {})
+            for term in walk(top):
+                if term.type not in ("identifier", "selector_expression"):
+                    continue
+                symbol = field(term, "field") or term
+                target = targets.get(str(symbol.start_byte))
+                if target:
+                    references[term] = target
         for node in children(top):
             if ruby and node.type == "class":
                 owner = text(field(node, "name"))
                 for fn in children(field(node, "body")):
+                    locations[fn] = [str(root / rel), fn.start_point.row + 1]
+                    if (
+                        fn.type == "singleton_method"
+                        and text(field(fn, "object")) == "self"
+                    ):
+                        key = owner + "." + text(field(fn, "name"))
+                        class_methods[key].append(fn)
                     if fn.type == "method":
                         functions[owner][text(field(fn, "name"))].append(fn)
             if not ruby and node.type == "function_declaration":
-                functions[scope][text(field(node, "name"))].append(node)
+                key = text(field(node, "name"))
+                if module:
+                    key = (Path(module) / rel.parent).as_posix() + "." + key
+                functions[scope][key].append(node)
         if ruby and rel.as_posix() != "config/routes.rb":
             continue
         startup = set() if ruby else startup_calls(top)
@@ -226,7 +256,11 @@ def discover(root, language=None):
                 elif parent.type != "program":
                     continue
             try:
-                item = ruby_route(node) if ruby else go_route(node, scope)
+                item = (
+                    ruby_route(node)
+                    if ruby
+                    else go_route(node, scope, module, references)
+                )
                 if item:
                     method, path, owner, action = item
                     key, names = route_key(method, path, language)
@@ -239,6 +273,8 @@ def discover(root, language=None):
                                 names,
                                 functions[owner],
                                 action,
+                                references,
+                                locations,
                                 active=active,
                             ),
                         )
@@ -246,6 +282,9 @@ def discover(root, language=None):
             except Unsupported:
                 # Dynamic route registrations are outside literal discovery.
                 continue
+    if ruby:
+        for methods in functions.values():
+            methods.update(class_methods)
     index = defaultdict(list)
     for key, endpoint in routes:
         index[key].append(endpoint)

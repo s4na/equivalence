@@ -85,7 +85,7 @@ framework bindings. The model is deliberately narrow.
   Ruby integers are unbounded. Go `int` is modeled as 64-bit. Invalid,
   missing, repeated and out-of-range inputs are outside this model.
 - **Computation** covers simple local bindings, pure positional helpers in
-  one Ruby class or Go package, conditionals, Boolean logic, signed arithmetic,
+  a controller, top-level Ruby singleton methods or local Go packages, conditionals, Boolean logic, signed arithmetic,
   division and remainder by nonzero constants, and comparisons. Go arithmetic
   wraps at the modeled width. Ruby and Go round negative quotients differently.
   The adapters assume standard operators and imports. They do not resolve
@@ -98,6 +98,56 @@ framework bindings. The model is deliberately narrow.
   and a 2.5 second solver budget per comparison. Missing or ambiguous routes,
   unsupported handler statements and inconclusive queries yield `unknown`.
   Check the evidence before relying on a result.
+
+## From a route to a response
+
+The runnable test applications implement the same two endpoints with different
+directory layouts. Only functions reached from each selected handler contribute
+to its guarded response expressions.
+
+```mermaid
+flowchart TD
+  R["config/routes.rb"] --> C["app/controllers · QuotesController#show"]
+  C --> M["app/models · Parcel.allowed? and Parcel.cost"]
+  G["cmd/server · http.HandleFunc"] --> T["internal/transport · Quote"]
+  T --> A["internal/application · CanShip and Amount"]
+  A --> D["internal/domain · Accepts and Price"]
+  M --> X["Compare status and JSON for each feasible pair of paths"]
+  D --> X
+```
+
+For a Go module, install Go 1.23 or newer. Equivalence runs its own packaged
+Go program outside the target tree. It sends a source snapshot to Go's parser
+and `go/types` to resolve named functions across packages, including aliased
+imports. The checker uses the standard library and the local module only.
+External dependencies, interface dispatch and build-specific file selection
+are outside the model. Without a module, the simpler file-based adapter
+assumes conventional bindings in one directory.
+
+Both endpoints are equivalent for canonical signed 32-bit decimal inputs.
+The integration suite also demonstrates the limit of this result. For
+`/quotes/2x`, Ruby's `to_i` reads the leading integer and Rails returns 200.
+Go rejects the trailing character and returns 422. A runtime trace comparison
+detects this difference outside the solver's domain.
+
+### Verify Rails bindings
+
+```sh
+bundle exec equiv compare --left tests/apps/rails --right tests/apps/go \
+  --endpoint /quotes/:units --endpoint /availability/:units --verify-rails
+```
+
+Use `--verify-rails` only with trusted, disposable apps. After static analysis
+it **executes** each relevant Rails app's `config/environment.rb` in test mode.
+Initializers may access external resources. With an app Gemfile it uses
+`bundle exec ruby`. The Python API takes `verify_rails=True`.
+
+For each conclusive route, the check looks up the registered verb, template
+and action, then compares Ruby's loaded method locations with the source
+definitions used by the model. A missing binding, changed location, action
+callback or failed boot downgrades the result to `unknown`. The JSON field
+`rails_verified` lists verified sides. This checks bindings at boot. It does
+not prove arbitrary metaprogramming, route precedence or request-time dispatch.
 
 ## Optional runtime checks
 
@@ -160,9 +210,20 @@ reports a changed pixel count for equally sized still images.
 ## Development
 
 ```sh
-python -m pip install -e '.[visual]'
-python -m unittest discover -s tests
+python -m pip install -e '.[visual]' ruff==0.17.8
+bundle install
+go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+make lint
+make test
+bundle exec make integration
 ```
+
+CI uses Python 3.11, Go 1.26 and Ruby 4.0. Put the Go binary directory on
+PATH for actionlint. Integration tests use Rack and Go's ServeMux in process,
+without listening on a port. They check expected responses and generated
+boundary cases, then alter the price, limit, error status and error body in
+temporary copies. Each counterexample must reproduce on both request stacks.
+They also check a Ruby runtime override and an unsupported Go side effect.
 
 Use only synthetic examples in public contributions. See [AGENTS.md](AGENTS.md)
 for the publication rules. The code is distributed under the [MIT License](LICENSE).

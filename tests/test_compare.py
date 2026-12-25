@@ -107,6 +107,15 @@ class Endpoints(unittest.TestCase):
         self.edit(self.controller, "(x + 2) * 3", '"1"')
         self.assertEqual(self.one()["result"], "equivalent")
 
+    def test_class_method_has_no_controller_binding(self):
+        self.edit(self.controller, "x = params[:n].to_i", "x = Reader.value")
+        reader = self.controller.with_name("reader.rb")
+        reader.write_text("class Reader; def self.value; params[:n].to_i; end; end")
+        self.assertEqual(self.one()["result"], "unknown")
+        self.edit(reader, "self.value; params[:n].to_i", "self.value(number); number")
+        self.edit(self.controller, "Reader.value", "Reader.value(params[:n].to_i)")
+        self.assertEqual(self.one()["result"], "equivalent")
+
     def test_request_binding_in_helpers(self):
         self.edit(self.controller, "x = params[:n].to_i", "x = extract(0)")
         self.edit(

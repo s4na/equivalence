@@ -178,9 +178,25 @@ class Lower:
             name = text(field(n, "method" if self.ruby else "function"))
             args = children(field(n, "arguments"))
             require(not field(n, "block"), "block argument")
-            if self.ruby and field(n, "receiver"):
+            if not self.ruby:
+                name = self.ep.references.get(field(n, "function"), name)
+            if (
+                self.ruby
+                and field(n, "receiver")
+                and field(n, "receiver").type == "constant"
+            ):
+                require(text(field(n, "operator")) == ".", "unsupported dispatch")
+                name = text(field(n, "receiver")) + "." + name
+            elif self.ruby and field(n, "receiver"):
                 require(name == "to_i" and not args, "unsupported conversion")
+                if owner:
+                    require(
+                        self.definition(owner).type == "method",
+                        "no controller request binding",
+                    )
                 return self.graph.read(self.argument(field(n, "receiver")))
+            elif self.ruby and owner and "." in owner:
+                name = owner.split(".")[0] + "." + name
             return self.helper(name, [sub(a) for a in args], owner)
         raise Unsupported("unsupported expression")
 

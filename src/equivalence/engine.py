@@ -6,6 +6,7 @@ from pathlib import Path
 import z3
 
 from .discovery import discover, parse_endpoint
+from .link import verify_rails as inspect_bindings
 from .lower import Lower
 from .model import Unsupported, require
 
@@ -126,8 +127,39 @@ def check(label, groups):
     return row
 
 
-def compare(left, right, endpoints=()):
-    """Return a JSON-compatible comparison. No inspected code is run."""
+def verify_side(root, index, chosen, rows, side):
+    selected = []
+    entries = []
+    for key, row in zip(chosen, rows, strict=True):
+        if row["result"] == "unknown":
+            continue
+        ep = index[key][0]
+        if ep.language != "ruby":
+            continue
+        names = {ep.handler} | {name for _, name in row["calls"][side]}
+        entries.append(
+            {
+                "label": ep.label,
+                "handler": ep.handler,
+                "definitions": {
+                    name: ep.locations[ep.functions[name][0]] for name in names
+                },
+            }
+        )
+        selected.append(row)
+    if not selected:
+        return
+    for row, reason in zip(selected, inspect_bindings(root, entries), strict=True):
+        if reason:
+            row.pop("witness", None)
+            row.pop("probes", None)
+            row.update(result="unknown", reason=reason)
+        else:
+            row.setdefault("rails_verified", []).append(["left", "right"][side])
+
+
+def compare(left, right, endpoints=(), *, verify_rails=False):
+    """Run static comparison. Only verify_rails opts into booting Rails test apps."""
     a, b = discover(Path(left)), discover(Path(right))
     chosen = {}
     for item in endpoints:
@@ -136,6 +168,9 @@ def compare(left, right, endpoints=()):
         chosen = {k: (a.get(k) or b[k])[0].label for k in sorted(a.keys() | b.keys())}
     require(chosen, "no supported literal routes found")
     rows = [check(label, (a.get(k, []), b.get(k, []))) for k, label in chosen.items()]
+    if verify_rails:
+        verify_side(Path(left), a, chosen, rows, 0)
+        verify_side(Path(right), b, chosen, rows, 1)
     return {
         "version": 1,
         "scope": "modeled status and JSON on shared decimal inputs",
