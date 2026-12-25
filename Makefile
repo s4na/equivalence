@@ -20,6 +20,7 @@ lint-readmes:
 	python scripts/check_readmes.py --base "$(BASE)"
 
 test:
+	cd src/equivalence/native/mysql && go test ./...
 	python -m unittest discover -s tests -v
 
 integration:

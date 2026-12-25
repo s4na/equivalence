@@ -6,7 +6,9 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"io"
 	"math"
+	"reflect"
 	"sync"
 	"unicode/utf8"
 )
@@ -37,9 +39,9 @@ func (l *Log) Statements() []Statement {
 	return append([]Statement{}, l.statements...)
 }
 
-func (l *Log) record(query string, args []driver.NamedValue, failed bool) {
+func (l *Log) record(query string, args []driver.NamedValue, failed bool) int {
 	if l == nil {
-		return
+		return -1
 	}
 	event := Statement{SQL: query, Args: make([]any, len(args)), Error: failed || !utf8.ValidString(query)}
 	for i, arg := range args {
@@ -52,6 +54,7 @@ func (l *Log) record(query string, args []driver.NamedValue, failed bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.statements = append(l.statements, event)
+	return len(l.statements) - 1
 }
 
 // Binary and temporal binds would silently become strings in JSON.
@@ -138,13 +141,85 @@ func (t *tx) finish(sql string, err error) error {
 func (t *tx) Commit() error   { return t.finish("COMMIT", t.Tx.Commit()) }
 func (t *tx) Rollback() error { return t.finish("ROLLBACK", t.Tx.Rollback()) }
 
+// A successful QueryContext only opens the result stream. Keep its original
+// position in the log even if other statements run before Next or Close.
+type tracedRows struct {
+	driver.Rows
+	log   *Log
+	index int
+}
+
+// Both text and binary rows in go-sql-driver/mysql expose this metadata.
+type columnMetadata interface {
+	ColumnTypeDatabaseTypeName(int) string
+	ColumnTypeNullable(int) (bool, bool)
+	ColumnTypePrecisionScale(int) (int64, int64, bool)
+	ColumnTypeScanType(int) reflect.Type
+}
+
+func (l *Log) query(query string, args []driver.NamedValue, rows driver.Rows, err error) (driver.Rows, error) {
+	if l == nil {
+		return rows, err
+	}
+	index := l.record(query, args, err != nil || rows == nil)
+	if err != nil || rows == nil {
+		return rows, err
+	}
+	traced := &tracedRows{Rows: rows, log: l, index: index}
+	if metadata, ok := rows.(columnMetadata); ok {
+		return struct {
+			*tracedRows
+			columnMetadata
+		}{traced, metadata}, nil
+	}
+	return traced, nil
+}
+
+func (r *tracedRows) check(err error) error {
+	if err != nil {
+		r.log.mu.Lock()
+		r.log.statements[r.index].Error = true
+		r.log.mu.Unlock()
+	}
+	return err
+}
+
+func (r *tracedRows) Close() error {
+	return r.check(r.Rows.Close())
+}
+
+func (r *tracedRows) Next(dest []driver.Value) error {
+	err := r.Rows.Next(dest)
+	if err == io.EOF {
+		return err
+	}
+	return r.check(err)
+}
+
+func (r *tracedRows) HasNextResultSet() bool {
+	sets, ok := r.Rows.(driver.RowsNextResultSet)
+	return ok && sets.HasNextResultSet()
+}
+
+func (r *tracedRows) NextResultSet() error {
+	sets, ok := r.Rows.(driver.RowsNextResultSet)
+	if !ok {
+		return io.EOF
+	}
+	err := sets.NextResultSet()
+	if err == io.EOF {
+		return err
+	}
+	return r.check(err)
+}
+
 // ErrSkip requests a prepared execution. Record that execution once, below.
 func (c *conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	rows, err := c.mysqlConn.QueryContext(ctx, query, args)
-	if err != driver.ErrSkip {
-		c.log(ctx).record(query, args, err != nil)
+	if err == driver.ErrSkip {
+		return rows, err
 	}
-	return rows, err
+	return c.log(ctx).query(query, args, rows, err)
 }
 
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -185,8 +260,7 @@ func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, e
 
 func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	rows, err := s.mysqlStmt.QueryContext(ctx, args)
-	s.conn.log(ctx).record(s.query, args, err != nil)
-	return rows, err
+	return s.conn.log(ctx).query(s.query, args, rows, err)
 }
 
 func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
