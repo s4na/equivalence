@@ -6,7 +6,9 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"net"
 	"testing"
+	"time"
 )
 
 type testRows struct {
@@ -134,5 +136,47 @@ func TestSessionErrors(t *testing.T) {
 	got := log.Statements()
 	if len(got) != 2 || !got[0].Error || !got[1].Error {
 		t.Fatalf("expected both connection failures to be recorded: %+v", got)
+	}
+}
+
+func TestSQLPositionsRequireAcknowledgement(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	t.Setenv("EQUIV_SQL_EVENTS", listener.Addr().String())
+	done := make(chan []Statement, 1)
+	go func() {
+		_, log := Capture(context.Background())
+		for _, query := range []string{"BEGIN", "COMMIT", "BEGIN", "ROLLBACK"} {
+			log.record(query, nil, false)
+		}
+		done <- log.Statements()
+	}()
+
+	for i, want := range []string{"SQL 0\n", "SQL 1\n", "SQL 2\n", "SQL 3\n"} {
+		listener.SetDeadline(time.Now().Add(3 * time.Second))
+		conn, err := listener.AcceptTCP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(3 * time.Second))
+		var line [6]byte
+		if _, err := io.ReadFull(conn, line[:]); err != nil || string(line[:]) != want {
+			conn.Close()
+			t.Fatalf("expected %q, got %q (%v)", want, line, err)
+		}
+		if i != 3 {
+			_, err = io.WriteString(conn, "OK\n")
+		}
+		conn.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := <-done
+	if len(got) != 4 || got[0].Error || got[1].Error || got[2].Error || !got[3].Error {
+		t.Fatalf("expected only the final marker to fail, got %+v", got)
 	}
 }
