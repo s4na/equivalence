@@ -8,7 +8,9 @@ class CatalogState < ActiveRecord::Base
     transaction do
       state = lock.find(1)
       # The product was read before waiting for the lock. Another edit may have won.
-      if product.reload.price != price
+      previous = product.reload.price
+      StoreTrace.observer&.price_change(previous)
+      if previous != price
         product.update!(price:)
         state.update!(revision: state.revision + 1)
       end

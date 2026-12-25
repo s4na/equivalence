@@ -58,6 +58,10 @@ jobs:
           for app in rails go; do
             equiv traces --left "reports/cold/$app.json" --right "reports/warm/$app.json"
           done
+      - name: Compare request flows and detect changes behind matching HTTP responses
+        run: |
+          python demo/check_flow.py --mutations --out reports/flows
+          equiv flows --left reports/flows/rails.json --right reports/flows/go.json
       - name: Check price publication and detect known implementation differences
         run: python demo/check_updates.py
       - if: always()

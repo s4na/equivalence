@@ -8,6 +8,7 @@ from html import escape
 from pathlib import Path
 
 from . import Unsupported, compare
+from .flows import flows
 from .follow import follow
 from .graphs import graphs
 from .runtime import load_observations, observations, pixels, replay
@@ -58,11 +59,81 @@ def graph_details(item):
     return "".join(parts)
 
 
-def report_html(report):
+def variation_table(rows, pair):
+    """Summarize measured changes. Keep complete JSON pointers in each case."""
+    lines = []
+    for index, row in enumerate(rows):
+        if row["layers"].get("links", {}).get("result") != "match":
+            continue
+        links = pair[0][row["case"]]["links"]
+        for key, paths in links.items():
+            if not key.startswith("vary.") or not isinstance(paths, list):
+                continue
+            lines.append(f'<tr><td><a href="#flow-{index}">{escape(key[5:])}</a>')
+            for prefix, depth in (
+                ("/search/query/", 6),
+                ("/search/result/", 1),
+                ("/mysql/", 1),
+                ("/http/body/", 3),
+            ):
+                values = {
+                    "/".join(path[len(prefix) :].split("/")[:depth])
+                    for path in paths
+                    if isinstance(path, str) and path.startswith(prefix)
+                }
+                lines.append("<td>" + (escape(", ".join(sorted(values))) or "—"))
+    if not lines:
+        return ""
+    return (
+        "<h2>Vary one input</h2><p>Changed fields shared by both runs. "
+        "Select an input to inspect the request and all observed paths.</p>"
+        "<table><tr><th>Input<th>Search query<th>Hits<th>MySQL scopes<th>Response"
+        + "".join(lines)
+        + "</table>"
+    )
+
+
+def flow_details(rows, pair):
+    def show(value):
+        return (
+            "<pre>"
+            + escape(json.dumps(value, indent=2, ensure_ascii=False, default=str))
+            + "</pre>"
+        )
+
+    parts = [variation_table(rows, pair), "<h2>Request details</h2>"]
+    for index, row in enumerate(rows):
+        case = row["case"]
+        a, b = (side.get(case, {}) for side in pair)
+        opened = "" if row["result"] == "match" else " open"
+        parts.append(
+            f'<details id="flow-{index}"{opened}><summary class="{row["result"]}">{escape(case)} · {row["result"]}</summary>'
+        )
+        parts.append(show(a.get("request")))
+        if "reason" in row:
+            parts.append(escape(row["reason"]) + show(b.get("request")))
+        for key, layer in row["layers"].items():
+            status = layer["result"]
+            opened = "" if status == "match" else " open"
+            parts.append(
+                f'<details{opened}><summary class="{status}">{escape(key)} · {status}</summary>'
+            )
+            if status == "match":
+                parts.append(show(a[key]))
+            else:
+                parts.append(show(layer.get("paths") or layer.get("reasons")))
+                for title, record in (("Left", a), ("Right", b)):
+                    parts.append(f"<b>{title}</b>" + show(record.get(key)))
+            parts.append("</details>")
+        parts.append("</details>")
+    return "".join(parts)
+
+
+def report_html(report, flow_pair=None):
     body = """<!doctype html><html lang=en><meta charset=utf-8><title>Equivalence</title>
 <style>body{max-width:70rem;margin:4% auto;padding:0 1rem;font:16px/1.5 system-ui;color:#142d42}
 table{width:100%;border-collapse:collapse}th,td{padding:.7rem;border-bottom:1px solid #ccc;text-align:left}
-th{background:#eef3f8}pre{white-space:pre-wrap;overflow-wrap:anywhere}.different{color:#ac2222}.equivalent{color:#006443}
+th{background:#eef3f8}pre{white-space:pre-wrap;overflow-wrap:anywhere}.different{color:#ac2222}.equivalent,.match{color:#006443}details details{padding-left:1.2rem}details:target{background:#f2f7fd}
 .unknown{color:#7d5400}summary{cursor:pointer}details{margin:.45rem 0}td{vertical-align:top;overflow-wrap:anywhere}</style><h1>Equivalence</h1>"""
     body += "<p>" + escape(report["scope"]) + "</p>"
     if "layer_counts" in report:
@@ -72,7 +143,9 @@ th{background:#eef3f8}pre{white-space:pre-wrap;overflow-wrap:anywhere}.different
                 f"<td>{counts.get(k, 0)}" for k in ("match", "different", "unknown")
             )
         body += "</table>"
-    if "endpoints" in report:
+    if flow_pair:
+        body += flow_details(report["observations"], flow_pair)
+    elif "endpoints" in report:
         body += "<table><tr><th>Route<th>Model<th>Evidence"
         for item in report["endpoints"]:
             result = item["result"]
@@ -124,7 +197,7 @@ def main(argv=None):
         "go-tags",
     ):
         run.add_argument("--" + key)
-    for mode in ("compare", "traces", "pixels", "graphs"):
+    for mode in ("compare", "traces", "pixels", "graphs", "flows"):
         cmd = commands.add_parser(mode)
         for side in ("left", "right"):
             cmd.add_argument("--" + side, required=True, type=Path)
@@ -150,6 +223,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         results = []
+        flow_pair = None
         if args.mode == "follow":
             if args.out.exists():
                 raise Unsupported("choose a new output directory")
@@ -223,6 +297,25 @@ def main(argv=None):
                         item["left"],
                         item["right"],
                     )
+        elif args.mode == "flows":
+            flow_pair = [
+                load_observations(path.read_text(encoding="utf-8"))
+                for path in (args.left, args.right)
+            ]
+            report = flows(*flow_pair)
+            results.extend(report["counts"])
+            for row in report["observations"]:
+                if row["result"] != "match":
+                    print(row["case"], row["result"], row.get("reason", ""))
+                    for name, layer in row["layers"].items():
+                        if layer["result"] != "match":
+                            print(
+                                " ",
+                                name,
+                                layer["result"],
+                                layer.get("paths") or layer["reasons"],
+                            )
+            print(json.dumps(report["counts"], sort_keys=True))
         elif args.mode == "pixels":
             check = pixels(args.left, args.right)
             results.append(check["result"])
@@ -255,7 +348,7 @@ def main(argv=None):
         if args.json:
             output(args.json, json.dumps(report, indent=2) + "\n")
         if args.html:
-            output(args.html, report_html(report))
+            output(args.html, report_html(report, flow_pair))
         return 1 if "different" in results else 2 if "unknown" in results else 0
     except Unsupported as exc:
         parser.error(str(exc))

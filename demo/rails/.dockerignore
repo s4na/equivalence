@@ -2,5 +2,6 @@
 !Gemfile
 !Gemfile.lock
 !config.ru
+!trace.rb
 !app/
 !config/

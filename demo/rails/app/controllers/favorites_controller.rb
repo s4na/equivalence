@@ -6,11 +6,18 @@ class FavoritesController < ApplicationController
 
   def update
     @member.favorites.insert({ product_id: @product.id })
-    render json: { id: @product.id, favorite: true }
+    render_favorite(true)
   end
 
   def destroy
     @member.favorites.where(product_id: @product.id).delete_all
-    render json: { id: @product.id, favorite: false }
+    render_favorite(false)
+  end
+
+  private
+
+  def render_favorite(favorite)
+    StoreTrace.observer&.favorite
+    render json: { id: @product.id, favorite: }
   end
 end

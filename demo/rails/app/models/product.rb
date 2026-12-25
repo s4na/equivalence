@@ -7,10 +7,18 @@ class Product < ActiveRecord::Base
   has_many :variants, -> { order(:id) }
 
   def engraving_available?
-    engraving.nil? ? brand.engraving : engraving
+    source = engraving_source
+    StoreTrace.observer&.engraving(id, source)
+    source.engraving
   end
 
   def related_ids
     Product.where(category:).where.not(id:).order(:id).limit(2).pluck(:id)
+  end
+
+  private
+
+  def engraving_source
+    engraving.nil? ? brand : self
   end
 end
