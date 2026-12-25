@@ -1,9 +1,13 @@
+import json
 import shutil
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from equivalence import Unsupported, compare
+from equivalence.cli import main
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -204,3 +208,30 @@ class Endpoints(unittest.TestCase):
     def test_two_sources_same_language(self):
         for folder in (self.ruby, self.go):
             self.assertEqual(compare(folder, folder)["counts"], {"equivalent": 2})
+
+    def test_cli(self):
+        out = self.root / "out.json"
+        html = self.root / "out.html"
+        with redirect_stdout(StringIO()):
+            status = main(
+                [
+                    "compare",
+                    "--left",
+                    str(self.ruby),
+                    "--right",
+                    str(self.go),
+                    "--endpoint",
+                    "GET /step/:n, /scale/:n",
+                    "--endpoint",
+                    "/step/{arg}",
+                    "--json",
+                    str(out),
+                    "--html",
+                    str(html),
+                ]
+            )
+        self.assertEqual(status, 1)
+        report = json.loads(out.read_text())
+        self.assertEqual(len(report["endpoints"]), 2)
+        self.assertNotIn(str(self.root), html.read_text())
+        self.assertEqual(out.stat().st_mode & 0o077, 0)

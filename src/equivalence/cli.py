@@ -1,0 +1,135 @@
+"""Command-line interface. Reports stay local and are only written on request."""
+
+import argparse
+import json
+import os
+from collections import Counter
+from html import escape
+from pathlib import Path
+
+from . import Unsupported, compare
+from .runtime import load_observations, observations, pixels, replay
+
+
+def report_html(report):
+    body = """<!doctype html><html lang=en><meta charset=utf-8><title>Equivalence</title>
+<style>body{max-width:70rem;margin:4% auto;padding:0 1rem;font:16px/1.5 system-ui;color:#142d42}
+table{width:100%;border-collapse:collapse}th,td{padding:.7rem;border-bottom:1px solid #ccc;text-align:left}
+th{background:#eef3f8}pre{white-space:pre-wrap;overflow-wrap:anywhere}.different{color:#ac2222}.equivalent{color:#006443}
+.unknown{color:#7d5400}</style><h1>Equivalence</h1>"""
+    body += "<p>" + escape(report["scope"]) + "</p>"
+    if "endpoints" in report:
+        body += "<table><tr><th>Route<th>Model<th>Evidence"
+        for item in report["endpoints"]:
+            result = item["result"]
+            details = {k: v for k, v in item.items() if k not in ("endpoint", "result")}
+            body += f'<tr><td>{escape(item["endpoint"])}<td class="{result}">{result}<td><details><summary>Details</summary><pre>{escape(json.dumps(details, indent=2))}</pre></details>'
+        body += "</table>"
+    else:
+        body += (
+            "<pre>" + escape(json.dumps(report["observations"], indent=2)) + "</pre>"
+        )
+    body += (
+        "<h2>Summary</h2><pre>"
+        + escape(json.dumps(report.get("counts", {}), indent=2))
+        + "</pre>"
+    )
+    return body + "</html>"
+
+
+def output(path, data):
+    # Do not overwrite an existing artifact or follow a destination symlink.
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with os.fdopen(
+        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+        "w",
+        encoding="utf-8",
+    ) as stream:
+        stream.write(data)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="equiv")
+    commands = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("compare", "traces", "pixels"):
+        cmd = commands.add_parser(mode)
+        for side in ("left", "right"):
+            cmd.add_argument("--" + side, required=True, type=Path)
+        cmd.add_argument("--html", type=Path)
+        cmd.add_argument("--json", type=Path)
+        if mode == "compare":
+            cmd.add_argument("--endpoint", action="append", default=[])
+            cmd.add_argument(
+                "--ports",
+                nargs=2,
+                type=int,
+                metavar=("LEFT", "RIGHT"),
+                help="send inferred GETs to two explicit loopback ports",
+            )
+    args = parser.parse_args(argv)
+    try:
+        results = []
+        if args.mode == "compare":
+            endpoints = [item for value in args.endpoint for item in value.split(",")]
+            report = compare(args.left, args.right, endpoints)
+            if args.ports:
+                replay(report, args.ports)
+            for row in report["endpoints"]:
+                results.append(row["result"])
+                evidence = row.get("reason", row.get("witness", ""))
+                print(row["endpoint"], row["result"], evidence)
+                results.extend(
+                    v for sample in row.get("http", []) for v in sample.values()
+                )
+            if args.ports:
+                report["counts"]["http"] = dict(
+                    Counter(
+                        v
+                        for row in report["endpoints"]
+                        for case in row["http"]
+                        for v in case.values()
+                    )
+                )
+                print("HTTP", report["counts"]["http"])
+        elif args.mode == "pixels":
+            check = pixels(args.left, args.right)
+            results.append(check["result"])
+            report = {
+                "version": 1,
+                "scope": "Exact RGBA comparison",
+                "observations": [check],
+                "counts": {check["result"]: 1},
+            }
+            print(json.dumps(check))
+        else:
+            rows = observations(
+                *(
+                    load_observations(p.read_text(encoding="utf-8"))
+                    for p in (args.left, args.right)
+                )
+            )
+            counts = {}
+            for item in rows:
+                for layer, value in item["layers"].items():
+                    results.append(value)
+                    counts.setdefault(layer, Counter())[value] += 1
+            report = {
+                "version": 1,
+                "scope": "Equality of supplied observations",
+                "observations": rows,
+                "counts": counts,
+            }
+            print(json.dumps(counts, sort_keys=True))
+        if args.json:
+            output(args.json, json.dumps(report, indent=2) + "\n")
+        if args.html:
+            output(args.html, report_html(report))
+        return 1 if "different" in results else 2 if "unknown" in results else 0
+    except Unsupported as exc:
+        parser.error(str(exc))
+    except (OSError, ValueError):
+        parser.error("Check the input format and paths. Output files must be new.")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
