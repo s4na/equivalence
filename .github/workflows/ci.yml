@@ -77,6 +77,9 @@ jobs:
         run: |
           python demo/check_flow.py --mutations --out reports/flows
           equiv flows --left reports/flows/rails.json --right reports/flows/go.json
+          python demo/check_evidence.py
+      - name: Compare independent Rails and Go probes on a separate MySQL schema
+        run: python tests/probes/check.py
       - name: Check price publication and detect known implementation differences
         run: python demo/check_updates.py
       - if: always()

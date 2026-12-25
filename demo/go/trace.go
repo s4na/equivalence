@@ -11,6 +11,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"example.invalid/sqltrace"
 )
 
 // The trace command invokes the same mux as the server, without listening on
@@ -19,11 +21,11 @@ type traceKey struct{}
 
 type requestTrace struct {
 	prefix string
-	HTTP   map[string]any      `json:"http"`
-	SQL    []statement         `json:"sql"`
-	Params map[string]any      `json:"params"`
-	Steps  map[string]any      `json:"steps"`
-	Links  map[string][]string `json:"links"`
+	HTTP   map[string]any       `json:"http"`
+	SQL    []sqltrace.Statement `json:"sql"`
+	Params map[string]any       `json:"params"`
+	Steps  map[string]any       `json:"steps"`
+	Links  map[string][]string  `json:"links"`
 }
 
 func traceFor(ctx context.Context) *requestTrace {
@@ -82,11 +84,13 @@ func traceRequests(handler http.Handler, input io.Reader, output io.Writer) erro
 		}
 
 		t := &requestTrace{
-			prefix: os.Getenv("TRACE_PREFIX"), SQL: []statement{}, Params: map[string]any{},
+			prefix: os.Getenv("TRACE_PREFIX"), Params: map[string]any{},
 			Steps: map[string]any{}, Links: map[string][]string{},
 		}
 		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), traceKey{}, t)))
+		ctx, queries := sqltrace.Capture(req.Context())
+		handler.ServeHTTP(w, req.WithContext(context.WithValue(ctx, traceKey{}, t)))
+		t.SQL = queries.Statements()
 		if w.Code >= 400 {
 			clear(t.Links)
 		}

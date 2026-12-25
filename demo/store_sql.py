@@ -6,6 +6,8 @@ do not fall back to comparing just table names if two queries look similar.
 
 import re
 
+from equivalence.sql import ordered_predicates
+
 
 def _require(condition, reason):
     if not condition:
@@ -228,15 +230,13 @@ def scopes(statements, *, missing_product=False, brands=None):
     _require(isinstance(statements, list), "missing SQL statements")
     result = {}
     for statement in statements:
-        sql = _normalize(statement)
+        sql = _normalize(ordered_predicates(statement))
+        if sql in ("begin", "commit", "rollback"):
+            continue  # Compared separately in the ordered event stream.
         if sql.startswith("select "):
             for table, scope in _read(sql, missing_product, brands).items():
                 if result.setdefault(table, scope) != scope:
                     raise ValueError("inconsistent SQL scopes")
         else:
             result.setdefault("writes", []).append(_write(sql))
-    # Go locks before validating the product and price. Compare the lock when
-    # there was an edit, without making the validation order part of the API.
-    if "writes" not in result:
-        result.pop("price_lock", None)
     return result

@@ -11,6 +11,7 @@ to local test servers.
 | What would you like to check? | Start here |
 | --- | --- |
 | How an input affects OpenSearch, MySQL and JSON | [Run the store demo](#run-the-rails-and-go-store-demo) · [Inspect request flows](demo/README.md#compare-request-flows) |
+| Which rows were saved or locked, and which fields depend on them | [Record MySQL effects](#record-mysql-effects) |
 | Whether two calculations can disagree | [Try the examples](#try-the-synthetic-examples) · [Check the supported subset](#what-the-result-covers) |
 | Which code handled a request | [Follow a request](#follow-a-request-through-both-applications) · [Read the evidence](#read-the-evidence) |
 | How to compare recorded results | [HTTP and screenshots](#offline-traces-and-screenshots) · [Endpoint graphs](#compare-complete-endpoint-graphs) |
@@ -271,6 +272,73 @@ against the current main branch. Review the translations for meaning.
 
 Use only synthetic examples in public contributions. See [AGENTS.md](AGENTS.md)
 for the publication rules. The code is distributed under the [MIT License](LICENSE).
+
+## Record MySQL effects
+
+A successful response can hide a rolled-back update. `equiv record` checks
+the rows visible from a separate MySQL connection before and after **each
+request**. It also records SQL in execution order, including locks and
+transaction boundaries. `equiv flows` compares two recordings offline.
+
+To try it, install the package and start the Compose services above, then run
+the [independent check](tests/probes/check.py). It creates temporary databases
+and users for two small apps with their own routes, tables and handlers. The
+check covers rollback, an extra lock, reordered filters and two counts that
+happen to agree until one row changes.
+
+```sh
+python tests/probes/check.py
+```
+
+### Connect a test application
+
+1. Prepare isolated copies of the same synthetic data. Use MySQL 8, InnoDB,
+   primary keys, simple identifiers and at most 10,000 rows per table. The
+   reader needs SELECT access to all tables. Keep other writers and schema
+   changes out of the test. Let background work settle before each reply.
+2. Write a trusted driver that reads one JSON request per line, runs it and
+   flushes one JSON response per line on stdout. Each reply needs `http`
+   with `status` and `body`, and an ordered `sql` array of `{"sql":"…","args":[]}`
+   entries. Report gaps under `issues` by layer. See the [Rails driver](tests/probes/probe.rb)
+   for `Equivalence::SQLTrace.capture` and the [Go driver](tests/probes/main.go)
+   for `sqltrace.Wrap` and `Capture`. Run synchronously in an isolated process.
+   Propagate the captured context to all Go database calls.
+3. Create `cases.json`, for example `{"counts":{"method":"GET","path":"/counts/7"}}`.
+   The following template uses your driver and MySQL client configuration.
+   Commands run directly, without shell expansion. Keep credentials out of
+   arguments and keep recordings private. Choose a new output file each time.
+
+```sh
+equiv record --requests cases.json --driver './test-driver' \
+  --database 'mysql -BNr sample' \
+  --variant './test-driver --fixture changed' 'mysql -BNr changed' \
+  --out reports/left.json
+```
+
+Repeat for the other implementation using `reports/right.json` and separate
+databases with the same starting rows and changes.
+
+```sh
+equiv flows --left reports/left.json --right reports/right.json \
+  --html reports/comparison.html
+```
+
+Omit `--variant` for writes or a single fixture. For GETs, each repeatable
+`--variant` pairs a second driver with a copy that differs by **one cell or
+one row's presence**. Both driver and reader must point to that copy.
+The recorder repeats each request twice per fixture. The `sources` layer
+reports which JSON pointers responded to the change, along with the actual
+response, SQL and ordered events. It needs no field annotations. It tests
+only the changes you supplied. Keep caches isolated and deterministic.
+
+The [SQL parser](src/equivalence/sql.py) binds arguments and normalizes table
+aliases and supported pure `AND` predicates. It preserves projections,
+ordering, limits and statement order. Different query strategies may yield
+a SQL difference even when HTTP and saved rows match. The [store adapter](demo/store_sql.py)
+adds its own rules for joins and preloads. `state` measures net row changes
+in one database. `order` reflects observed statements, including locks
+without writes. Different initial rows, mismatched trials and incomplete
+evidence yield `unknown`. Invalid inputs or failed collection exit with code 2.
 
 ## Follow a request through both applications
 

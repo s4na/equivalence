@@ -5,8 +5,13 @@ x-env: &env
   DB_PASSWORD_FILE: /run/store/password
   SEARCH_URL: http://opensearch:9200
 
+x-go-build: &go-build
+  context: ./demo/go
+  additional_contexts: &probes
+    probes: ./src/equivalence/native/mysql
+
 x-indexer: &indexer
-  build: ./demo/go
+  build: *go-build
   entrypoint: ["indexer"]
   tmpfs: [/tmp]
   depends_on:
@@ -90,7 +95,9 @@ services:
       - rails-password:/run/store:ro
 
   rails:
-    build: ./demo/rails
+    build:
+      context: ./demo/rails
+      additional_contexts: *probes
     depends_on:
       rails-indexer:
         condition: service_healthy
@@ -117,7 +124,7 @@ services:
       - go-password:/run/store:ro
 
   go:
-    build: ./demo/go
+    build: *go-build
     depends_on:
       go-indexer:
         condition: service_healthy
@@ -142,10 +149,13 @@ services:
       - ./demo/web:/usr/share/nginx/html:ro
       - ./demo/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
+      # Refresh nginx's upstream addresses after Compose replaces an API.
       rails:
         condition: service_healthy
+        restart: true
       go:
         condition: service_healthy
+        restart: true
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
       interval: 5s

@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -14,6 +15,7 @@ from store_flow import measure_changes, normalize
 
 from equivalence.cli import output, report_html
 from equivalence.flows import flows
+from equivalence.recording import driver, mysql_reader, observe, with_sources
 
 
 def request(path, member=3, method="GET", data=None):
@@ -88,6 +90,21 @@ def scenarios():
     ]
 
 
+def mysql_command(service):
+    return [
+        "docker",
+        "compose",
+        "exec",
+        "-T",
+        "mysql",
+        "sh",
+        "-c",
+        'MYSQL_PWD=$(cat "$MYSQL_ROOT_PASSWORD_FILE") exec mysql -uroot -BNr "$1"',
+        "mysql",
+        "store_" + service,
+    ]
+
+
 def capture(service, requests, command=None):
     if command is None:
         command = (
@@ -95,26 +112,63 @@ def capture(service, requests, command=None):
             if service == "rails"
             else ["store", "-trace"]
         )
-    lines = subprocess.run(
-        [
-            "docker",
-            "compose",
-            "exec",
-            "-T",
-            "-e",
-            f"TRACE_PREFIX=flow:{uuid4()}:",
-            service,
-            *command,
-        ],
-        input="".join(json.dumps(spec) + "\n" for spec in requests),
-        stdout=subprocess.PIPE,
-        text=True,
-        check=True,
-        timeout=120,
-    ).stdout.splitlines()
-    if len(lines) != len(requests):
-        raise ValueError(f"{service}: incomplete capture")
-    return [json.loads(line) for line in lines]
+    snapshot = mysql_reader(mysql_command(service))
+    launch = [
+        "docker",
+        "compose",
+        "exec",
+        "-T",
+        "-e",
+        f"TRACE_PREFIX=flow:{uuid4()}:",
+        service,
+        *command,
+    ]
+
+    def published_snapshot():
+        # Price publication is asynchronous. Wait for the worker's committed
+        # checkpoint on the same independent connection used for comparison.
+        deadline = time.monotonic() + 25
+        while True:
+            rows = snapshot()
+            checkpoint = rows["catalog_state"]["[1]"]
+            if checkpoint["published"] == checkpoint["revision"]:
+                return rows
+            if time.monotonic() >= deadline:
+                raise TimeoutError("pending price publication")
+            time.sleep(0.2)
+
+    with driver(launch) as dispatch:
+        return [
+            observe(
+                spec,
+                dispatch,
+                published_snapshot if spec["path"].startswith("/prices") else snapshot,
+            )
+            for spec in requests
+        ]
+
+
+def review_trial(service, command=None):
+    specs = [request("/products/4")] * 2
+    baseline, repeat = capture(service, specs, command)
+    expect(baseline.raw["http"]["body"]["review_count"], 1, "seeded count")
+
+    def execute(sql):
+        subprocess.run(
+            mysql_command(service), input=sql, text=True, check=True, timeout=30
+        )
+
+    # A conflicting ID must fail the INSERT before we enter the cleanup block.
+    execute(
+        "INSERT INTO reviews (id, product_id, rating, body) VALUES (10004, 4, 5, 'Source trial');"
+    )
+    try:
+        trial = capture(service, specs, command)
+    finally:
+        execute(
+            "DELETE FROM reviews WHERE id=10004 AND product_id=4 AND body='Source trial';"
+        )
+    return with_sources(baseline, repeat, [trial], adapter=normalize)
 
 
 def run(requests, directory, rails_command=None, *, trials=False):
@@ -124,14 +178,20 @@ def run(requests, directory, rails_command=None, *, trials=False):
         records = {}
         for index, (spec, row) in enumerate(zip(requests, rows, strict=True), 1):
             name = f"{index:03} {spec['method']} {spec['path']}"
-            records[name] = normalize(spec, row)
+            records[name] = row.record(normalize)
         if trials:
             base, *others = list(records.values())[: 1 + len(TRIALS)]
             for key, trial in zip(TRIALS, others, strict=True):
                 measure_changes(base, trial, key)
+            records[f"{len(rows) + 1:03} GET /products/4 (review count)"] = (
+                review_trial(service)
+            )
         pair.append(records)
         if directory:
-            output(directory / f"{service}.raw.json", json.dumps(rows, indent=2))
+            output(
+                directory / f"{service}.raw.json",
+                json.dumps([row.raw for row in rows], indent=2),
+            )
             output(directory / f"{service}.json", json.dumps(records, indent=2))
     report = flows(*pair)
     if directory:
@@ -147,6 +207,7 @@ def regressions(directory):
         ("/products/3", ["mysql"]),
         ("/products/4", ["links"]),
         ("/products?size=A5&ruling=grid&in_stock=1", []),
+        ("/products/3", []),
     ]
     code = Path(__file__).with_name("flow_mutations.rb").read_text()
     report = run(

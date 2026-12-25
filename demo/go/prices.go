@@ -34,6 +34,19 @@ func (s *store) updatePrice(w http.ResponseWriter, r *http.Request, m member) (a
 	ctx := r.Context()
 	t := traceFor(ctx)
 	t.number("id", id, true)
+	// Match the read and validation order before contending with other editors.
+	var current int
+	err := s.db.QueryRowContext(ctx, "SELECT price FROM products WHERE id=?", id).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, problem{404, "product"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	t.number("price", price, valid)
+	if !valid {
+		return nil, problem{422, "price"}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -46,17 +59,12 @@ func (s *store) updatePrice(w http.ResponseWriter, r *http.Request, m member) (a
 	if err := tx.QueryRowContext(ctx, "SELECT revision FROM catalog_state WHERE id=1 FOR UPDATE").Scan(&revision); err != nil {
 		return nil, err
 	}
-	var current int
 	err = tx.QueryRowContext(ctx, "SELECT price FROM products WHERE id=?", id).Scan(&current)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, problem{404, "product"}
 	}
 	if err != nil {
 		return nil, err
-	}
-	t.number("price", price, valid)
-	if !valid {
-		return nil, problem{422, "price"}
 	}
 	if t != nil {
 		t.Steps["price.previous"] = current

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"example.invalid/sqltrace"
 	"github.com/go-sql-driver/mysql"
 	"github.com/redis/go-redis/v9"
 )
@@ -48,7 +49,7 @@ func main() {
 	}
 	opts.ContextTimeoutEnabled = true
 	if *trace {
-		connector = traceConnector{connector}
+		connector = sqltrace.Wrap(connector)
 	}
 	s := store{
 		db:        sql.OpenDB(connector),
