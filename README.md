@@ -8,6 +8,21 @@ to local test servers.
 
 See [PLAN.md](PLAN.md) for implementation status, design decisions and the scope of the accuracy tests (in Japanese).
 
+## Run the Rails and Go store demo
+
+From the repository root, start both apps with MySQL, Redis and OpenSearch.
+
+```sh
+docker compose up --build --wait
+```
+
+Open [the store](http://127.0.0.1:8080/) and select **A5**, **Grid** and
+**In stock**. Only Grid Notebook matches all three conditions. Add it to
+the cart and apply `SAVE10`. Choose **Inspect** to compare both responses.
+The [demo guide](demo/README.md) also shows how to check search ranking
+after price edits and detect a rolled-back write behind matching responses.
+Run `docker compose stop` when finished.
+
 ## Try the synthetic examples
 
 Use Python 3.11 or newer. Run these commands from the repository root.
