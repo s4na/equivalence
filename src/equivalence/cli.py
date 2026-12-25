@@ -8,12 +8,31 @@ from html import escape
 from pathlib import Path
 
 from . import Unsupported, compare
+from .follow import follow
 from .graphs import graphs
 from .runtime import load_observations, observations, pixels, replay
 
 
 def graph_details(item):
     parts = []
+    if "execution" in item:
+        parts.append(
+            "<p>HTTP changes · "
+            + escape(", ".join(item["http_changes"]) or "none")
+            + "</p>"
+        )
+        for side, summary in zip(("Rails", "Go"), item["execution"], strict=True):
+            parts.append(
+                "<details><summary>"
+                + side
+                + " · "
+                + escape(str(summary["handler"]))
+                + "</summary><pre>"
+                + escape(json.dumps(summary, indent=2, ensure_ascii=False))
+                + "</pre></details>"
+            )
+        if item.get("reason"):
+            parts.append(escape(item["reason"]))
     for name, layer in item["layers"].items():
         counts = f"left {layer['left']} · right {layer['right']}"
         if "shared" in layer:
@@ -89,6 +108,22 @@ def output(path, data):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="equiv")
     commands = parser.add_subparsers(dest="mode", required=True)
+    run = commands.add_parser(
+        "follow",
+        help="execute trusted Rails and Go test apps and extract request graphs",
+    )
+    for key in ("left", "right", "out"):
+        run.add_argument("--" + key, required=True, type=Path)
+    run.add_argument("--endpoint", action="append", required=True)
+    run.add_argument("--value", action="append", default=[])
+    for key in (
+        "rails-command",
+        "rails-example",
+        "go-command",
+        "go-package",
+        "go-tags",
+    ):
+        run.add_argument("--" + key)
     for mode in ("compare", "traces", "pixels", "graphs"):
         cmd = commands.add_parser(mode)
         for side in ("left", "right"):
@@ -115,6 +150,35 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         results = []
+        if args.mode == "follow":
+            if args.out.exists():
+                raise Unsupported("choose a new output directory")
+            report, a, b = follow(
+                args.left,
+                args.right,
+                args.endpoint,
+                values=args.value,
+                rails_command=args.rails_command,
+                rails_example=args.rails_example,
+                go_command=args.go_command,
+                go_package=args.go_package,
+                go_tags=args.go_tags,
+            )
+            args.out.mkdir(parents=True, mode=0o700)
+            for name, doc in (("rails", a), ("go", b), ("report", report)):
+                output(args.out / (name + ".json"), json.dumps(doc, ensure_ascii=False))
+            output(args.out / "index.html", report_html(report))
+            for row in report["endpoints"]:
+                print(row["endpoint"], row["result"], "HTTP delta", row["http_changes"])
+                for side in row["execution"]:
+                    print(
+                        " ",
+                        side["handler"],
+                        side["http"]["status"],
+                        side["service_counts"],
+                        side["limits"],
+                    )
+            return 1 if "different" in report["counts"] else 2
         if args.mode == "compare":
             endpoints = [item for value in args.endpoint for item in value.split(",")]
             report = compare(

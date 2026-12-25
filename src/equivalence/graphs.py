@@ -87,6 +87,11 @@ def project(graph, facts):
             starts[i].append(effect)
             add("operations", effect, path(reached, i), loc)
             add(effect, node["text"], [i], loc)
+            if node.get("fingerprint"):
+                add(effect + "_arguments", node["fingerprint"], [i], loc)
+        if node.get("filter"):
+            add("search_filters", node["text"], [i], loc)
+            ends[i].append("search_filter")
         if node.get("search_builder"):
             add("search", node["text"], [i], loc)
         for code in node.get("responses", []):
@@ -142,6 +147,16 @@ def project(graph, facts):
             and (i in local or i in ends or node.get("responses"))
         ):
             add("expressions", node["text"], [i], node.get("loc"))
+    if graph.get("executed"):
+        # A serial trace records one realized order, not alternative CFG arms.
+        order = []
+        for i in sorted(reached):
+            node = nodes[i]
+            if node["kind"] == "enter":
+                add("application", node["text"], [i], node.get("loc"))
+            for effect in node.get("effects", []):
+                order.append(effect)
+                add("control", f"{len(order)} {effect}", [i], node.get("loc"))
     for key, paths in facts.get("data_flow", {}).items():
         for item in paths:
             if item["source"] in reached and item["target"] in reached:
