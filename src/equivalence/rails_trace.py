@@ -551,31 +551,24 @@ class Trace(Relations):
                     name, self.controller.methods[name], env, args, values
                 )
         if source in self.types:
-            if (
-                info
-                and not args
-                and self.record_receiver(source)
-                and (
-                    name in info.scopes
-                    or name in info.enums
-                    or name in info.class_methods
-                )
-            ):
-                return self.read_attribute(source, name, node, env)
-            if info and info.record and name in info.enums and not args:
-                column, decl = info.enums[name]
-                result = self.operation("where", decl, source, [], [])
-                self.queries[-1]["enum"] = {column: name}
-                return self.emit("scope", name, node, [result])
-            if info and name in info.scopes:
-                body = self.invoke(name, info.scopes[name], env, args, values, source)
-                value = self.emit("scope", name, node, [source, body])
-                self.types[value] = self.types[source]
-                return value
             if info and name in info.class_methods:
-                return self.invoke(
-                    name, info.class_methods[name], env, args, values, source
-                )
+                if not args and self.record_receiver(source):
+                    return self.read_attribute(source, name, node, env)
+                kind, decl = info.class_methods[name]
+                if kind == "method":
+                    return self.invoke(name, decl, env, args, values, source)
+                if kind == "scope":
+                    body = self.invoke(name, decl, env, args, values, source)
+                    value = self.emit("scope", name, node, [source, body])
+                    self.types[value] = self.types[source]
+                    return value
+                if kind == "enum" and info.record and not args:
+                    column, _ = info.enums[name]
+                    result = self.operation("where", decl, source, [], [])
+                    self.queries[-1]["enum"] = {column: name}
+                    return self.emit("scope", name, node, [result])
+                self.gap("unresolved named scope: " + name, decl)
+                return self.emit("unknown", name, node, [source, *values])
             query = (
                 self.operation(name, node, source, args, values)
                 if info and info.record

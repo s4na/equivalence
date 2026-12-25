@@ -161,9 +161,9 @@ class RailsDeclarations(unittest.TestCase):
                 "authors": "Person",
             },
         )
-        self.assertEqual(set(shelf.class_methods), {"archived", "smallest"})
+        self.assertEqual(set(shelf.class_methods), {"archived", "smallest", "larger"})
         self.assertEqual(text(shelf.constants["ATTRS"]), "%i[size colour]")
-        self.assertEqual(shelf.scopes["larger"].type, "lambda")
+        self.assertEqual(shelf.class_methods["larger"][1].type, "lambda")
         self.assertEqual(self.ctx.gaps, [])
 
     def test_model_callbacks_keep_their_source_and_lifecycle_event(self):
