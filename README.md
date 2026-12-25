@@ -6,6 +6,8 @@ follows helper calls and asks Z3 whether a shared input can produce different
 status codes or JSON values. An optional replay step sends generated GET requests
 to local test servers.
 
+See [PLAN.md](PLAN.md) for implementation status, design decisions and the scope of the accuracy tests (in Japanese).
+
 ## Try the synthetic examples
 
 Use Python 3.11 or newer. Run these commands from the repository root.
