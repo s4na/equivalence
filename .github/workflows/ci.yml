@@ -58,5 +58,7 @@ jobs:
           for app in rails go; do
             equiv traces --left "reports/cold/$app.json" --right "reports/warm/$app.json"
           done
+      - name: Check price publication and detect known implementation differences
+        run: python demo/check_updates.py
       - if: always()
         run: docker compose stop
