@@ -38,7 +38,7 @@ class Sample:
         """Keep the DB observations independent of any application projection."""
         if adapter is None:
             record = {"request": self.request, "http": self.raw["http"], "issues": {}}
-            for key in ("params", "redis", "search", "assembly", "links"):
+            for key in ("params", "redis", "search", "assembly", "links", "timeline"):
                 if key in self.raw:
                     record[key] = self.raw[key]
         else:
@@ -74,6 +74,14 @@ class Sample:
         except ValueError as exc:
             issues["order"] = str(exc)
             issues.setdefault("mysql", str(exc))
+        if "timeline" in record and issues.keys() & {
+            "mysql",
+            "order",
+            "redis",
+            "search",
+            "jobs",
+        }:
+            issues["timeline"] = "incomplete cross-service order"
         return record
 
 
@@ -247,6 +255,21 @@ def _invoke(app, request, capture, seen):
     issues = raw.setdefault("issues", {})
     require(isinstance(issues, dict), "invalid driver issues")
     issues.update(trace.pop("issues"))
+    if "timeline" in raw:
+        issues["timeline"] = "timeline must come from the recorder"
+        raw.pop("timeline")
+    if "timeline" in trace:
+        # The recorder owns the sequence. An absent marker must never look
+        # like an execution that simply used fewer SQL statements.
+        order = trace.pop("timeline")
+        sql = raw.get("sql")
+        if (
+            not isinstance(sql, list)
+            or len(sql) != order["events"].count("mysql")
+            or issues.keys() & {"mysql", "redis", "search", "order"}
+        ):
+            issues["timeline"] = "incomplete cross-service order"
+        raw["timeline"] = order
     for layer, log in trace.items():
         if log["calls"]:
             seen.add(layer)
@@ -297,6 +320,7 @@ def record_cases(
     *,
     redis_port=None,
     search_port=None,
+    timeline=False,
     worker=None,
     max_jobs=64,
     job_timeout=90,
@@ -350,6 +374,7 @@ def record_cases(
 
     redis, search = ports(redis_port), ports(search_port)
     require(not (set(redis) & set(search) - {None}), "service ports overlap")
+    require(not timeline or redis_port or search_port, "timeline needs a service port")
     readers = [mysql_reader(db) for _, db in commands]
     if clone:
         plan_trials(
@@ -358,9 +383,9 @@ def record_cases(
     with ExitStack() as stack:
 
         def launch(app, reader, r, s):
-            capture = stack.enter_context(service_capture(r, s))
+            capture = stack.enter_context(service_capture(r, s, timeline=timeline))
             env = os.environ.copy()
-            for key in ("EQUIV_REDIS_URL", "EQUIV_SEARCH_URL"):
+            for key in ("EQUIV_REDIS_URL", "EQUIV_SEARCH_URL", "EQUIV_SQL_EVENTS"):
                 env.pop(key, None)
             env.update(capture.env)
             run = stack.enter_context(driver(app, env=env))
