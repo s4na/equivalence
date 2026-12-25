@@ -1,5 +1,25 @@
 name: equivalence-store
 
+x-env: &env
+  DB_HOST: mysql
+  DB_PASSWORD_FILE: /run/store/password
+  SEARCH_URL: http://opensearch:9200
+
+x-indexer: &indexer
+  build: ./demo/go
+  entrypoint: ["indexer"]
+  tmpfs: [/tmp]
+  depends_on:
+    mysql:
+      condition: service_healthy
+    opensearch:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD", "test", "-f", "/tmp/ready"]
+    interval: 3s
+    timeout: 2s
+    retries: 40
+
 services:
   redis:
     image: redis:7.0-alpine
@@ -59,6 +79,24 @@ services:
       timeout: 3s
       retries: 30
       start_period: 15s
+
+  rails-indexer:
+    <<: *indexer
+    environment: &rails-env
+      <<: *env
+      DB_NAME: store_rails
+      DB_USER: store_rails
+    volumes:
+      - rails-password:/run/store:ro
+
+  go-indexer:
+    <<: *indexer
+    environment: &go-env
+      <<: *env
+      DB_NAME: store_go
+      DB_USER: store_go
+    volumes:
+      - go-password:/run/store:ro
 
 networks:
   default:
