@@ -10,6 +10,7 @@ to local test servers.
 
 | What would you like to check? | Start here |
 | --- | --- |
+| Which request parameters reach a database call and a JSON field | [Trace a Rails JSON response](#trace-a-rails-json-response) |
 | Which routes to test and which layers are missing | [List route candidates](#list-route-candidates) · [Check coverage](#compare-service-order-and-check-coverage) |
 | How an input affects OpenSearch, MySQL and JSON | [Run the store demo](#run-the-rails-and-go-store-demo) · [Inspect request flows](demo/README.md#compare-request-flows) |
 | Which rows were saved or locked, and which fields depend on them | [Record MySQL effects](#record-mysql-effects) |
@@ -108,6 +109,56 @@ custom mounts and middleware may change the effective routes. Use
 `--transparent-block NAME` only for a custom Rails block you have checked
 does not change paths. This assumption is saved in the report. A shared
 candidate does not imply equal behavior or even an active registration.
+
+## Trace a Rails JSON response
+
+Use `trace-rails` on a local checkout to inspect a single Rails implementation.
+The command reads source files without booting Rails, running application code
+or contacting a database. Try the [small example](examples/rails) first.
+
+```sh
+equiv trace-rails --root examples/rails \
+  --endpoint 'GET /stations/:station_id/readings' \
+  --endpoint 'PATCH /stations/:station_id/readings/:id' \
+  --json reports/rails.json --html reports/rails.html
+```
+
+Open the HTML locally. Expand a path under **Response fields** and follow
+the numbered links to the corresponding source files and lines.
+
+- The station callback converts `station_id` to uppercase for
+  `Station.find_by!`. The collection scope passes the lowercased `band` to
+  `Reading.where` as `channel`. Both inputs affect which measurements appear.
+- The update permits two values. The view reads `reading.value` for
+  `/measurement/amount` and `reading.units` for `/measurement/unit`.
+  The station and reading IDs select the row in both cases.
+
+Each endpoint lists operations in `queries` with the receiver and argument
+inputs separated. An output's `paths` gives one candidate chain of node IDs
+per input through a database operation. `inputs` also includes direct values
+such as an echoed parameter. `guard_inputs` lists inputs to conditions,
+including Ruby blocks that filter or sort a collection after retrieval.
+Node IDs index `nodes` within that endpoint.
+Follow `parents` for data, `guards` for conditions, and `write` for the
+mutation preceding an attribute read. Field patterns use `/*` for explicit
+collections. Named partials do not imply a particular array size or shape.
+
+Select up to 32 method/path patterns. Concrete path segments can select a
+route. Their values and the query string are not evaluated. The reader follows
+conventional controllers, literal callbacks and included concerns, strong
+parameters, model associations and scopes, inline JSON and Jbuilder partials.
+Use `--transparent-block NAME` as for `inventory`. If you have independently
+checked that a helper passes its argument to an instance variable, you can
+describe that boundary with `--assigns 'paginate=@batch'`. The report records
+the assumption and leaves the result unknown.
+
+`traced` means the reader found candidate operations and fields without a
+reported gap. Missing evidence, dynamic dispatch, inferred receivers and
+unsupported templates can leave an endpoint `unknown` (exit 2). Inspect
+`gaps` and the individual paths even then. An Active Record chain may be lazy,
+conditional or cached. These paths do not establish which SQL ran, the
+values returned or equivalence. Use [record](#record-mysql-effects) for
+execution evidence. Keep all reports private and use new output paths.
 
 ## What the result covers
 
