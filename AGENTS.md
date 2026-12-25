@@ -1,0 +1,23 @@
+# Public repository rules
+
+This repository is open source. Treat every tracked file, commit, branch name,
+issue, pull request, review comment and attachment as public.
+
+- Keep private project content and personal information out of this repository.
+  Never copy application code, internal names, business rules, schemas, real
+  routes, tickets, hostnames, URLs, credentials, identifiers, local paths,
+  personal names, email addresses or other identifying details from a project
+  being analyzed.
+- Write independent, synthetic examples and tests. Use reserved example domains
+  when a domain is necessary. Do not publish real input, even after redaction.
+- Keep checkouts, captured requests, database records, screenshots, traces,
+  generated reports and diagnostic output outside version control. Never send
+  them to external services. Do not include them in issue or PR discussions.
+- Review the entire staged diff, file names, Git author and committer metadata,
+  commit message and PR text for sensitive material before publishing. Use a
+  non-identifying author and a non-deliverable or privacy-preserving email.
+  Stop before pushing if provenance or disclosure is in doubt.
+- Keep source analysis local and read-only. Do not execute applications as
+  part of discovery. Make network activity explicit and opt-in.
+- Test with synthetic inputs using the commands in README.md. Report unsupported
+  behavior as unknown. Never count missing evidence as an equivalence proof.
