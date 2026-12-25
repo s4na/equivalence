@@ -1,0 +1,74 @@
+name: equivalence-store
+
+services:
+  redis:
+    image: redis:7.0-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  opensearch:
+    volumes:
+      - search-data:/usr/share/opensearch/data
+    image: opensearchproject/opensearch:3.10.1
+    environment:
+      discovery.type: single-node
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+      start_period: 20s
+
+  # Prepare two independent databases from the same fixtures.
+  setup:
+    image: python:3.13-slim
+    command: ["python", "/setup/seed.py"]
+    volumes:
+      - ./demo/setup:/setup:ro
+      - catalog-init:/init
+      - rails-password:/rails
+      - go-password:/go
+
+  mysql:
+    image: mysql:8.0.42
+    environment:
+      MYSQL_ROOT_PASSWORD_FILE: /docker-entrypoint-initdb.d/root.password
+      MYSQL_ROOT_HOST: localhost
+    volumes:
+      - catalog-init:/docker-entrypoint-initdb.d:ro
+      - catalog-data:/var/lib/mysql
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    healthcheck:
+      # The entrypoint's temporary server creates the fixtures with TCP disabled.
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD=$(cat /docker-entrypoint-initdb.d/root.password)
+          mysql -uroot -Nse 'SELECT @@skip_networking FROM store_go.products LIMIT 1'
+          | grep -qx 0
+      interval: 4s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${STORE_SUBNET:-10.88.47.0/24}"
+
+volumes:
+  catalog-data:
+  search-data:
+  catalog-init:
+  rails-password:
+  go-password:
