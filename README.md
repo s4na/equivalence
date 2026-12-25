@@ -263,6 +263,12 @@ boundary cases, then alter the price, limit, error status and error body in
 temporary copies. Each counterexample must reproduce on both request stacks.
 They also check a Ruby runtime override and an unsupported Go side effect.
 
+When you change a README, update its English and Japanese versions in
+the same PR. GitHub Actions checks the root and `demo/` pairs separately,
+including the language links and shell, Python and JSON examples.
+Run `make lint-readmes BASE=origin/main` locally to check the changes
+against the current main branch. Review the translations for meaning.
+
 Use only synthetic examples in public contributions. See [AGENTS.md](AGENTS.md)
 for the publication rules. The code is distributed under the [MIT License](LICENSE).
 
