@@ -8,7 +8,35 @@ from html import escape
 from pathlib import Path
 
 from . import Unsupported, compare
+from .graphs import graphs
 from .runtime import load_observations, observations, pixels, replay
+
+
+def graph_details(item):
+    parts = []
+    for name, layer in item["layers"].items():
+        counts = f"left {layer['left']} · right {layer['right']}"
+        if "shared" in layer:
+            counts += f" · shared {layer['shared']}"
+        status = layer["result"]
+        parts.append(
+            f'<details><summary class="{status}">{escape(name)} · {status} · {counts}</summary>'
+        )
+        for key, pair in layer.get("changes", {}).items():
+            parts.append(f"<pre>{escape(key)}</pre>")
+            for side, evidence in zip(("Left", "Right"), pair, strict=True):
+                if evidence:
+                    trail = " → ".join(str(i) for i in evidence["path"])
+                    location = escape(str(evidence["location"] or ""))
+                    parts.append(
+                        f"<div>{side} × {evidence['count']} · {location} · {escape(trail)}</div>"
+                    )
+        if layer.get("changed_indices"):
+            parts.append(
+                "<p>Changed positions " + escape(str(layer["changed_indices"])) + "</p>"
+            )
+        parts.append("</details>")
+    return "".join(parts)
 
 
 def report_html(report):
@@ -16,12 +44,22 @@ def report_html(report):
 <style>body{max-width:70rem;margin:4% auto;padding:0 1rem;font:16px/1.5 system-ui;color:#142d42}
 table{width:100%;border-collapse:collapse}th,td{padding:.7rem;border-bottom:1px solid #ccc;text-align:left}
 th{background:#eef3f8}pre{white-space:pre-wrap;overflow-wrap:anywhere}.different{color:#ac2222}.equivalent{color:#006443}
-.unknown{color:#7d5400}</style><h1>Equivalence</h1>"""
+.unknown{color:#7d5400}summary{cursor:pointer}details{margin:.45rem 0}td{vertical-align:top;overflow-wrap:anywhere}</style><h1>Equivalence</h1>"""
     body += "<p>" + escape(report["scope"]) + "</p>"
+    if "layer_counts" in report:
+        body += "<h2>Cases by layer</h2><table><tr><th>Layer<th>Match<th>Different<th>Unknown"
+        for name, counts in report["layer_counts"].items():
+            body += f"<tr><td>{escape(name)}" + "".join(
+                f"<td>{counts.get(k, 0)}" for k in ("match", "different", "unknown")
+            )
+        body += "</table>"
     if "endpoints" in report:
         body += "<table><tr><th>Route<th>Model<th>Evidence"
         for item in report["endpoints"]:
             result = item["result"]
+            if "layers" in item:
+                body += f'<tr><td>{escape(item["endpoint"])}<td class="{result}">{result}<td>{graph_details(item)}'
+                continue
             details = {k: v for k, v in item.items() if k not in ("endpoint", "result")}
             body += f'<tr><td>{escape(item["endpoint"])}<td class="{result}">{result}<td><details><summary>Details</summary><pre>{escape(json.dumps(details, indent=2))}</pre></details>'
         body += "</table>"
@@ -51,12 +89,15 @@ def output(path, data):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="equiv")
     commands = parser.add_subparsers(dest="mode", required=True)
-    for mode in ("compare", "traces", "pixels"):
+    for mode in ("compare", "traces", "pixels", "graphs"):
         cmd = commands.add_parser(mode)
         for side in ("left", "right"):
             cmd.add_argument("--" + side, required=True, type=Path)
         cmd.add_argument("--html", type=Path)
         cmd.add_argument("--json", type=Path)
+        if mode == "graphs":
+            cmd.add_argument("--endpoint", action="append", default=[])
+            cmd.add_argument("--observed", action="store_true")
         if mode == "compare":
             cmd.add_argument(
                 "--verify-rails",
@@ -98,6 +139,26 @@ def main(argv=None):
                     )
                 )
                 print("HTTP", report["counts"]["http"])
+        elif args.mode == "graphs":
+            loader = load_observations if args.observed else json.loads
+            pair = [
+                loader(p.read_text(encoding="utf-8")) for p in (args.left, args.right)
+            ]
+            if not all(isinstance(d, dict) and "graphs" in d for d in pair):
+                raise Unsupported("expected graph documents")
+            report = graphs(*pair, args.endpoint, runtime=args.observed)
+            for row in report["endpoints"]:
+                results.append(row["result"])
+                print(row["endpoint"], row["result"], row.get("reason", ""))
+                for key, item in row.get("layers", {}).items():
+                    print(
+                        " ",
+                        key,
+                        item["result"],
+                        item.get("shared", "-"),
+                        item["left"],
+                        item["right"],
+                    )
         elif args.mode == "pixels":
             check = pixels(args.left, args.right)
             results.append(check["result"])
