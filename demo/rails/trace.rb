@@ -4,29 +4,20 @@
 stream = $stdout
 $stdout = $stderr if $PROGRAM_NAME == __FILE__
 require_relative 'config/environment'
+require_relative '../../src/equivalence/native/mysql/active_record'
 
 module StoreTrace
-  # Record the binds Rails handed to mysql2, including transactional reads and writes.
+  # Collect application-specific context alongside the SQL trace.
   class Observer
     def initialize
-      @sql = []
       @params = { member_id: nil }
       @steps = {}
       @links = {}
     end
 
-    def record_sql(event)
-      payload = event.payload
-      return if payload[:cached] || %w[SCHEMA TRANSACTION].include?(payload[:name])
-
-      args = payload[:type_casted_binds]
-      args = args.call if args.respond_to?(:call)
-      @sql << { sql: payload.fetch(:sql), args: args || [] }
-    end
-
-    def result(response)
+    def result(response, sql)
       http = { status: response.status, body: JSON.parse(response.body) }
-      { http:, sql: @sql, params: @params, steps: @steps, links: response.successful? ? @links : {} }
+      { http:, sql:, params: @params, steps: @steps, links: response.successful? ? @links : {} }
     end
 
     def param(name, value)
@@ -164,9 +155,8 @@ end
 
 def capture(input)
   observer = StoreTrace.observer = StoreTrace::Observer.new
-  ActiveSupport::Notifications.subscribed(observer.method(:record_sql), 'sql.active_record') do
-    observer.result(dispatch(input))
-  end
+  response, sql = Equivalence::SQLTrace.capture { dispatch(input) }
+  observer.result(response, sql)
 ensure
   StoreTrace.observer = nil
 end

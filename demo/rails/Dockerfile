@@ -13,6 +13,7 @@ RUN bundle install --jobs 4
 FROM base
 COPY --from=gems /usr/local/bundle /usr/local/bundle
 COPY Gemfile Gemfile.lock config.ru trace.rb ./
+COPY --from=probes active_record.rb /src/equivalence/native/mysql/
 COPY app ./app
 COPY config ./config
 USER nobody

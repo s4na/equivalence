@@ -72,10 +72,10 @@ class StoreSQL(unittest.TestCase):
         with self.assertRaises(ValueError):
             scopes([statement(query, 3, 5, 2, 1)])
 
-    def test_lock_guards_real_edits(self):
+    def test_lock_is_visible_even_without_an_edit(self):
         lock = statement("SELECT revision FROM catalog_state WHERE id=1 FOR UPDATE")
         edit = statement("UPDATE products SET price=? WHERE id=?", 950, 2)
-        self.assertEqual(scopes([lock]), {})
+        self.assertEqual(scopes([lock]), {"price_lock": [1]})
         self.assertNotEqual(scopes([lock, edit]), scopes([edit]))
         self.assertEqual(
             scopes([lock, edit])["writes"],
