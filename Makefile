@@ -1,4 +1,4 @@
-.PHONY: lint test integration
+.PHONY: lint test integration services
 
 lint:
 	ruff check src tests
@@ -15,3 +15,6 @@ test:
 
 integration:
 	python -m unittest discover -s tests/integration -v
+
+services:
+	python -m unittest discover -s tests/services -v

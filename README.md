@@ -312,7 +312,7 @@ is event 0. For every boundary call, `record(kind, value, *parent_ids)`
 returns an event index. Include arguments, result and relevant errors in
 the value. Pass actual producer IDs. Finish with
 `finish(response, *parent_ids, coverage=counts)`. Store the result in
-`graphs` under a shared case key.
+`graphs` under a shared case key. See [the driver](tests/services/test_catalog.py).
 
 Coverage must report independent operation counts for `mysql`, `cache` and
 `search`, including observed zeros. Missing counters, disconnected events,
@@ -322,3 +322,22 @@ A match covers the supplied observations only. The driver must isolate each
 request and capture all operations. Concurrent calls need deterministic
 ordering before comparison. There is no automatic inference of runtime
 dependencies from flat access logs.
+
+### Service integration tests
+
+With Docker available, run the following in the development environment.
+
+```sh
+python -m pip install -e '.[visual,services]'
+bundle exec make services
+```
+
+This starts temporary MySQL, Redis and OpenSearch containers on random
+loopback ports. The two HTTP stacks independently choose arguments, handle
+cache hits and construct results. A test adapter passes operations over pipes
+to shared Python drivers that execute them against real services. Only the
+fixture data is used. Each side starts with an empty cache. Tests cover a
+cold read, a warm read, no hits and invalid input. Mutations change SQL,
+search size, TTL, a producer edge and the selected rows. The first four
+leave the HTTP response unchanged. The dependency mutation tests the
+recorded link itself. The suite does not test production client libraries.

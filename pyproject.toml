@@ -17,6 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+services = ["PyMySQL[rsa]>=1.1.2,<2", "redis>=6,<9"]
 visual = ["Pillow>=12,<14"]
 
 [project.scripts]
