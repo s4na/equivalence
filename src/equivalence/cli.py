@@ -11,6 +11,7 @@ from pathlib import Path
 from . import Unsupported, compare
 from .flows import flows
 from .follow import follow
+from .generate import generate
 from .graphs import graphs
 from .recording import read_json, record_cases
 from .runtime import load_observations, observations, pixels, replay
@@ -204,6 +205,11 @@ def main(argv=None):
         "go-tags",
     ):
         run.add_argument("--" + key)
+    generation = commands.add_parser(
+        "generate", help="generate bounded requests from typed input domains"
+    )
+    generation.add_argument("--spec", type=Path, required=True)
+    generation.add_argument("--out", type=Path, required=True)
     record = commands.add_parser(
         "record", help="run a trusted test driver against an isolated MySQL fixture"
     )
@@ -221,6 +227,45 @@ def main(argv=None):
         action="append",
         default=[],
         help="repeat GETs against a single-change fixture",
+    )
+    record.add_argument(
+        "--redis-port",
+        type=int,
+        action="append",
+        help="observe a loopback Redis test port",
+    )
+    record.add_argument(
+        "--search-port",
+        type=int,
+        action="append",
+        help="observe a loopback OpenSearch test port",
+    )
+    record.add_argument(
+        "--worker",
+        nargs="?",
+        const="-",
+        help="run a job worker (defaults to another driver process)",
+    )
+    record.add_argument("--max-jobs", type=int, default=64)
+    record.add_argument("--job-timeout", type=int, default=90, help="seconds per job")
+    record.add_argument(
+        "--explore",
+        nargs=2,
+        metavar=("DRIVER", "DATABASE"),
+        help="vary data in a separate writable MySQL clone",
+    )
+    record.add_argument(
+        "--column",
+        action="append",
+        default=[],
+        help="explicitly allow edits to table.column on the clone",
+    )
+    record.add_argument("--max-trials", type=int, default=16)
+    record.add_argument(
+        "--require-source",
+        action="append",
+        default=[],
+        help="HTTP JSON pointer that must respond to at least one trial",
     )
     record.add_argument("--out", type=Path, required=True)
     for mode in ("compare", "traces", "pixels", "graphs", "flows"):
@@ -254,11 +299,29 @@ def main(argv=None):
     try:
         results = []
         flow_pair = None
+        if args.mode == "generate":
+            cases = generate(read_json(args.spec.read_text(encoding="utf-8")))
+            output(args.out, json.dumps(cases, indent=2, allow_nan=False) + "\n")
+            return 0
         if args.mode == "record":
             if os.path.lexists(args.out):
                 raise Unsupported("choose a new output file")
             cases = read_json(args.requests.read_text(encoding="utf-8"))
-            records = record_cases(cases, args.driver, args.database, args.variant)
+            records = record_cases(
+                cases,
+                args.driver,
+                args.database,
+                args.variant,
+                redis_port=args.redis_port,
+                search_port=args.search_port,
+                worker=args.worker,
+                max_jobs=args.max_jobs,
+                job_timeout=args.job_timeout,
+                clone=args.explore,
+                columns=args.column,
+                max_trials=args.max_trials,
+                required_paths=args.require_source,
+            )
             output(args.out, json.dumps(records, indent=2, allow_nan=False) + "\n")
             return 2 if any(row["issues"] for row in records.values()) else 0
         if args.mode == "follow":
