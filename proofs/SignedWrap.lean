@@ -18,3 +18,24 @@ theorem wrap_eq_signed (half n : Int) (positive : 0 < half) :
   · have shift : n % (2 * half) - -half = n % (2 * half) - half + 2 * half := by omega
     rw [shift, Int.add_emod_right, Int.emod_eq_of_lt (by omega) (by omega)]
     omega
+
+namespace SignedWrap
+
+/-- Both the value and its propagated interval fit the signed type. -/
+abbrev Sound (half lo hi value ideal : Int) :=
+  (-half ≤ lo ∧ hi < half) ∧ (lo ≤ value ∧ value ≤ hi) ∧ value = signed half ideal
+
+theorem unchanged {half n lo hi : Int} (h : lo ≤ n ∧ n ≤ hi) (fit : -half ≤ lo ∧ hi < half) :
+    Sound half lo hi n n := by
+  refine ⟨fit, h, ?_⟩
+  rw [← wrap_eq_signed half n (by omega), Int.emod_eq_of_lt (by omega) (by omega)]
+  omega
+
+theorem wrapped (half n : Int) (pos : 0 < half) :
+    Sound half (-half) (half - 1) ((n - -half) % (2 * half) + -half) n := by
+  have hm : 0 < 2 * half := by omega
+  have lower := Int.emod_nonneg (n - -half) (Int.ne_of_gt hm)
+  have upper := Int.emod_lt_of_pos (n - -half) hm
+  exact ⟨by omega, by omega, wrap_eq_signed half n pos⟩
+
+end SignedWrap
