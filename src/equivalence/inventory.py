@@ -140,6 +140,38 @@ def _range_values(call):
         yield values
 
 
+def route_pattern(method, path, language=None):
+    """Keep prefix and tail captures distinct from whole-segment slots."""
+    parts = path.split("/")
+    marks = {}
+    for i, part in enumerate(parts[1:], 1):
+        if language != "go" and (
+            match := re.fullmatch(r"([\w~@!+,=-]+):([a-zA-Z_]\w*)", part)
+        ):
+            parts[i] = ":" + match[2]
+            marks[i] = match[1] + ":"
+        elif i == len(parts) - 1 and (
+            match := re.fullmatch(r"\*([a-zA-Z_]\w*)|\{([a-zA-Z_]\w*)\.\.\.\}", part)
+        ):
+            require(
+                language != "go" if match[1] else language != "ruby",
+                "unsupported tail capture",
+            )
+            parts[i] = ":" + match[1] if match[1] else "{" + match[2] + "}"
+            marks[i] = "*"
+        elif re.fullmatch(r"[\w.~@!+,=-]+", part) and part not in (".", ".."):
+            # A concrete request can also contain a literal prefix.
+            parts[i] = "literal"
+            marks[i] = part
+    # Reuse the ordinary segment and duplicate-name checks without widening
+    # the path syntax accepted by the symbolic endpoint comparison.
+    key, params = route_key(method, "/".join(parts), language)
+    normalized = key.split("/")
+    for i, mark in marks.items():
+        normalized[i] = mark
+    return "/".join(normalized), params
+
+
 def _go_key(pattern):
     match = re.fullmatch(r"([A-Z]+)[ \t]+(/\S*)", pattern)
     require(match, "expected literal method and path")
@@ -147,7 +179,7 @@ def _go_key(pattern):
     # "/{$}" asserts an exact root match.
     require(match[2] != "/", "unbounded root prefix")
     path = "/" if match[2] == "/{$}" else match[2]
-    return route_key(match[1], path, "go")[0]
+    return route_pattern(match[1], path, "go")[0]
 
 
 def _go(call):
@@ -336,7 +368,7 @@ def ruby_declaration(call, wrappers=()):
 
 def _ruby(call, wrappers=()):
     _, routes = ruby_declaration(call, wrappers)
-    return [route_key(method, path, "ruby")[0] for method, path, _ in routes]
+    return [route_pattern(method, path, "ruby")[0] for method, path, _ in routes]
 
 
 def _scan(root, wrappers=()):

@@ -16,4 +16,10 @@ mutations = [
     ['rails', 'inventory', 'invent an implicit nesting order', 'not path_scope or on == "nested"', 'True'],
     ['rails', 'inventory', 'ignore explicit nesting', '("collection", "member", "nested")', '("collection", "member")'],
     ['rails', 'inventory', 'allow unresolved nested wrappers', '"member", "nested", "draw"', '"member", "draw"'],
+    ['routes', 'inventory', 'drop a fixed segment prefix', 'marks[i] = match[1] + ":"', 'marks[i] = ":"'],
+    ['routes', 'inventory', 'conflate tail and segment wildcards', 'marks[i] = "*"', 'marks[i] = ":"'],
+    ['routes', 'inventory', 'accept a nonterminal tail', 'elif i == len(parts) - 1 and (', 'elif ('],
+    ['rails', 'rails_routes', 'admit a missing prefix', 'or not value.startswith(prefix)', 'or False'],
+    ['rails', 'rails_routes', 'admit an empty prefixed value', 'or value == prefix', 'or False'],
+    ['rails', 'rails_routes', 'assume all defaults get overwritten', 'path_defaults <= params.keys()', 'True'],
 ]
