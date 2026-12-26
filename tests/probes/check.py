@@ -721,7 +721,7 @@ def check(directory, base, variant, shard, host_port):
         )
 
 
-def check_recovery(directory, left, right):
+def check_recovery(directory, left, right, *, crash=False):
     rails, left_cli = left
     go, right_cli = right
     spec = directory / "replay.json"
@@ -733,11 +733,14 @@ def check_recovery(directory, left, right):
                 "keys": [3, 5, 8, 9, 11, 16, 20],
                 "set": {"active": 1},
                 "stop_after": 2,
+                "crash": crash,
             }
         )
     )
-    for flag in (None, "DROP_PARTIAL_PAGE", "REPROCESS_ACTIVE", "BYPASS_CALLBACK"):
-        out = directory / f"replay-{flag}.json"
+    flags = [None, "DROP_PARTIAL_PAGE", "REPROCESS_ACTIVE"]
+    flags.append("NO_PENDING_WRITE" if crash else "BYPASS_CALLBACK")
+    for flag in flags:
+        out = directory / f"replay-{crash}-{flag}.json"
         for cli in (left_cli, right_cli):
             subprocess.run(
                 cli,
@@ -752,10 +755,16 @@ def check_recovery(directory, left, right):
                 "--spec",
                 spec,
                 "--left",
-                rails("rails", flag if flag != "DROP_PARTIAL_PAGE" else None),
+                rails(
+                    "rails",
+                    flag if flag in ("REPROCESS_ACTIVE", "BYPASS_CALLBACK") else None,
+                ),
                 shlex.join(left_cli),
                 "--right",
-                go("go", flag if flag == "DROP_PARTIAL_PAGE" else None),
+                go(
+                    "go",
+                    flag if flag in ("DROP_PARTIAL_PAGE", "NO_PENDING_WRITE") else None,
+                ),
                 shlex.join(right_cli),
                 "--json",
                 out,
@@ -763,17 +772,34 @@ def check_recovery(directory, left, right):
             check=False,
         )
         result = json.loads(out.read_text())
+        if flag == "NO_PENDING_WRITE":
+            expect(result["result"], "unknown")
+            expect(process.returncode, 2)
+            expect(
+                result["right"]["gap"],
+                "interrupt: pending write not independently observed",
+            )
+            continue
         expect(result["result"], "different" if flag else "match")
         expect(process.returncode, int(bool(flag)))
         first = result["left"]["runs"]["interrupt"]
-        callbacks = first["rails"]["0"]["callbacks"]["events"]
-        commits = [c for c in callbacks if c.get("method") == "confirm_activation"]
-        expect(len(commits), 0 if flag == "BYPASS_CALLBACK" else 2)
+        if not crash:
+            callbacks = first["rails"]["0"]["callbacks"]["events"]
+            commits = [c for c in callbacks if c.get("method") == "confirm_activation"]
+            expect(len(commits), 0 if flag == "BYPASS_CALLBACK" else 2)
         if flag == "BYPASS_CALLBACK":
             expect(any(path.endswith("/confirmed") for path in result["paths"]), True)
         for side in ("left", "right"):
             runs = result[side]["runs"]
             expect(runs["interrupt"]["ids"], [3, 5])
+            if crash:
+                cut = runs["interrupt"]["crash"]
+                expect(cut["signal"], "SIGKILL")
+                expect(cut["pending"], 8)
+                expect(sorted(cut["writes"]), ["[8]"])
+                expect(sorted(cut["visible"]), ["[3]", "[5]"])
+                expect(sorted(runs["interrupt"]["state"]["deliveries"]), ["[3]", "[5]"])
+                expect("[8]" in runs["resume"]["state"]["deliveries"], True)
             if side == "left" and flag == "REPROCESS_ACTIVE":
                 # A duplicate delivery may leave the final rows unchanged.
                 expect(runs["replay"]["ids"], [3, 5, 8, 9, 11, 16, 20])
@@ -795,7 +821,7 @@ def check_recovery(directory, left, right):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--shard", choices=("requests", "mutations", "races", "recovery")
+        "--shard", choices=("requests", "mutations", "races", "recovery", "crash")
     )
     parser.add_argument(
         "--host-drivers",
@@ -803,6 +829,10 @@ def main():
         help="Run Go, the demo Rails bundle and mysql locally against Compose MySQL on 127.0.0.1:$DB_PORT (default 3306).",
     )
     args = parser.parse_args()
+    if args.shard == "crash" and not args.host_drivers:
+        parser.error(
+            "--shard crash requires --host-drivers to target the actual worker process"
+        )
     host_port = int(os.getenv("DB_PORT", "3306")) if args.host_drivers else None
     with TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -810,10 +840,12 @@ def main():
         with database(directory, host_port) as base:
             if args.shard != "races":
                 with database(directory, host_port) as variant:
-                    if args.shard != "recovery":
+                    if args.shard not in ("recovery", "crash"):
                         check(directory, base, variant, args.shard, host_port)
                     if args.shard in (None, "recovery"):
                         check_recovery(directory, base, variant)
+                    if args.host_drivers and args.shard in (None, "crash"):
+                        check_recovery(directory, base, variant, crash=True)
             if args.shard in (None, "races"):
                 check_races(directory, *base)
     print(f"Independent Rails and Go probes passed ({args.shard or 'all'}).")

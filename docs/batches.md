@@ -100,9 +100,41 @@ delivery. Report committed keys in nonempty pages in the root `result`.
 An independent reader checks the rows after each job. The root must account
 for each requested key once, even if both implementations miss the same row.
 Compare changes at each stage, children and other result fields. Page sizes
-and SQL spelling may differ. This is a cooperative stop. A sudden process
-crash, unreported work and external services are outside this check.
+and SQL spelling may differ. The default stop is cooperative.
 See the [executable example](../tests/probes/check.py) and [proof assumptions](development.md#proofs).
 
 For calendar and replay, exit 0 means `match`, 1 means `different` and
 2 means `unknown` or invalid input. A confirmed difference survives later gaps.
+
+## Kill the worker before commit
+
+Add `"crash": true` to the top level of `replay.json` and choose a new report
+path for the same command. **The verifier sends SIGKILL to each first driver.**
+Use POSIX and disposable, single-process workers launched directly. Avoid
+shell wrappers, container launchers, shared queues and other writers. Limit
+the interrupted step to local MySQL work. Keep reports private because the
+probe reads uncommitted values.
+
+On the first delivery only, the driver receives `crash` and `stop_after`.
+Commit the requested number of keys. Update the next key in a transaction
+and keep it open. Write one JSON line to stdout, flush and wait for input.
+Echo the token and job ID, include the worker's own numeric PID and use
+the committed pages and pending key from this run. For example, after two
+commits the checkpoint might look like this.
+
+```json
+{"checkpoint":"before_commit","token":"request-token","id":"job-id","pid":1234,"pages":[[3,5]],"pending":8}
+```
+
+The verifier checks the worker identity and uses separate connections to
+read committed rows and witness one extra target row with `READ UNCOMMITTED`.
+It kills only its own child, checks the exit signal and reads the committed
+rows again. Inspect `runs.interrupt.crash` for the signal, visible changes
+and pending write. The next two deliveries use the normal protocol.
+
+A missing checkpoint or unobserved pending write leaves the result
+`unknown`. A lost commit, duplicate delivery or unexpected committed key
+is a difference. A forced stop has no completion reply. This check cannot
+verify unreported work, external deliveries or crashes at every instruction.
+See the [Rails](../tests/probes/probe.rb) and [Go](../tests/probes/main.go)
+examples exercised with `--host-drivers --shard crash`.
