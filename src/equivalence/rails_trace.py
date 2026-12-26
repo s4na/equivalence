@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 from .discovery import children, field, text
 from .model import Unsupported, require
+from .rails_builders import build_record
 from .rails_index import Index
 from .rails_params import name_of, options, parameters
 from .rails_queries import Relations
@@ -569,6 +570,13 @@ class Trace(Relations):
                     return self.emit("scope", name, node, [result])
                 self.gap("unresolved named scope: " + name, decl)
                 return self.emit("unknown", name, node, [source, *values])
+            if (
+                info
+                and info.record
+                and name in ("build", "new")
+                and not self.record_receiver(source)
+            ):
+                return build_record(self, info, name, node, source, args, values)
             query = (
                 self.operation(name, node, source, args, values)
                 if info and info.record
@@ -584,6 +592,13 @@ class Trace(Relations):
                 # Associations and elements of a relation can supply typed
                 # receivers even without an explicit record lookup.
                 return self.record_presence(source, info, node)
+        # Kernel conversion functions use their argument, not implicit self.
+        if (
+            name in ("Array", "String", "Integer", "Float")
+            and not field(node, "receiver")
+            and len(args) == 1
+        ):
+            return self.emit("transform", name, node, values)
         if (
             source is not None
             and not args

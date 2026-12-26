@@ -1,0 +1,83 @@
+"""Project individual attributes from unsaved Active Record instances."""
+
+from .discovery import field
+from .rails_params import name_of
+
+
+def arguments(ctx, args, values):
+    """Expand a known attribute hash without treating a scalar as a column."""
+    attributes = {}
+    for i, (arg, value) in enumerate(zip(args, values, strict=True)):
+        if value in ctx.fields and arg.type != "pair":
+            attributes.update(ctx.fields[value])
+        else:
+            name = name_of(field(arg, "key")) or str(i)
+            attributes[name] = value
+    return attributes
+
+
+def build_record(ctx, info, method, node, receiver, args, values):
+    attributes = arguments(ctx, args, values)
+    record = ctx.emit("record", method, node, [receiver, *values])
+    ctx.types[record] = ctx.types[receiver]
+    if ctx.nodes[ctx.origins.get(receiver, receiver)]["kind"] != "constant":
+        ctx.gap("unresolved constructor defaults from relation", node)
+    if any(k.isdigit() for k in attributes):
+        ctx.gap("dynamic record attributes", node)
+        return record
+    if "initialize" in info.methods:
+        ctx.gap("custom record initializer", node)
+    columns = {}
+    for key, value in attributes.items():
+        column = ctx.column_name(info, key, node)
+        setter = info.methods.get(key + "=") or info.methods.get(column + "=")
+        if setter:
+            ctx.gap("untraced custom attribute setter", setter)
+        columns[column] = value
+    ctx.initializers[record] = columns
+    for event, declaration in info.model_callbacks:
+        if event in ("initialize", "*"):
+            ctx.gap("untraced initialization callback", declaration)
+    return record
+
+
+def projected(ctx, record, column, node):
+    """A lookup selects a row. A constructor supplies individual column values.
+
+    When branches combine both, keep the selection as a control dependency.
+    A stored row need not agree with the constructor, so retain a gap too.
+    """
+    if not ctx.initializers:
+        return None
+    pending = [record]
+    seen = set()
+    sources = []
+    selectors = []
+    guards = []
+    built = False
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = ctx.nodes[key]
+        guards.extend(entry.get("guards", ()))
+        origin = ctx.origins.get(key, key)
+        if origin in ctx.initializers:
+            built = True
+            sources.append(ctx.initializers[origin].get(column))
+        elif origin in ctx.ambiguous_origins and ctx.nodes[origin]["kind"] in (
+            "merge",
+            "branch",
+            "return",
+        ):
+            guards.extend(ctx.nodes[origin].get("guards", ()))
+            pending.extend(ctx.nodes[origin]["parents"])
+        else:
+            selectors.append(key)
+    if not built:
+        return None
+    if selectors:
+        ctx.gap("stored or constructed attribute", node)
+        guards.append(ctx.emit("guard", "record lookup", node, selectors))
+    return ctx.emit("attribute", column, node, [*sources, *guards])

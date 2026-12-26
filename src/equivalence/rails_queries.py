@@ -1,6 +1,7 @@
 """Keep Active Record receivers, predicate values and mutations separate."""
 
 from .discovery import children, field, text
+from .rails_builders import arguments, projected
 from .rails_graph import Evidence
 from .rails_index import classify
 from .rails_params import name_of
@@ -130,7 +131,9 @@ class Relations(Evidence):
 
     def record_receiver(self, source):
         origin = self.nodes[self.origins.get(source, source)]
-        return origin["kind"] == "query" and origin["label"] in _RECORDS
+        return origin["kind"] == "record" or (
+            origin["kind"] == "query" and origin["label"] in _RECORDS
+        )
 
     def check_callbacks(self, model, method):
         info = self.index.model(model)
@@ -245,11 +248,15 @@ class Relations(Evidence):
             reader = key[:-1]
             column = info.enums[reader][0] if reader in info.enums else reader
             self.gap("assumed generated attribute predicate: " + key, node)
-        selected = self.writes.get((record, self.column_name(info, column, node)))
+        column = self.column_name(info, column, node)
+        selected = self.writes.get((record, column))
         if selected is not None:
             return self.emit("attribute", key, node, [selected])
         if record in self.created:
             return self.written_attribute(key, node, record, self.created[record], None)
+        initial = projected(self, source, column, node)
+        if initial is not None:
+            return initial
         return self.emit(
             "attribute", key, node, [self.fields.get(source, {}).get(key, source)]
         )
@@ -339,13 +346,7 @@ class Relations(Evidence):
                     self.writes[record, column] = self.emit(
                         "attribute", column, node, [key, previous]
                     )
-        predicates = {}
-        for i, (arg, value) in enumerate(zip(args, values, strict=True)):
-            if value in self.fields and arg.type != "pair":
-                predicates.update(self.fields[value])
-            else:
-                name = name_of(field(arg, "key")) or str(i)
-                predicates[name] = value
+        predicates = arguments(self, args, values)
         if method == "update_column":
             column = name_of(args[0]) if args else None
             if column and len(args) == 2:

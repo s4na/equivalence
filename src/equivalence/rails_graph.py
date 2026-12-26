@@ -30,6 +30,7 @@ class Evidence:
         self.origins = {}
         self.ambiguous_origins = set()
         self.created = {}
+        self.initializers = {}
         self.writes = {}
         self.prefixes = {}
         self.fallbacks = {}
