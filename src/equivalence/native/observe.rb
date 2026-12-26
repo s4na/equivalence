@@ -9,6 +9,7 @@ require File.expand_path('config/environment', Dir.pwd) unless defined?(Rails) &
 require_relative 'input_observations'
 require_relative 'result_events'
 require_relative 'boundary_events'
+require_relative 'rails_trace'
 
 # A single synchronous test request. Object identities never leave this execution.
 class RequestTrace
@@ -20,6 +21,7 @@ class RequestTrace
   def initialize
     @root = "#{Rails.root}/"
     @events = []
+    @sql_count = 0
     @observations = []
     @partial = false
     @sources = {}
@@ -56,6 +58,7 @@ class RequestTrace
   end
 
   def emit(phase, text, vars = {}, site = {})
+    @sql_count += 1 if phase == 'mysql'
     if @events.length < 50_000
       @events << site.merge(phase: phase, text: text, vars: vars)
     else
@@ -115,9 +118,9 @@ class RequestTrace
     token = ActiveSupport::Notifications.subscribe(FILTER) do |*args|
       notice(*args) if Thread.current == owner
     end
-    response = request(path)
+    response, rails = Equivalence::RailsTrace.capture(-> { @sql_count }) { request(path) }
     mark_views(response.body.b)
-    { path: path, pattern: @pattern, status: response.status, location: response['Location'],
+    { path: path, **rails, pattern: @pattern, status: response.status, location: response['Location'],
       body: Base64.strict_encode64(response.body), events: @events, observations: @observations, partial: @partial }
   ensure
     ActiveSupport::Notifications.unsubscribe(token) if token

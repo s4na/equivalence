@@ -12,6 +12,7 @@ from .execute import go_run, rails_run
 from .flow import Execution, RubySites
 from .graphs import graphs, project
 from .model import require
+from .rails_evidence import complete as complete_rails
 
 
 def query_cases(path, key):
@@ -129,6 +130,12 @@ def extract(records, paths, ruby=None):
         label = "GET " + r["path"]
         graph = Execution(ruby).build(r)
         graph["observations"] = r.get("observations") or []
+        if ruby is not None or "notifications" in r or "callbacks" in r:
+            graph["callbacks"] = r.get("callbacks")
+            graph["notifications"] = r.get("notifications")
+            statements = sum(e["phase"] == "mysql" for e in r["events"] or [])
+            if not complete_rails(r, statements, 0):
+                graph["limits"]["incomplete_rails"] = 1
         graph["calls"] = [
             {k: event[k] for k in ("phase", "text", "file", "line") if k in event}
             for event in r["events"] or []
@@ -150,6 +157,12 @@ def details(graph):
         "limits": graph["limits"],
         "observations": graph.get("observations", []),
         "calls": graph.get("calls", []),
+        **({"callbacks": graph["callbacks"]} if "callbacks" in graph else {}),
+        **(
+            {"notifications": graph["notifications"]}
+            if "notifications" in graph
+            else {}
+        ),
         "edge_counts": dict(Counter(e["kind"] for e in graph["edges"])),
         "service_counts": dict(
             Counter(kind for n in nodes for kind in n.get("effects", []))
@@ -202,6 +215,8 @@ def compare_executions(a, b, probe_query=None):
         )
         if incomplete:
             row.update(result="unknown", reason="incomplete execution")
+        if any("incomplete_rails" in graph["limits"] for graph in pair):
+            row.update(result="unknown", reason="unverified Rails callbacks or effects")
         if probe_query is not None:
             row["query"] = {
                 "key": probe_query,

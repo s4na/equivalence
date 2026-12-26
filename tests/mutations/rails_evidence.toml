@@ -1,0 +1,9 @@
+tests = ["test_rails_evidence"]
+mutations = [
+    ['effects', 'rails_evidence', 'trust false effect classifications', 'or event["family"] != _DIAGNOSTICS.get(event["name"])', 'or False'],
+    ['effects', 'rails_evidence', 'ignore failed events', 'or event.get("failed") is not False', 'or False'],
+    ['effects', 'rails_evidence', 'ignore effects', 'or event.get("effect") is not False', 'or False'],
+    ['dispatch', 'rails_evidence', 'trust an incomplete stream', 'or capture.get("complete") is not True', 'or False'],
+    ['dispatch', 'rails_evidence', 'allow out of order markers', 'before[i] <= pos <= count', '0 <= pos <= count'],
+    ['dispatch', 'rails_evidence', 'allow missing publications', 'before[i] <= pos <= count', 'before[i] <= pos'],
+]

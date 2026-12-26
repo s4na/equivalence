@@ -7,6 +7,7 @@ from . import batches, checkpoints, races, snapshots
 from . import contracts as acceptance
 from .contract_result import aggregate
 from .model import require
+from .rails_evidence import gaps as rails_gaps
 from .runtime import observation_key
 
 LAYERS = ("params", "redis", "search", "mysql", "assembly", "links", "http")
@@ -492,6 +493,14 @@ def compare_case(left, right, *, required=()):
                 paths = []
         layers[layer] = _verdict(paths, reasons)
 
+    diagnostics = {}
+    gaps = []
+    for side, capture in (("left", left), ("right", right)):
+        if "rails" in capture:
+            diagnostics[side] = capture["rails"]
+            gaps.extend(f"{side}: {gap}" for gap in rails_gaps(capture))
+    if gaps:
+        layers["rails"] = _verdict([], gaps)
     results = {row["result"] for row in layers.values()}
     result = (
         "different"
@@ -503,6 +512,7 @@ def compare_case(left, right, *, required=()):
     return {
         "result": result,
         "layers": layers,
+        **({"rails": diagnostics} if diagnostics else {}),
         "impact": _impact(layers, left, right),
         "gaps": [name for name, layer in layers.items() if layer.get("reasons")],
         "not_recorded": absent,

@@ -1,0 +1,51 @@
+{
+  "action_controller": [
+    "start_processing",
+    "process_action",
+    "redirect_to",
+    "halted_callback",
+    "unpermitted_parameters",
+    "rate_limit",
+    "rescue_from_callback",
+    "browser_block",
+    "open_redirect",
+    "unsafe_redirect",
+    "read_fragment",
+    "exist_fragment?"
+  ],
+  "action_dispatch": [
+    "request",
+    "process_middleware",
+    "redirect"
+  ],
+  "action_view": [
+    "render_template",
+    "render_partial",
+    "render_collection",
+    "render_layout",
+    "!compile_template",
+    "!render_template"
+  ],
+  "active_record": [
+    "sql",
+    "instantiation",
+    "transaction",
+    "start_transaction",
+    "strict_loading_violation",
+    "deprecated_association"
+  ],
+  "active_support": [
+    "cache_read",
+    "cache_read_multi",
+    "cache_generate",
+    "cache_fetch_hit",
+    "cache_exist?",
+    "message_serializer_fallback"
+  ],
+  "rails": [
+    "deprecation"
+  ],
+  "railties": [
+    "load_config_initializer"
+  ]
+}
