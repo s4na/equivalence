@@ -38,7 +38,7 @@ ALL_LAYERS = LAYERS + EVIDENCE + ("races",)
 def _layers(left, right, required=()):
     required = set(required)
     for record in (left, right):
-        if record.get("profile") == races.PROFILE:
+        if record.get("profile") in (races.PROFILE, races.SERVICE_PROFILE):
             required.add("races")
             continue
         if "profile" in record:
@@ -298,7 +298,9 @@ def compare_case(left, right, *, required=()):
         )
     names = _layers(left, right, required)
     racing = any(
-        "scenario" in row or "races" in row or row.get("profile") == races.PROFILE
+        "scenario" in row
+        or "races" in row
+        or row.get("profile") in (races.PROFILE, races.SERVICE_PROFILE)
         for row in (left, right)
     )
     absent = (
@@ -329,19 +331,26 @@ def compare_case(left, right, *, required=()):
         paths = list(changes(left["serial"], right["serial"], "/serial"))
         if left["result"] != right["result"]:
             paths.append("/result")
-        if not paths and left["result"] == "conflict":
-            return unknown("a conflict was observed on both sides")
-        missing = [layer for layer in required if layer != "races"]
         layers = {"races": _verdict(paths, [])}
+        for name in left["scenario"].get("targets", {}):
+            a, b = (races.service_view(row, name) for row in (left, right))
+            if observation_key(a["serial"][0]["state"]["before"]) != observation_key(
+                b["serial"][0]["state"]["before"]
+            ):
+                return unknown("different starting service data")
+            layers[name] = _verdict(list(changes(a, b)), [])
+        if not paths and left["result"] == "conflict":
+            layers["races"] = _verdict([], ["a conflict was observed on both sides"])
+        missing = [layer for layer in required if layer not in layers]
         for name in missing:
             layers[name] = _verdict([], ["unavailable for concurrency trials"])
         impact = _impact(layers, left, right)
         return {
-            "result": "different" if paths else impact,
+            "result": "different" if impact == "behavior" else impact,
             "impact": impact,
             "layers": layers,
             "gaps": missing,
-            "not_recorded": absent,
+            "not_recorded": missing,
         }
 
     is_batch = any(

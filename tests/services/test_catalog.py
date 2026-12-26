@@ -281,20 +281,22 @@ class Catalog(unittest.TestCase):
                 if layer != "response":
                     self.assertEqual(row["layers"]["response"]["result"], "match")
 
-    def record_request(self, spec, driver, argument, *, timeline=False):
-        services = self.services
-        script = Path(__file__).with_name(driver)
-        database = shlex.join(
+    def database_command(self):
+        return shlex.join(
             [
                 "docker",
                 "exec",
                 "-i",
-                services.mysql_id,
+                self.services.mysql_id,
                 "sh",
                 "-ec",
                 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -ureader -BNr demo',
             ]
         )
+
+    def record_request(self, spec, driver, argument, *, timeline=False):
+        services = self.services
+        script = Path(__file__).with_name(driver)
         with patch.dict(os.environ, CATALOG_PASSWORD=services.key):
             return record_cases(
                 {"case": spec},
@@ -306,7 +308,7 @@ class Catalog(unittest.TestCase):
                         str(services.mysql_port),
                     ]
                 ),
-                database,
+                self.database_command(),
                 redis_port=services.redis_port,
                 search_port=services.port,
                 timeline=timeline,
@@ -320,6 +322,136 @@ class Catalog(unittest.TestCase):
             root,
             timeline=timeline,
         )
+
+    def test_concurrent_service_updates(self):
+        services = self.services
+        services.http("PUT", "/totals", {"settings": {"number_of_replicas": 0}})
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cases = directory / "cases.json"
+        job = {"kind": "increment", "args": {}}
+        cases.write_text(
+            json.dumps({"add": {"jobs": [job, job], "checkpoints": ["read"]}})
+        )
+        driver = [sys.executable, str(Path(__file__).with_name("race_driver.py"))]
+        cache, search = str(services.redis_port), str(services.port)
+
+        def run(*args, expected):
+            process = subprocess.run(
+                ["equiv", *args],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            self.assertEqual(
+                process.returncode, expected, process.stdout + process.stderr
+            )
+
+        def capture(
+            name, *stale, layers=("redis", "search"), database=False, retry=False
+        ):
+            output = directory / f"{name}.json"
+            options = []
+            if "redis" in layers:
+                options.extend(["--redis-port", cache, "--redis-key", "tally"])
+            if "search" in layers:
+                options.extend(["--search-port", search, "--search-doc", "totals/1"])
+            if database:
+                options.extend(["--database", self.database_command()])
+            db = str(services.mysql_port) if database else "-"
+            run(
+                "races",
+                "--cases",
+                cases,
+                "--driver",
+                shlex.join(
+                    [*driver, "increment", db, *(["retry"] if retry else stale)]
+                ),
+                "--reset",
+                shlex.join(
+                    [
+                        *driver,
+                        "reset",
+                        cache if "redis" in layers else "-",
+                        search if "search" in layers else "-",
+                    ]
+                ),
+                *options,
+                "--out",
+                output,
+                expected=1 if stale else 0,
+            )
+            row = json.loads(output.read_text())["add"]
+            self.assertEqual(row["result"], "conflict" if stale else "consistent")
+            for mode, count in (("serial", 4), ("parallel", 2)):
+                self.assertEqual(len(row[mode]), count)
+                lost = stale if mode == "parallel" else ()
+                for trial in row[mode]:
+                    states = trial["services"]
+                    self.assertEqual(set(states), set(layers))
+                    if "redis" in layers:
+                        self.assertEqual(
+                            states["redis"]["after"]["tally"],
+                            "1" if "redis" in lost else "2",
+                        )
+                    if "search" in layers:
+                        self.assertEqual(
+                            states["search"]["after"]["totals/1"],
+                            {"total": 1 if "search" in lost else 2},
+                        )
+                    if database:
+                        for event in trial["events"]:
+                            self.assertEqual(len(event["mysql"]["statements"]), 1)
+                    if retry:
+                        calls = [
+                            op
+                            for event in trial["events"]
+                            for op in event["services"]["search"]
+                        ]
+                        parallel = mode == "parallel"
+                        self.assertEqual(
+                            sum(op["status"] == 409 for op in calls), int(parallel)
+                        )
+                        self.assertEqual(
+                            sorted(e["attempts"] for e in trial["events"]),
+                            [1, 2] if parallel else [1, 1],
+                        )
+            self.assertEqual(len(row["conflicts"]), 2 if stale else 0)
+            for conflict in row["conflicts"]:
+                self.assertEqual(len(conflict["excluded"]), 2)
+                for control in conflict["excluded"]:
+                    self.assertEqual(
+                        {
+                            p.split("/")[2]
+                            for p in control["paths"]
+                            if p.startswith("/services/")
+                        },
+                        set(stale),
+                    )
+            self.assertEqual(services.cache.get("tally"), b"0")
+            self.assertEqual(
+                services.http("GET", "/totals/_doc/1")["_source"], {"total": 0}
+            )
+            return output
+
+        baseline = capture("baseline")
+        capture("optimistic", layers=("search",), retry=True)
+        for stale in ((), ("redis",), ("search",), ("redis", "search")):
+            with self.subTest(stale=stale):
+                actual = capture("candidate" + "".join(stale), *stale)
+                run(
+                    "flows",
+                    "--left",
+                    baseline,
+                    "--right",
+                    actual,
+                    expected=1 if stale else 0,
+                )
+        for layer in ("redis", "search"):
+            with self.subTest(layer=layer):
+                capture(layer, layer, layers=(layer,))
+        with patch.dict(os.environ, CATALOG_PASSWORD=services.key):
+            capture("mixed", "redis", database=True)
 
     def test_cache_invalidation_before_commit(self):
         def record(phase):

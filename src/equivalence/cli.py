@@ -16,6 +16,7 @@ from .generate import generate
 from .graphs import graphs
 from .inventory import inventory
 from .parallel import run_cases
+from .races import service_view
 from .rails_report import source_html, source_report
 from .recording import read_json, record_cases
 from .runtime import load_observations, observations, pixels, replay
@@ -150,7 +151,10 @@ def flow_details(rows, pair):
             parts.append(
                 f'<details{opened}><summary class="{status}">{escape(key)} · {status}</summary>'
             )
-            if key == "races":
+            if "scenario" in a and key in ("redis", "search") and status != "unknown":
+                for title, record in (("Left", a), ("Right", b)):
+                    parts.append(f"<b>{title}</b>" + show(service_view(record, key)))
+            elif key == "races":
                 for title, record in (("Left", a), ("Right", b)):
                     parts.append(f"<b>{title}</b>" + show(record))
             elif key == "timeline" and status != "unknown":
@@ -355,7 +359,7 @@ def main(argv=None):
     record.add_argument("--out", type=Path, required=True)
     races = commands.add_parser(
         "races",
-        help="test concurrent jobs against serial controls in a disposable MySQL fixture",
+        help="test concurrent jobs on disposable MySQL, Redis and OpenSearch fixtures",
     )
     races.add_argument(
         "--cases", type=Path, required=True, help="named job groups and checkpoints"
@@ -363,8 +367,23 @@ def main(argv=None):
     races.add_argument(
         "--driver", required=True, help="trusted checkpoint-aware job command"
     )
+    races.add_argument("--database", help="MySQL CLI command with -BNr and a database")
+    races.add_argument("--redis-port", type=int, help="isolated loopback Redis port")
     races.add_argument(
-        "--database", required=True, help="MySQL CLI command with -BNr and a database"
+        "--redis-key",
+        action="append",
+        default=[],
+        help="Redis DB 0 key to observe (repeatable)",
+    )
+    races.add_argument(
+        "--search-port", type=int, help="isolated loopback OpenSearch port"
+    )
+    races.add_argument(
+        "--search-doc",
+        action="append",
+        default=[],
+        metavar="INDEX/ID",
+        help="document to observe (repeatable)",
     )
     races.add_argument(
         "--reset",
@@ -476,6 +495,10 @@ def main(argv=None):
                 args.database,
                 args.reset,
                 timeout=args.job_timeout,
+                redis_port=args.redis_port,
+                redis_keys=args.redis_key,
+                search_port=args.search_port,
+                search_docs=args.search_doc,
             )
             output(args.out, json.dumps(records, indent=2, allow_nan=False) + "\n")
             for name, row in records.items():

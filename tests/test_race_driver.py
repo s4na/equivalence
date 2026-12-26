@@ -116,8 +116,10 @@ class DriverTest(unittest.TestCase):
             if self.resets == 2 and finished:
                 self.total = 12
 
-        row = self.run_case(reset=drift)
+        dispatches = []
+        row = self.run_case(lambda _: dispatches.append(self.resets), reset=drift)
         self.assertEqual(row["result"], "unknown")
+        self.assertEqual(set(dispatches), {1})
         self.assertEqual(len(row["serial"]), 1)
         self.assertEqual(self.resets, 3)
 

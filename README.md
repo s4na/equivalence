@@ -355,7 +355,7 @@ boundary cases, then alter the price, limit, error status and error body in
 temporary copies. Each counterexample must reproduce on both request stacks.
 They also check a Ruby runtime override and an unsupported Go side effect.
 
-`make mutations` runs the [Rails, batch, concurrency and arithmetic suites](tests/mutations) on a clean
+`make mutations` runs the [Rails, batch, concurrency, service and arithmetic suites](tests/mutations) on a clean
 copy, then changes one expression per run. CI requires an assertion failure
 for every listed change. A stale mutation site, crash, skip or timeout fails
 the check. These cases cover selected regressions.
@@ -371,8 +371,16 @@ The CLI runs without Lean. The checks cover
 - [Division and remainder](proofs/Division.lean) with Ruby's floor division
   and Go's truncation toward zero. CI applies the general lemmas to the
   generated expressions for divisors 1, −1, 3 and −3 and any integer dividend.
+- [Interval bounds](proofs/Bounds.lean) for addition, subtraction and
+  multiplication. CI checks generated expressions both within the signed
+  range and across overflow boundaries at each supported width.
+- The [joint outcome criterion](proofs/JointOutcome.lean). Given complete
+  observations, a trial conflicts exactly when every serial order disagrees
+  on at least one observation. CI also checks that the recorder generates
+  every permutation twice for two and three jobs.
 
-The proofs do not cover parsing, concurrency or whole applications.
+The proofs assume correct observations. Parsing, driver behavior, scheduling
+and whole applications remain outside the model.
 
 When you change a README, update its English and Japanese versions in
 the same PR. GitHub Actions checks the root and `demo/` pairs separately,
@@ -662,7 +670,7 @@ counter before either writes. Two increments should add two even if the
 read values coincide. See the [Rails](tests/probes/probe.rb) and
 [Go](tests/probes/main.go) drivers and the [lost update test](tests/probes/check.py).
 
-**Use only disposable MySQL fixtures with no other writers.** Supply trusted
+**Use only disposable fixtures with no other writers.** Supply trusted
 drivers and reset commands. Each reset runs before every trial and once
 after each case. It must restore all rows and any relevant sequences.
 Keep time, random values and other external inputs deterministic.
@@ -680,18 +688,44 @@ equiv races --cases races.json --driver ./right-driver \
 equiv flows --left left-races.json --right right-races.json --html races.html
 ```
 
+You can use MySQL, Redis and OpenSearch individually or together. For a
+counter stored in two services, use the same case with a driver and reset
+command that handle both stores.
+
+```sh
+equiv races --cases races.json --driver ./counter-driver --reset ./reset-counters \
+  --redis-port 16379 --redis-key tally --search-port 19200 --search-doc totals/1 \
+  --out counters.json
+```
+
+- Use separate unauthenticated loopback ports. Each process must use its
+  own `EQUIV_REDIS_URL` and `EQUIV_SEARCH_URL` relays. Reset the fixtures
+  directly. The recorder independently reads each target before and after
+  every trial. See the [service driver](tests/services/race_driver.py).
+- Repeat each target option for up to 64 names per service. Use Redis DB 0
+  without expiration (strings, hashes, lists, sets or sorted sets). Specify
+  OpenSearch documents as `index/id` in existing indices. The recorder checks
+  real-time `_source` values or confirmed absence. It accepts single-document
+  `_doc` operations and `POST _update`. Conditional writes must use the version
+  read by that job. Bulk operations and search visibility are outside the test.
+- Each trial must cover all named targets. A changing value needs an observed
+  write. Gaps or unsupported calls prevent a `consistent` verdict.
+
 Each of 2 or 3 jobs runs in a fresh process using the job message above.
 At each shared checkpoint (1–16 distinct names, in order), flush a line
 such as `{"token":"t","id":"j","checkpoint":"read"}` and wait. Once all
 workers reach that point, each receives a line such as
 `{"token":"u","id":"j","resume":"read"}`. Echo the **new token** on
 the next checkpoint or completion. A completion must include a `result`
-(explicit `null` is allowed), a nonempty SQL trace and `jobs: []`.
+(explicit `null` is allowed), a SQL trace and `jobs: []`. Use `sql: []` when
+the job only calls the relays. Each job must perform observable work.
 The default `--job-timeout` is 90 seconds per exchange or reset.
 
 The recorder runs every serial order twice, then runs the jobs concurrently
-2–20 times (`trials`, default 2). It compares the net database change and
-each job's status and result in input order against a single serial run.
+2–20 times (`trials`, default 2). The net MySQL change, final Redis and
+OpenSearch values and each job's status and result in input order must fit
+**one serial order**. If only A then B explains Redis and only B then A
+explains OpenSearch, the trial conflicts.
 The report retains SQL and retry counts. A successful retry alone is legal.
 
 - `consistent` (exit 0) means every observed outcome fits a serial order.
@@ -701,9 +735,10 @@ The report retains SQL and retry counts. A successful retry alone is legal.
   without a witnessed conflict. A blocked checkpoint alone proves nothing.
 
 `flows` compares the serial traces and verdicts under the `races` layer.
-Two identical conflicts cannot pass. Coverage is limited to the supplied
-checkpoints, MySQL rows and job results. Live queue scheduling, child jobs,
-Redis and OpenSearch effects are outside these trials.
+Use `--require-layer redis` or `--require-layer search` to require the
+corresponding service observations. Two identical conflicts cannot pass.
+Coverage is limited to the selected targets, job results and schedules
+observed at the checkpoints. Live queue scheduling and child jobs are excluded.
 
 ## Follow a request through both applications
 

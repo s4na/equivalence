@@ -10,4 +10,10 @@ mutations = [
     ['overflow', 'model', 'skip wrapping the minimum divided by minus one', 'if limit > hi:', 'if False:'],
     ['overflow', 'model', 'miss the first value above the upper limit', 'bounds[1] > hi:', 'bounds[1] > hi + 1:'],
     ['overflow', 'model', 'miss the first value below the lower limit', 'bounds[0] < lo or', 'bounds[0] < lo - 1 or'],
+    ['interval', 'model', 'ignore the left upper endpoint', 'for left in a.bounds:', 'for left in a.bounds[:1]:'],
+    ['interval', 'model', 'ignore the right lower endpoint', 'for right in b.bounds:', 'for right in b.bounds[1:]:'],
+    ['interval', 'model', 'discard opposite corners', 'limits.append({', 'if (left == a.bounds[0]) == (right == b.bounds[0]): limits.append({'],
+    ['interval', 'model', 'reverse the operands for subtraction bounds', '"-": left - right', '"-": right - left'],
+    ['interval', 'model', 'widen the range at the exact signed minimum', 'bounds[0] < lo or', 'bounds[0] <= lo or'],
+    ['interval', 'model', 'widen the range at the exact signed maximum', 'bounds[1] > hi:', 'bounds[1] >= hi:'],
 ]
