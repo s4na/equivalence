@@ -119,7 +119,7 @@ def flow_details(rows, pair):
             + "</pre>"
         )
 
-    parts = [variation_table(rows, pair), "<h2>Request details</h2>"]
+    parts = [variation_table(rows, pair), "<h2>Execution details</h2>"]
     for index, row in enumerate(rows):
         case = row["case"]
         a, b = (side.get(case, {}) for side in pair)
@@ -134,12 +134,12 @@ def flow_details(rows, pair):
         ):
             if names:
                 parts.append(f"<p>{title} · {escape(', '.join(names))}</p>")
-        parts.append(show(a.get("request")))
+        parts.append(show(a.get("batch", a.get("request"))))
         if "variation" in row:
             parts.append("<b>Changes from the baseline in each application</b>")
             parts.append(show(row["variation"]))
         if "reason" in row:
-            parts.append(escape(row["reason"]) + show(b.get("request")))
+            parts.append(escape(row["reason"]) + show(b.get("batch", b.get("request"))))
         for key, layer in row["layers"].items():
             status = layer["result"]
             opened = "" if status == "match" else " open"
@@ -284,8 +284,10 @@ def main(argv=None):
     record = commands.add_parser(
         "record", help="run a trusted test driver against an isolated MySQL fixture"
     )
-    record.add_argument(
-        "--requests", type=Path, required=True, help="JSON object of named requests"
+    inputs = record.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--requests", type=Path, help="JSON object of named requests")
+    inputs.add_argument(
+        "--batches", type=Path, help="JSON object of standalone jobs with kind and args"
     )
     record.add_argument("--driver", required=True, help="line-oriented test command")
     record.add_argument(
@@ -369,7 +371,7 @@ def main(argv=None):
                 help="score observations against independent per-case layer labels",
             )
             cmd.add_argument(
-                "--baseline", help="show changes from a named request on each side"
+                "--baseline", help="show changes from a named case on each side"
             )
         if mode == "graphs":
             cmd.add_argument("--endpoint", action="append", default=[])
@@ -439,7 +441,9 @@ def main(argv=None):
         if args.mode == "record":
             if os.path.lexists(args.out):
                 raise Unsupported("choose a new output file")
-            cases = read_json(args.requests.read_text(encoding="utf-8"))
+            cases = read_json(
+                (args.requests or args.batches).read_text(encoding="utf-8")
+            )
             records = record_cases(
                 cases,
                 args.driver,
@@ -455,6 +459,7 @@ def main(argv=None):
                 columns=args.column,
                 max_trials=args.max_trials,
                 required_paths=args.require_source,
+                standalone=args.batches is not None,
             )
             output(args.out, json.dumps(records, indent=2, allow_nan=False) + "\n")
             return 2 if any(row["issues"] for row in records.values()) else 0
