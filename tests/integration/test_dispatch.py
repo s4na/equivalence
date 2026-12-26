@@ -7,7 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from equivalence.dispatch import reconcile_dispatch
 from equivalence.follow import follow
+from equivalence.rails_surface import rails_surface
 
 APPS = Path(__file__).resolve().parents[1] / "apps"
 CONTROLLER = """
@@ -32,6 +34,26 @@ end
 
 
 class LiveDispatch(unittest.TestCase):
+    def test_joined_thread_cannot_silently_clear_a_shared_site(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = shutil.copytree(APPS / "rails", Path(folder) / "rails")
+            controller = root / "app/controllers/quotes_controller.rb"
+            controller.write_text(
+                CONTROLLER.replace(
+                    "value = public_send(chosen, count)",
+                    """invoke = ->(method) { public_send(method, count) }
+    value = invoke.call(chosen)
+    Thread.new { invoke.call(:second_price) }.value""",
+                )
+            )
+            report, _, _ = follow(root, APPS / "go", ["/quotes/:units"], values=["2"])
+            self.assertEqual(report["http_counts"], {"match": 1})
+            trace = report["endpoints"][0]["execution"][0]["dispatch"]
+            self.assertIn("cross_thread", trace["gaps"])
+            summary = reconcile_dispatch(rails_surface(root), report)["dispatch"]
+            self.assertEqual(summary["observed"], 0)
+            self.assertEqual(summary["unresolved"], 3)
+
     def test_source_identity_and_multiple_targets(self):
         with tempfile.TemporaryDirectory() as folder:
             root = shutil.copytree(APPS / "rails", Path(folder) / "rails")

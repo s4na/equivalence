@@ -27,6 +27,15 @@ module Equivalence
       @pending = [site, receiver, value]
     end
 
+    def forwarding(point)
+      site, node = site_at(point.path, point.lineno)
+      return unless site && site[:signal] == 'public_send'
+
+      argument = node.arguments&.arguments&.first
+      literal = argument.unescaped if argument.is_a?(Prism::SymbolNode) || argument.is_a?(Prism::StringNode)
+      @pending = [site, point.self, literal]
+    end
+
     def object_class(value)
       Kernel.instance_method(:class).bind_call(value)
     end
@@ -91,12 +100,15 @@ module Equivalence
         location = caller_locations(2, 1).first if recorder.lookup?(event)
         recorder.observe(event, location)
       end
-      result = trace.enable(target_thread: Thread.current, &)
+      # A block without an explicit target can trace only the current thread.
+      # Watch every thread for gaps, but attribute calls only to the owner.
+      result = trace.enable(target_thread: nil, &)
       [result, recorder.report]
     end
 
     def initialize(root)
       @sites = DispatchSites.new(root)
+      @thread = Thread.current
       @fiber = Fiber.current
       @events = []
       @gaps = {}
@@ -112,7 +124,7 @@ module Equivalence
     end
 
     def observe(point, location)
-      return foreign(point) unless @fiber.equal?(Fiber.current)
+      return foreign(point, location) unless @fiber.equal?(Fiber.current)
 
       target(point) if @pending
       generated_block(point) if @generated
@@ -127,8 +139,11 @@ module Equivalence
 
     private
 
-    def foreign(point)
-      gap('cross_fiber') if @sites.at(point.path, point.lineno)
+    def foreign(point, location)
+      return unless @sites.at(point.path, point.lineno) ||
+                    (location && @sites.at(location.absolute_path, location.lineno))
+
+      gap(@thread.equal?(Thread.current) ? 'cross_fiber' : 'cross_thread')
     end
 
     def visit(point)
@@ -176,15 +191,6 @@ module Equivalence
       return unless point.event == :b_call && point.callee_id == name && point.lineno == site[:line]
 
       record(site, receiver, name.to_s, owner)
-    end
-
-    def forwarding(point)
-      site, node = site_at(point.path, point.lineno)
-      return unless site && site[:signal] == 'public_send'
-
-      argument = node.arguments&.arguments&.first
-      literal = argument.unescaped if argument.is_a?(Prism::SymbolNode) || argument.is_a?(Prism::StringNode)
-      @pending = [site, point.self, literal]
     end
 
     def constant(point, path, line)

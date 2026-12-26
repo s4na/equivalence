@@ -49,7 +49,9 @@ methods defined with `define_method` or `define_singleton_method`, `const_get`,
 `constantize` and `safe_constantize`. A trace needs a unique location, matching
 signal and file digest. Keep sources unchanged while loading and tracing.
 Unvisited sites, ambiguous lines, stale traces and runtime code evaluation
-leave gaps (exit 2). An observation covers only the inputs exercised.
+leave gaps (exit 2). A dynamic site seen on a different thread or fiber
+also leaves the trace incomplete. Wait for all work to finish inside the
+capture. An observation covers only the inputs exercised.
 
 ## Observe one operation
 

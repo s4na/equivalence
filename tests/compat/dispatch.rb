@@ -59,13 +59,17 @@ def check_conversion(root, example)
   raise 'Credited conversion as target' if evidence[:complete] || evidence[:events].any?
 end
 
+def check_receivers(evidence, expected)
+  receivers = evidence[:events].map { |event| event[:receiver] }
+  raise "Unexpected receivers #{receivers}" unless receivers == expected
+end
+
 def check_owners(root, example)
   _, evidence = Equivalence::DispatchTrace.capture(root:) do
     example.select_price(Object.new.extend(BluePrice))
     example.select_price(Object.new.extend(GreenPrice))
   end
-  receivers = evidence[:events].map { |event| event[:receiver] }
-  raise 'Lost defining module' unless receivers == ['Object (BluePrice)', 'Object (GreenPrice)']
+  check_receivers(evidence, ['Object (BluePrice)', 'Object (GreenPrice)'])
 end
 
 def check_modified_source(root, example, path)
@@ -73,6 +77,17 @@ def check_modified_source(root, example, path)
   result, evidence = Equivalence::DispatchTrace.capture(root:) { example.literal }
   raise 'Changed loaded method' unless result == :ok
   raise 'Credited modified source' if evidence[:complete] || evidence[:events].any?
+end
+
+def check_foreign_dispatch(root, example)
+  result, evidence = Equivalence::DispatchTrace.capture(root:) do
+    example.select_price(Object.new.extend(BluePrice))
+    Thread.new { example.select_price(Object.new.extend(GreenPrice)) }.value
+  end
+  raise 'Changed child result' unless result == :green
+  raise 'Lost foreign dispatch' if evidence[:complete] || !evidence[:gaps].include?('cross_thread')
+
+  check_receivers(evidence, ['Object (BluePrice)'])
 end
 
 Dir.mktmpdir do |root|
@@ -101,5 +116,6 @@ Dir.mktmpdir do |root|
 
   check_conversion(root, DispatchExample.new)
   check_owners(root, DispatchExample.new)
+  check_foreign_dispatch(root, DispatchExample.new)
   check_modified_source(root, DispatchExample.new, path)
 end
