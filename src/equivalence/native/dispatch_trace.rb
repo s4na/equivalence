@@ -27,8 +27,8 @@ module Equivalence
       @pending = [site, receiver, value]
     end
 
-    def forwarding(point)
-      site, node = site_at(point.path, point.lineno)
+    def forwarding(point, path)
+      site, node = site_at(path, point.lineno)
       return unless site && site[:signal] == 'public_send'
 
       argument = node.arguments&.arguments&.first
@@ -97,8 +97,9 @@ module Equivalence
       root ||= Rails.root if defined?(Rails) && Rails.respond_to?(:root)
       recorder = new(root || Dir.pwd)
       trace = TracePoint.new(:line, :call, :return, :b_call, :c_call, :c_return) do |event|
+        path = DispatchSites.source(event.path)
         location = caller_locations(2, 1).first if recorder.lookup?(event)
-        recorder.observe(event, location)
+        recorder.observe(event, path, location)
       end
       # A block without an explicit target can trace only the current thread.
       # Watch every thread for gaps, but attribute calls only to the owner.
@@ -123,15 +124,15 @@ module Equivalence
       point.event == :return && %i[constantize safe_constantize].include?(point.method_id)
     end
 
-    def observe(point, location)
-      return foreign(point, location) unless @fiber.equal?(Fiber.current)
+    def observe(point, path, location)
+      return foreign(point, path, location) unless @fiber.equal?(Fiber.current)
 
       target(point) if @pending
       generated_block(point) if @generated
       if location
-        constant(point, location.absolute_path, location.lineno)
+        constant(point, location.absolute_path || location.path, location.lineno)
       else
-        visit(point)
+        visit(point, path)
       end
     rescue StandardError
       gap('unreadable_dispatch')
@@ -139,19 +140,19 @@ module Equivalence
 
     private
 
-    def foreign(point, location)
-      return unless @sites.at(point.path, point.lineno) ||
-                    (location && @sites.at(location.absolute_path, location.lineno))
+    def foreign(point, path, location)
+      return unless @sites.at(path, point.lineno) ||
+                    (location && @sites.at(location.absolute_path || location.path, location.lineno))
 
       gap(@thread.equal?(Thread.current) ? 'cross_fiber' : 'cross_thread')
     end
 
-    def visit(point)
+    def visit(point, path)
       case point.event
-      when :line then executed(point)
-      when :call then generated(point)
-      when :c_call then forwarding(point) if point.method_id == :public_send
-      when :c_return then constant(point, point.path, point.lineno) if point.method_id == :const_get
+      when :line then executed(point, path)
+      when :call then generated(point, path)
+      when :c_call then forwarding(point, path) if point.method_id == :public_send
+      when :c_return then constant(point, path, point.lineno) if point.method_id == :const_get
       end
     end
 
@@ -162,8 +163,8 @@ module Equivalence
       found
     end
 
-    def executed(point)
-      site, node = site_at(point.path, point.lineno)
+    def executed(point, path)
+      site, node = site_at(path, point.lineno)
       return unless site
 
       case site[:signal]
@@ -172,8 +173,8 @@ module Equivalence
       end
     end
 
-    def generated(point)
-      site, node = site_at(point.path, point.lineno)
+    def generated(point, path)
+      site, node = site_at(path, point.lineno)
       return unless site
 
       if site[:signal] == 'method_missing' && point.method_id == :method_missing

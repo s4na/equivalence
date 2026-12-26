@@ -79,6 +79,19 @@ def check_modified_source(root, example, path)
   raise 'Credited modified source' if evidence[:complete] || evidence[:events].any?
 end
 
+def check_relative_load(root)
+  absolute = DispatchExample.new.method(:select_price)
+  Dir.chdir(root) { load 'app/selector.rb' }
+  # The load directory is no longer the current directory during capture.
+  _, evidence = Equivalence::DispatchTrace.capture(root:) do
+    absolute.call(Object.new.extend(BluePrice))
+    DispatchExample.new.select_price(Object.new.extend(GreenPrice))
+  end
+  raise 'Relative source was lost' unless evidence[:complete]
+
+  check_receivers(evidence, ['Object (BluePrice)', 'Object (GreenPrice)'])
+end
+
 def check_foreign_dispatch(root, example)
   result, evidence = Equivalence::DispatchTrace.capture(root:) do
     example.select_price(Object.new.extend(BluePrice))
@@ -117,5 +130,6 @@ Dir.mktmpdir do |root|
   check_conversion(root, DispatchExample.new)
   check_owners(root, DispatchExample.new)
   check_foreign_dispatch(root, DispatchExample.new)
+  check_relative_load(root)
   check_modified_source(root, DispatchExample.new, path)
 end

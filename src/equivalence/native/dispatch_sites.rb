@@ -22,13 +22,29 @@ module Equivalence
       @bytes = 0
     end
 
+    def self.relative?(path)
+      path&.end_with?('.rb') && !path.start_with?('/')
+    end
+
+    # Use the VM's load-time path, never a guess based on a later Dir.pwd.
+    def self.source(path)
+      return path unless relative?(path)
+
+      # Skip this helper and the TracePoint callback to reach the event.
+      frame = caller_locations(2, 1).first
+      return path unless frame && frame.path == path
+
+      frame.absolute_path || path
+    end
+
     def at(path, line)
+      return :unknown if DispatchSites.relative?(path)
       return unless path&.start_with?(@root, @alias) && path.end_with?('.rb')
 
       file = path.delete_prefix(@root).delete_prefix(@alias)
       return unless file.start_with?('app/', 'lib/', 'config/', 'engines/', 'plugins/')
 
-      index = @files[path] ||= parse(@root + file, file)
+      index = @files[file] ||= parse(@root + file, file)
       index[line]
     end
 
