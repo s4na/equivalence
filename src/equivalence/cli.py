@@ -27,10 +27,20 @@ def graph_details(item):
     parts = []
     if "execution" in item:
         parts.append(
-            "<p>HTTP changes · "
+            "<p>HTTP · "
+            + escape(item.get("http_result", "unknown"))
+            + " · changes · "
             + escape(", ".join(item["http_changes"]) or "none")
             + "</p>"
         )
+        if "query" in item:
+            parts.append(
+                "<p>Parameter reads · "
+                + escape(item["query"]["key"])
+                + " · "
+                + escape(item["query"]["reads"])
+                + "</p>"
+            )
         for side, summary in zip(("Rails", "Go"), item["execution"], strict=True):
             parts.append(
                 "<details><summary>"
@@ -253,6 +263,11 @@ def main(argv=None):
         run.add_argument("--" + key, required=True, type=Path)
     run.add_argument("--endpoint", action="append", required=True)
     run.add_argument("--value", action="append", default=[])
+    run.add_argument(
+        "--probe-query",
+        metavar="KEY",
+        help="exercise missing, repeated and malformed decimal query inputs",
+    )
     for key in (
         "rails-command",
         "rails-example",
@@ -584,6 +599,7 @@ def main(argv=None):
                 args.right,
                 args.endpoint,
                 values=args.value,
+                probe_query=args.probe_query,
                 rails_command=args.rails_command,
                 rails_example=args.rails_example,
                 go_command=args.go_command,
@@ -595,7 +611,15 @@ def main(argv=None):
                 output(args.out / (name + ".json"), json.dumps(doc, ensure_ascii=False))
             output(args.out / "index.html", report_html(report))
             for row in report["endpoints"]:
-                print(row["endpoint"], row["result"], "HTTP delta", row["http_changes"])
+                print(
+                    row["endpoint"],
+                    row["result"],
+                    "HTTP",
+                    row["http_result"],
+                    row["http_changes"],
+                )
+                if "query" in row:
+                    print("  reads", row["query"]["key"], row["query"]["reads"])
                 for side in row["execution"]:
                     print(
                         " ",

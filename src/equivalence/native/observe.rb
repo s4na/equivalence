@@ -6,18 +6,21 @@ require 'digest'
 require 'rack/mock'
 require File.expand_path('config/environment', Dir.pwd) unless defined?(Rails) && Rails.application&.initialized?
 
+require_relative 'input_observations'
 require_relative 'result_events'
 require_relative 'boundary_events'
 
 # A single synchronous test request. Object identities never leave this execution.
 class RequestTrace
   include BoundaryEvents
+  include InputObservations
 
   FILTER = /\A(sql\.active_record|cache_.*\.active_support|start_processing\.action_controller)\z/
 
   def initialize
     @root = "#{Rails.root}/"
     @events = []
+    @observations = []
     @partial = false
     @sources = {}
     @views = []
@@ -87,18 +90,18 @@ class RequestTrace
   end
 
   def visit(trace)
+    integer_conversion(trace) if trace.method_id == :to_i && %i[c_return return].include?(trace.event)
     return transformed(trace) if trace.event == :c_return
+    return raised(trace) if trace.event == :raise
 
-    file = trace.path.delete_prefix(@root)
-    return framework(trace) unless file.start_with?('app/', 'lib/') && file.end_with?('.rb')
-
-    application(trace, file)
+    file = application_source(trace.path)
+    file ? application(trace, file) : framework(trace)
   rescue StandardError
     @partial = true
   end
 
   def request(path)
-    trace = TracePoint.new(:call, :return, :line, :c_return) { |event| visit(event) }
+    trace = TracePoint.new(:call, :return, :line, :c_return, :raise) { |event| visit(event) }
     client = Rack::MockRequest.new(Rails.application)
     trace.enable(target_thread: Thread.current) { client.get(path, 'HTTP_HOST' => 'localhost') }
   end
@@ -115,7 +118,7 @@ class RequestTrace
     response = request(path)
     mark_views(response.body.b)
     { path: path, pattern: @pattern, status: response.status, location: response['Location'],
-      body: Base64.strict_encode64(response.body), events: @events, partial: @partial }
+      body: Base64.strict_encode64(response.body), events: @events, observations: @observations, partial: @partial }
   ensure
     ActiveSupport::Notifications.unsubscribe(token) if token
   end

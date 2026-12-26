@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"runtime"
@@ -24,13 +26,14 @@ type Event struct {
 	Vars  map[string]string `json:"vars,omitempty"`
 }
 type Record struct {
-	Path     string  `json:"path"`
-	Pattern  string  `json:"pattern"`
-	Status   int     `json:"status"`
-	Location string  `json:"location"`
-	Body     []byte  `json:"body"`
-	Events   []Event `json:"events"`
-	Partial  bool    `json:"partial"`
+	Path         string           `json:"path"`
+	Pattern      string           `json:"pattern"`
+	Status       int              `json:"status"`
+	Location     string           `json:"location"`
+	Body         []byte           `json:"body"`
+	Events       []Event          `json:"events"`
+	Observations []map[string]any `json:"observations,omitempty"`
+	Partial      bool             `json:"partial"`
 }
 
 var mu sync.Mutex
@@ -84,14 +87,22 @@ func stamp(v reflect.Value) string {
 	return ""
 }
 
+// Both streams belong to one synchronous request and share its recording budget.
+func recording() bool {
+	if active == nil {
+		return false
+	}
+	if len(active.Events)+len(active.Observations) >= 50000 || current() != owner {
+		active.Partial = true
+		return false
+	}
+	return true
+}
+
 func Mark(file string, line int, phase, code string, values ...any) {
 	mu.Lock()
 	defer mu.Unlock()
-	if active == nil {
-		return
-	}
-	if len(active.Events) >= 50000 || current() != owner {
-		active.Partial = true
+	if !recording() {
 		return
 	}
 	e := Event{File: file, Line: line, Phase: phase, Text: code, Vars: map[string]string{}}
@@ -117,6 +128,62 @@ func Observe[T any](kind string, value T) T {
 }
 
 func Leave() { Mark("", 0, "leave", "") }
+
+// Keep diagnostics out of the graph. Equal digests do not establish provenance.
+func observeInput(obs map[string]any) {
+	mu.Lock()
+	defer mu.Unlock()
+	if recording() {
+		if obs == nil {
+			active.Partial = true
+			return
+		}
+		active.Observations = append(active.Observations, obs)
+	}
+}
+
+type Query url.Values
+
+func (q Query) Get(key string) string {
+	value := url.Values(q).Get(key)
+	observeInput(map[string]any{"op": "read", "key": key, "value": stamp(reflect.ValueOf(value))})
+	return value
+}
+
+func converted[T int | int64 | bool](op, input string, value T, err error) (T, error) {
+	// Callers can use a saturated or zero result even when err is non-nil.
+	token := stamp(reflect.ValueOf(value))
+	if b, ok := any(value).(bool); ok {
+		token = "b:" + strconv.FormatBool(b)
+	}
+	obs := map[string]any{"op": op, "input": stamp(reflect.ValueOf(input)), "value": token, "error": nil}
+	switch {
+	case err == nil:
+	case errors.Is(err, strconv.ErrRange):
+		obs["error"] = "range"
+	case errors.Is(err, strconv.ErrSyntax):
+		obs["error"] = "syntax"
+	default:
+		// Invalid base or bit size is not a property of the input.
+		obs = nil
+	}
+	observeInput(obs)
+	return value, err
+}
+
+func Convert[T int | bool](op string, parse func(string) (T, error)) func(string) (T, error) {
+	return func(input string) (T, error) {
+		value, err := parse(input)
+		return converted(op, input, value, err)
+	}
+}
+
+func Integer(parse func(string, int, int) (int64, error)) func(string, int, int) (int64, error) {
+	return func(input string, base, bits int) (int64, error) {
+		value, err := parse(input, base, bits)
+		return converted("ParseInt", input, value, err)
+	}
+}
 
 type recorder struct {
 	*httptest.ResponseRecorder

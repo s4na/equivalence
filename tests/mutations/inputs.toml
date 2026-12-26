@@ -1,0 +1,10 @@
+tests = ["test_request_inputs"]
+mutations = [
+    ['domain', 'engine', 'accept an empty intersection', 'bounds[0] > bounds[1]', 'False'],
+    ['domain', 'engine', 'assume total guards', 'solver.check(z3.Not(complete))', 'z3.unsat'],
+    ['wire', 'follow', 'sort repeated values', 'for x in values)', 'for x in sorted(values))'],
+    ['wire', 'follow', 'omit blank values', '("",),', ''],
+    ['reads', 'follow', 'accept an unsupported value', 'or None in values', ''],
+    ['reads', 'follow', 'report ambiguous values as equal', 'return "unknown"', 'return "match"'],
+    ['http', 'follow', 'treat partial capture as a match', '"unknown" if incomplete else "match"', '"match"'],
+]

@@ -19,10 +19,12 @@ type edit struct {
 	s  string
 }
 type rewriter struct {
-	fs    *token.FileSet
-	path  string
-	src   []byte
-	edits []edit
+	fs      *token.FileSet
+	path    string
+	src     []byte
+	edits   []edit
+	imports map[string]string
+	rebound map[*ast.Object]bool
 }
 
 func (r *rewriter) offset(p token.Pos) int       { return r.fs.PositionFor(p, false).Offset }
@@ -73,6 +75,104 @@ func (r *rewriter) enter(body *ast.BlockStmt, params *ast.FieldList, name string
 	r.insert(body.Lbrace+1, "defer eqtrace.Leave();")
 }
 
+// Parse only direct imports and stable aliases. Parser objects distinguish
+// shadowed locals from identifiers that name imported packages.
+func (r *rewriter) inputs(tree *ast.File) {
+	r.imports = map[string]string{}
+	for _, spec := range tree.Imports {
+		path, _ := strconv.Unquote(spec.Path.Value)
+		name := filepath.Base(path)
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		r.imports[name] = path
+	}
+	r.rebound = map[*ast.Object]bool{}
+	rebind := func(x ast.Expr, decl ast.Node) {
+		if id, ok := ast.Unparen(x).(*ast.Ident); ok && id.Obj != nil && id.Obj.Decl != decl {
+			r.rebound[id.Obj] = true
+		}
+	}
+	ast.Inspect(tree, func(n ast.Node) bool {
+		switch s := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range s.Lhs {
+				rebind(lhs, s)
+			}
+		case *ast.RangeStmt:
+			rebind(s.Key, s)
+			rebind(s.Value, s)
+		case *ast.UnaryExpr:
+			if s.Op == token.AND {
+				rebind(s.X, nil)
+			}
+		}
+		return true
+	})
+}
+
+func (r *rewriter) imported(sel *ast.SelectorExpr, path string) bool {
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Obj == nil && r.imports[id.Name] == path
+}
+
+func (r *rewriter) queryValues(x ast.Expr) bool {
+	switch v := ast.Unparen(x).(type) {
+	case *ast.Ident:
+		if v.Obj == nil || r.rebound[v.Obj] {
+			return false
+		}
+		decl, ok := v.Obj.Decl.(*ast.AssignStmt)
+		return ok && len(decl.Lhs) == 1 && len(decl.Rhs) == 1 && r.queryValues(decl.Rhs[0])
+	case *ast.CallExpr:
+		query, ok := v.Fun.(*ast.SelectorExpr)
+		if !ok || query.Sel.Name != "Query" {
+			return false
+		}
+		field, ok := query.X.(*ast.SelectorExpr)
+		if !ok || field.Sel.Name != "URL" {
+			return false
+		}
+		req, ok := field.X.(*ast.Ident)
+		if !ok || req.Obj == nil || r.rebound[req.Obj] {
+			return false
+		}
+		param, ok := req.Obj.Decl.(*ast.Field)
+		if !ok {
+			return false
+		}
+		ptr, ok := param.Type.(*ast.StarExpr)
+		if !ok {
+			return false
+		}
+		typ, ok := ptr.X.(*ast.SelectorExpr)
+		return ok && typ.Sel.Name == "Request" && r.imported(typ, "net/http")
+	}
+	return false
+}
+
+func (r *rewriter) input(call *ast.CallExpr) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	switch {
+	case sel.Sel.Name == "Get" && r.queryValues(sel.X):
+		r.insert(sel.X.Pos(), "eqtrace.Query(")
+		r.insert(sel.X.End(), ")")
+	case r.imported(sel, "strconv"):
+		switch sel.Sel.Name {
+		case "ParseInt":
+			r.insert(sel.Pos(), "eqtrace.Integer(")
+		case "Atoi", "ParseBool":
+			r.insert(sel.Pos(), "eqtrace.Convert("+strconv.Quote(sel.Sel.Name)+",")
+		default:
+			return
+		}
+		r.insert(sel.End(), ")")
+	}
+}
+
 // Wrap a real argument, so short-circuited calls do not emit an operation.
 // Generic identity preserves the argument's type and evaluates it once.
 func (r *rewriter) boundary(call *ast.CallExpr) {
@@ -97,6 +197,9 @@ func (r *rewriter) boundary(call *ast.CallExpr) {
 			kind = "search"
 		}
 	case "Get", "Set", "Del", "SetEX", "HGet", "HSet":
+		if method == "Get" && r.queryValues(sel.X) {
+			return
+		}
 		if strings.Contains(receiver, "redis") {
 			kind = "redis:" + strings.ToUpper(method)
 			if len(call.Args) > 1 && (r.text(call.Args[0]) == "ctx" || strings.HasSuffix(r.text(call.Args[0]), ".Context()")) {
@@ -218,8 +321,11 @@ func instrument(file, dir, module string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	r.inputs(tree)
 	ast.Inspect(tree, func(n ast.Node) bool {
 		switch s := n.(type) {
+		case *ast.CallExpr:
+			r.input(s)
 		case *ast.FuncDecl:
 			r.enter(s.Body, s.Type.Params, s.Name.Name)
 		case *ast.FuncLit:

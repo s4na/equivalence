@@ -6,7 +6,7 @@ import json
 import re
 from collections import Counter
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from .execute import go_run, rails_run
 from .flow import Execution, RubySites
@@ -14,7 +14,35 @@ from .graphs import graphs, project
 from .model import require
 
 
-def expand(endpoints, values):
+def query_cases(path, key):
+    require(re.fullmatch(r"[a-zA-Z0-9_-]+", key), "expected a simple query key")
+    query = urlsplit(path).query
+    for part in query.split("&"):
+        field = unquote_plus(part.partition("=")[0])
+        require(
+            field != key and not field.startswith(key + "["),
+            "remove the probed field from the endpoint",
+        )
+    yield path
+    # Keep the pairs in wire order, including repeated equal values.
+    for values in (
+        ("",),
+        ("3",),
+        ("3", "7"),
+        ("7", "3"),
+        ("3", "3"),
+        ("3x",),
+        ("-1",),
+        ("2147483647",),
+        ("2147483648",),
+        ("-2147483649",),
+        ("9223372036854775808",),
+        ("-9223372036854775809",),
+    ):
+        yield path + ("&" if query else "?") + "&".join(f"{key}={x}" for x in values)
+
+
+def expand(endpoints, values, probe_query=None):
     paths = {}
     for endpoint in endpoints:
         path = endpoint.removeprefix("GET ")
@@ -38,8 +66,12 @@ def expand(endpoints, values):
                 "invalid path template",
             )
             case = rendered + ("?" + uri.query if uri.query else "")
-            paths[case] = None
-    require(0 < len(paths) <= 32, "select between one and 32 GET cases")
+            if probe_query is None:
+                paths[case] = None
+            else:
+                paths.update(dict.fromkeys(query_cases(case, probe_query)))
+            require(len(paths) <= 32, "select at most 32 GET cases")
+    require(paths, "select at least one GET case")
     return list(paths)
 
 
@@ -96,6 +128,12 @@ def extract(records, paths, ruby=None):
     for r in records:
         label = "GET " + r["path"]
         graph = Execution(ruby).build(r)
+        graph["observations"] = r.get("observations") or []
+        graph["calls"] = [
+            {k: event[k] for k in ("phase", "text", "file", "line") if k in event}
+            for event in r["events"] or []
+            if event["phase"] in ("enter", "raise")
+        ]
         graph["http"], graph["wire_digest"] = response(r)
         if not r["pattern"] or not r["events"]:
             graph["limits"]["missing_handler"] = 1
@@ -110,6 +148,8 @@ def details(graph):
         "handler": graph["handler"],
         "http": graph["http"],
         "limits": graph["limits"],
+        "observations": graph.get("observations", []),
+        "calls": graph.get("calls", []),
         "edge_counts": dict(Counter(e["kind"] for e in graph["edges"])),
         "service_counts": dict(
             Counter(kind for n in nodes for kind in n.get("effects", []))
@@ -129,7 +169,23 @@ def details(graph):
     }
 
 
-def compare_executions(a, b):
+def query_reads(pair, key):
+    # Read observations say nothing about a conversion's origin. Do not join
+    # them on equal values, nor guess what a custom parser would have read.
+    readings = []
+    for graph in pair:
+        values = {
+            event["value"]
+            for event in graph.get("observations", [])
+            if event["op"] == "read" and event["key"] == key
+        }
+        if len(values) != 1 or None in values:
+            return "unknown"
+        readings.append(values.pop())
+    return "match" if readings[0] == readings[1] else "different"
+
+
+def compare_executions(a, b, probe_query=None):
     report = graphs(a, b)
     report["scope"] = (
         "Executed GET slices. Structural deltas are not behavioral proofs."
@@ -137,21 +193,30 @@ def compare_executions(a, b):
     for row in report["endpoints"]:
         pair = [side["graphs"][row["endpoint"]] for side in (a, b)]
         row["execution"] = [details(g) for g in pair]
-        if any(
+        incomplete = any(
             any(
                 name in g["limits"]
                 for name in ("missing_handler", "partial_capture", "incomplete_stack")
             )
             for g in pair
-        ):
+        )
+        if incomplete:
             row.update(result="unknown", reason="incomplete execution")
+        if probe_query is not None:
+            row["query"] = {
+                "key": probe_query,
+                "reads": "unknown" if incomplete else query_reads(pair, probe_query),
+            }
         row["http_changes"] = [
             k for k in pair[0]["http"] if pair[0]["http"][k] != pair[1]["http"][k]
         ]
         row["wire_equal"] = pair[0]["wire_digest"] == pair[1]["wire_digest"]
+        row["http_result"] = "unknown" if incomplete else "match"
         if row["http_changes"]:
+            row["http_result"] = "different"
             row["result"] = "different"
     report["counts"] = dict(Counter(r["result"] for r in report["endpoints"]))
+    report["http_counts"] = dict(Counter(r["http_result"] for r in report["endpoints"]))
     return report
 
 
@@ -161,6 +226,7 @@ def follow(
     endpoints,
     *,
     values=(),
+    probe_query=None,
     rails_command=None,
     rails_example=None,
     go_command=None,
@@ -168,9 +234,9 @@ def follow(
     go_tags=None,
 ):
     """Execute trusted test apps. Return comparison plus both self-contained slices."""
-    paths = expand(endpoints, values)
+    paths = expand(endpoints, values, probe_query)
     a = extract(
         rails_run(left, paths, rails_command, rails_example), paths, RubySites(left)
     )
     b = extract(go_run(right, paths, go_command, go_package, go_tags), paths)
-    return compare_executions(a, b), a, b
+    return compare_executions(a, b, probe_query), a, b

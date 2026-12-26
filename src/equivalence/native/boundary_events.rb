@@ -76,7 +76,9 @@ module BoundaryEvents
 
   def input(trace, value)
     @arrays[trace.return_value] = true if trace.return_value.is_a?(Array)
-    emit('input', trace.binding.local_variable_get(:key).to_s, { 'value' => value })
+    key = trace.binding.local_variable_get(:key).to_s
+    observe(op: 'read', key: key, value: scalar(trace.return_value, value))
+    emit('input', key, { 'value' => value })
   end
 
   def returned(trace, name)
