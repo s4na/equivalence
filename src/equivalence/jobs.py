@@ -3,6 +3,8 @@
 from collections import deque
 from secrets import token_hex
 
+from .bindings import statement_bindings
+from .checkpoints import markers
 from .sql import analyze
 from .state import delta
 
@@ -15,12 +17,13 @@ def _descriptor(job):
     )
 
 
-def drain(jobs, work, snapshot, initial, foreground, limit):
+def drain(jobs, work, snapshot, initial, foreground, limit, *, bindings=None):
     """Run a bounded breadth-first traversal. Opaque IDs are local to a run."""
     if not isinstance(jobs, list) or len(jobs) > limit:
         raise ValueError("missing job list")
     pending = deque((None, job) for job in jobs)
     events = []
+    diagnostics = {}
     seen = set()
     before = foreground
     while pending:
@@ -52,11 +55,16 @@ def drain(jobs, work, snapshot, initial, foreground, limit):
             "attempts": reply.get("attempts", 1),
             "mysql": analyze(reply.get("sql")),
             "state": delta(before, after),
+            **markers(reply),
         }
+        if bindings is not None and (rows := statement_bindings(reply["sql"])):
+            diagnostics[str(len(events))] = rows
         for key in ("result", "redis", "search", "timeline"):
             if key in reply:
                 event[key] = reply[key]
         pending.extend((len(events), child) for child in reply["jobs"])
         events.append(event)
         before = after
+    if bindings is not None:
+        bindings.update(diagnostics)
     return {"foreground": delta(initial, foreground), "events": events}, before

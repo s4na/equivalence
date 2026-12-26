@@ -3,6 +3,7 @@
 package sqltrace
 
 import (
+	"bytes"
 	"context"
 	"database/sql/driver"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"net/netip"
 	"os"
 	"reflect"
+	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -28,14 +31,65 @@ type Statement struct {
 
 type logKey struct{}
 
+// Publication marks the instant the test queue accepted a job. After counts
+// completed SQL calls, including transaction boundaries, in this capture.
+type Publication struct {
+	ID    string `json:"id"`
+	After int    `json:"after"`
+}
+
 type Log struct {
 	mu         sync.Mutex
 	statements []Statement
+	owner      uint64
+	enqueues   []Publication
 }
 
 func Capture(ctx context.Context) (context.Context, *Log) {
-	l := new(Log)
+	l := &Log{owner: goroutine(), enqueues: []Publication{}}
 	return context.WithValue(ctx, logKey{}, l), l
+}
+
+// Only synchronous ordering is supported. If the runtime stack header
+// cannot identify this goroutine, discard publication evidence.
+func goroutine() uint64 {
+	var buf [64]byte
+	header := buf[:runtime.Stack(buf[:], false)]
+	if !bytes.HasPrefix(header, []byte("goroutine ")) {
+		return 0
+	}
+	id, _, ok := bytes.Cut(header[len("goroutine "):], []byte(" "))
+	if !ok {
+		return 0
+	}
+	n, err := strconv.ParseUint(string(id), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// Call Enqueue at publication, before doing any more work.
+func (l *Log) Enqueue(id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.enqueues == nil || l.owner == 0 || goroutine() != l.owner ||
+		id == "" || !utf8.ValidString(id) || len(l.enqueues) >= 1024 {
+		l.enqueues = nil
+		return
+	}
+	l.enqueues = append(l.enqueues, Publication{ID: id, After: len(l.statements)})
+}
+
+// Enqueues returns nil for incomplete evidence and an empty slice for a
+// complete capture with no publications.
+func (l *Log) Enqueues() []Publication {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.owner == 0 || goroutine() != l.owner {
+		return nil
+	}
+	return slices.Clone(l.enqueues)
 }
 
 func (l *Log) Statements() []Statement {
@@ -61,6 +115,9 @@ func (l *Log) record(query string, args []driver.NamedValue, failed bool) int {
 	index := len(l.statements)
 	if !markStatement(index) {
 		event.Error = true
+	}
+	if goroutine() != l.owner || event.Error {
+		l.enqueues = nil
 	}
 	l.statements = append(l.statements, event)
 	return index
@@ -234,6 +291,7 @@ func (r *tracedRows) check(err error) error {
 	if err != nil {
 		r.log.mu.Lock()
 		r.log.statements[r.index].Error = true
+		r.log.enqueues = nil
 		r.log.mu.Unlock()
 	}
 	return err

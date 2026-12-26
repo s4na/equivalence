@@ -1,5 +1,6 @@
 """Run against the active Compose project using a disposable database."""
 
+import hashlib
 import json
 import secrets
 import shlex
@@ -8,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from equivalence.flows import compare_case
+from equivalence.flows import compare_case, flows
 from equivalence.runtime import observation_key
 
 HERE = Path(__file__).resolve().parent
@@ -28,13 +29,21 @@ SCENARIOS = {
     "save": (REQUEST, {"ROLLBACK": ("mysql", "order", "state")}),
     "queue": (
         (*REQUEST, "jobs"),
-        {"ROLLBACK": ("jobs", "state"), "SKIP_CHECK": ("jobs",), "SINGLETON_IN": ()},
+        {
+            "ROLLBACK": ("jobs", "state"),
+            "SKIP_CHECK": ("jobs",),
+            "SINGLETON_IN": (),
+            "EARLY_ENQUEUE": ("jobs",),
+            "DOUBLE_ENQUEUE": ("jobs",),
+        },
     ),
     "batch": (
         ("jobs", "mysql", "order", "state"),
         {
             "ROLLBACK": ("jobs", "mysql", "order", "state"),
             "SKIP_CHECK": ("jobs", "mysql"),
+            "EARLY_ENQUEUE": ("jobs",),
+            "DOUBLE_ENQUEUE": ("jobs", "mysql"),
             "SINGLETON_IN": (),
         },
     ),
@@ -89,6 +98,7 @@ def database(directory):
         admin(
             f"GRANT SELECT ON {name}.* TO '{name}'@'%';"
             f"GRANT UPDATE(active) ON {name}.visits TO '{name}'@'%';"
+            f"GRANT UPDATE(visible) ON {name}.flags TO '{name}'@'%';"
             f"GRANT UPDATE(total) ON {name}.counters TO '{name}'@'%';"
         )
 
@@ -248,6 +258,35 @@ def check_generated(directory, batch):
     expect(overall["unknown_rate"]["denominator"], 32)
 
 
+def check_casts(record, cli):
+    for raw, stored in ((None, 2), ("", None), ("off", 0), ("on", 1)):
+        path = "/visibility" + ("" if raw is None else "?visible=" + raw)
+        rows = []
+        for service in ("rails", "go"):
+            row = record(service, {"method": "PUT", "path": path})
+            subprocess.run(
+                cli,
+                input="UPDATE flags SET visible=2 WHERE id=1;",
+                text=True,
+                check=True,
+            )
+            rows.append(row)
+            expect(row["http"]["body"], {"saved": raw is not None})
+            if raw is None:
+                expect(row["state"], {})
+                expect(row["mysql"]["statements"], [])
+                continue
+            expect(row["state"]["flags"]["[1]"]["after"]["visible"], stored)
+            expected = {
+                "statement": 0,
+                "driver": ["nil" if stored is None else f"n:{stored}"],
+            }
+            if service == "rails":
+                expected["before"] = ["s:" + hashlib.sha256(raw.encode()).hexdigest()]
+            expect(row["bindings"]["request"], [expected])
+        verify(*rows)
+
+
 def check_mutations(directory, batch, reset, record, write):
     spec = {"kind": "activate", "args": {"group": 7}}
     cases = directory / "batches.json"
@@ -292,9 +331,9 @@ def check_mutations(directory, batch, reset, record, write):
 
     result = score(directory / "edits", left, right, labels)
     overall = result["accuracy"]["overall"]
-    expect(overall["tp"], 32)
-    expect(overall["tn"], 78)
-    expect(overall["unknown_rate"]["denominator"], 110)
+    expect(overall["tp"], 42)
+    expect(overall["tn"], 104)
+    expect(overall["unknown_rate"]["denominator"], 146)
     rows = {row["case"]: row for row in result["observations"]}
     for case, expected in labels.items():
         expected_result = "different" if "different" in expected.values() else "match"
@@ -313,7 +352,7 @@ def check_mutations(directory, batch, reset, record, write):
     expect(queued["jobs"]["foreground"], {})
     expect(queued["jobs"]["events"][0]["state"], saved["state"])
     baseline = left["batch"]
-    expect(baseline["jobs"], queued["jobs"])
+    expect({**baseline["jobs"], "enqueues": [0]}, queued["jobs"])
     expect(baseline["state"], queued["state"])
     root, child = baseline["jobs"]["events"]
     expect([root["parent"], child["parent"]], [None, 0])
@@ -330,7 +369,42 @@ def check_mutations(directory, batch, reset, record, write):
         expect(records[rollback]["state"], {})
         expect("/events/1/result" in rows[rollback]["layers"]["jobs"]["paths"], True)
         skip = rows[f"batch-{service}-SKIP_CHECK"]["layers"]
-        expect(skip["jobs"]["paths"], ["/events/1"])
+        expect("/events/1" in skip["jobs"]["paths"], True)
+        expected = {"statement": 1, "driver": ["n:7"]}
+        if service == "rails":
+            expected["before"] = ["s:" + hashlib.sha256(b"7").hexdigest()]
+        expect(records["save"]["bindings"]["request"], [expected])
+        for scope in ("queue", "batch"):
+            expect(records[scope]["bindings"]["jobs"]["0"], [expected])
+            for flag, positions in (("EARLY_ENQUEUE", [2]), ("DOUBLE_ENQUEUE", [3, 3])):
+                changed = records[f"{scope}-{service}-{flag}"]
+                expect(changed["jobs"]["events"][0]["enqueues"], positions)
+                expect(changed["state"], records[scope]["state"])
+                expect(changed.get("http"), records[scope].get("http"))
+
+    # An identical mistake on both sides passes comparison but fails the contract.
+    for scope in ("queue", "batch"):
+        pairs = [(scope, None)] + [
+            (f"{scope}-{flag}", flag) for flag in SCENARIOS[scope][1]
+        ]
+        for key, flag in pairs:
+            a = left[f"{scope}-rails-{flag}" if flag else scope]
+            b = right[f"{scope}-go-{flag}" if flag else scope]
+            report = flows({key: a}, {key: b}, publish_after_commit="activate")
+            (row,) = report["observations"]
+            expect(row["result"], "match")
+            expected = "match" if flag in (None, "SINGLETON_IN") else "violation"
+            suffix = {
+                "ROLLBACK": ["rollback", "publish"],
+                "EARLY_ENQUEUE": ["publish", "commit"],
+                "DOUBLE_ENQUEUE": ["commit", "publish", "publish"],
+                "SKIP_CHECK": ["commit"],
+            }.get(flag, ["commit", "publish"])
+            for side in ("left", "right"):
+                contract = row["publication"][side]
+                expect(contract["result"], expected)
+                expect(contract["events"], ["begin", "write", *suffix])
+                expect(contract["durable_change"], flag != "ROLLBACK")
 
     # A separate incomplete report must retain both labels in the denominator.
     missing = score(
@@ -478,6 +552,7 @@ def check(directory, base, variant):
         reset()
         return saved
 
+    check_casts(record, cli)
     check_generated(directory, batch)
     check_mutations(directory, batch, reset, record, write)
 

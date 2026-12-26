@@ -18,14 +18,22 @@ module Probe
     config.logger = Logger.new(nil)
   end
 
+  def self.update_visits(db, group)
+    filter = ENV['SINGLETON_IN'] == '1' ? 'IN (?)' : '= ?'
+    bind = ActiveRecord::Relation::QueryAttribute.new('group_id', group.to_s, ActiveRecord::Type::Integer.new)
+    db.exec_update("UPDATE visits SET active = 1 WHERE group_id #{filter}", 'Update', [bind])
+  end
+
   def self.activate(group)
+    early = ENV['EARLY_ENQUEUE'] == '1'
     ActiveRecord::Base.with_connection do |db|
       db.transaction do
-        filter = ENV['SINGLETON_IN'] == '1' ? "IN (#{group})" : "= #{group}"
-        db.execute("UPDATE visits SET active = 1 WHERE group_id #{filter}")
+        update_visits(db, group)
+        yield if block_given? && early
         raise ActiveRecord::Rollback if ENV['ROLLBACK'] == '1'
       end
     end
+    yield if block_given? && !early
   end
 
   def self.count_active(group)
@@ -34,11 +42,17 @@ module Probe
     end
   end
 
-  def self.activate_and_enqueue(group)
-    activate(group)
-    return { jobs: [] } if ENV['SKIP_CHECK'] == '1'
+  def self.activate_and_enqueue(group, trace)
+    jobs = []
+    activate(group) do
+      next if ENV['SKIP_CHECK'] == '1'
 
-    { jobs: [{ id: SecureRandom.uuid, kind: 'count-active', args: { group: } }] }
+      (ENV['DOUBLE_ENQUEUE'] == '1' ? 2 : 1).times do
+        jobs << { id: SecureRandom.uuid, kind: 'count-active', args: { group: } }
+        trace.enqueue(jobs.last.fetch(:id))
+      end
+    end
+    { jobs: }
   end
 
   def self.checkpoint(token, id)
@@ -61,12 +75,12 @@ module Probe
     { jobs: [], result: id, token: }
   end
 
-  def self.perform(job, token)
+  def self.perform(job, token, trace)
     case job.fetch('kind')
     when 'increment'
       increment(job, token)
     when 'activate'
-      activate_and_enqueue(Integer(job.dig('args', 'group')))
+      activate_and_enqueue(Integer(job.dig('args', 'group')), trace)
     when 'count-active'
       { jobs: [], result: count_active(Integer(job.dig('args', 'group'))) }
     else
@@ -76,6 +90,16 @@ module Probe
 
   # Compare visits with the requested active state.
   class CountsController < ActionController::API
+    def visibility
+      return render json: { saved: false } unless params.key?(:visible)
+
+      value = ActiveRecord::Relation::QueryAttribute.new('visible', params[:visible], ActiveRecord::Type::Boolean.new)
+      ActiveRecord::Base.with_connection do |db|
+        db.exec_update('UPDATE flags SET visible = ? WHERE id = 1', 'Update', [value])
+      end
+      render json: { saved: true }
+    end
+
     def show
       group = Integer(params.fetch(:group), 10, exception: false)
       return render json: { error: 'group' }, status: 422 unless (1..9).cover?(group)
@@ -90,7 +114,9 @@ module Probe
 
     def create
       group = Integer(params.fetch(:group), 10)
-      request.env.fetch('probe.jobs') << { id: SecureRandom.uuid, kind: 'activate', args: { group: } }
+      job = { id: SecureRandom.uuid, kind: 'activate', args: { group: } }
+      request.env.fetch('probe.jobs') << job
+      request.env.fetch('probe.trace').enqueue(job.fetch(:id))
       render json: { queued: true }, status: :accepted
     end
 
@@ -118,32 +144,35 @@ end
 
 Probe::Application.initialize!
 Rails.application.routes.draw do
+  put '/visibility', to: 'probe/counts#visibility'
   get '/counts/:group', to: 'probe/counts#show'
   post '/counts/:group', to: 'probe/counts#create'
   put '/counts/:group', to: 'probe/counts#update'
 end
 
 ActiveRecord::Base.establish_connection(
-  adapter: 'mysql2', host: ENV.fetch('DB_HOST'), database: ENV.fetch('DB_NAME'),
+  adapter: 'mysql2', prepared_statements: true, host: ENV.fetch('DB_HOST'), database: ENV.fetch('DB_NAME'),
   username: ENV.fetch('DB_USER'), password: File.read(ENV.fetch('DB_PASSWORD_FILE')).strip
 )
 $stdout.sync = true
 $stdin.each_line do |line|
   spec = JSON.parse(line)
   if (job = spec['job'])
-    reply, sql = Equivalence::SQLTrace.capture { Probe.perform(job, spec.fetch('token')) }
-    puts JSON.generate({ token: spec.fetch('token'), id: job.fetch('id'), status: 'completed', sql: }.merge(reply))
+    token = spec.fetch('token')
+    reply, sql, enqueues = Equivalence::SQLTrace.capture(enqueues: true) { |trace| Probe.perform(job, token, trace) }
+    puts JSON.generate({ token:, id: job.fetch('id'), status: 'completed', sql:, enqueues: }.merge(reply))
     next
   end
 
   jobs = []
   session = ActionDispatch::Integration::Session.new(Rails.application)
   session.host! 'localhost'
-  http, sql = Equivalence::SQLTrace.capture do
-    session.process(spec.fetch('method').downcase.to_sym, spec.fetch('path'), env: { 'probe.jobs' => jobs })
+  http, sql, enqueues = Equivalence::SQLTrace.capture(enqueues: true) do |trace|
+    env = { 'probe.jobs' => jobs, 'probe.trace' => trace }
+    session.process(spec.fetch('method').downcase.to_sym, spec.fetch('path'), env:)
     { status: session.response.status, body: JSON.parse(session.response.body) }
   end
-  reply = { http:, sql: }
+  reply = { http:, sql:, enqueues: }
   reply[:jobs] = jobs if spec['method'] == 'POST'
   puts JSON.generate(reply)
 end

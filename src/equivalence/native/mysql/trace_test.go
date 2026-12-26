@@ -7,9 +7,59 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestPublicationOrder(t *testing.T) {
+	_, log := Capture(context.Background())
+	if got := log.Enqueues(); got == nil || len(got) != 0 {
+		t.Fatalf("expected complete empty evidence: %#v", got)
+	}
+	log.Enqueue("root")
+	log.record("BEGIN", nil, false)
+	log.record("UPDATE items SET units = ?", []driver.NamedValue{{Value: int64(3)}}, false)
+	log.Enqueue("early")
+	log.record("COMMIT", nil, false)
+	log.Enqueue("first")
+	log.Enqueue("second")
+	want := []Publication{{"root", 0}, {"early", 2}, {"first", 3}, {"second", 3}}
+	if got := log.Enqueues(); !slices.Equal(got, want) {
+		t.Fatalf("unexpected positions: %#v", got)
+	}
+}
+
+func TestIncompletePublicationOrder(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		apply func(*Log)
+	}{
+		{"worker publication", func(l *Log) { l.Enqueue("new") }},
+		{"worker SQL", func(l *Log) { l.record("COMMIT", nil, false) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, log := Capture(context.Background())
+			done := make(chan struct{})
+			go func() {
+				test.apply(log)
+				close(done)
+			}()
+			<-done
+			log.Enqueue("late")
+			if log.Enqueues() != nil {
+				t.Fatal("foreign work must invalidate order")
+			}
+		})
+	}
+	_, log := Capture(context.Background())
+	for range 1025 {
+		log.Enqueue("job")
+	}
+	if log.Enqueues() != nil {
+		t.Fatal("overflow must invalidate order")
+	}
+}
 
 type testRows struct {
 	next, advance, close error

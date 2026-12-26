@@ -38,7 +38,7 @@ func newJob(kind string, group int) Job {
 	return Job{hex.EncodeToString(id[:]), kind, map[string]int{"group": group}}
 }
 
-func activate(ctx context.Context, db *sql.DB, group int) {
+func activate(ctx context.Context, db *sql.DB, group int, publish func()) {
 	tx, err := db.BeginTx(ctx, nil)
 	check(err)
 	statement := "UPDATE visits SET active = 1 WHERE group_id = ?"
@@ -47,10 +47,17 @@ func activate(ctx context.Context, db *sql.DB, group int) {
 	}
 	_, err = tx.ExecContext(ctx, statement, group)
 	check(err)
+	early := os.Getenv("EARLY_ENQUEUE") == "1"
+	if publish != nil && early {
+		publish()
+	}
 	if os.Getenv("ROLLBACK") == "1" {
 		check(tx.Rollback())
 	} else {
 		check(tx.Commit())
+	}
+	if publish != nil && !early {
+		publish()
 	}
 }
 
@@ -83,6 +90,25 @@ func increment(ctx context.Context, db *sql.DB, id int, afterRead func()) {
 
 func routes(db *sql.DB, enqueue func(Job)) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /visibility", func(w http.ResponseWriter, r *http.Request) {
+		values, present := r.URL.Query()["visible"]
+		if present {
+			var bind any
+			switch values[len(values)-1] {
+			case "":
+				bind = nil
+			case "off":
+				bind = 0
+			case "on":
+				bind = 1
+			default:
+				panic("unsupported fixture value")
+			}
+			_, err := db.ExecContext(r.Context(), "UPDATE flags SET visible = ? WHERE id = 1", bind)
+			check(err)
+		}
+		check(json.NewEncoder(w).Encode(map[string]bool{"saved": present}))
+	})
 	mux.HandleFunc("GET /counts/{group}", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		group, err := strconv.Atoi(r.PathValue("group"))
@@ -129,7 +155,7 @@ func routes(db *sql.DB, enqueue func(Job)) http.Handler {
 	mux.HandleFunc("PUT /counts/{group}", func(w http.ResponseWriter, r *http.Request) {
 		group, err := strconv.Atoi(r.PathValue("group"))
 		check(err)
-		activate(r.Context(), db, group)
+		activate(r.Context(), db, group, nil)
 		check(json.NewEncoder(w).Encode(map[string]bool{"saved": true}))
 	})
 	mux.HandleFunc("POST /counts/{group}", func(w http.ResponseWriter, r *http.Request) {
@@ -154,8 +180,6 @@ func main() {
 	db := sql.OpenDB(sqltrace.Wrap(connector))
 	defer db.Close()
 
-	var jobs []Job
-	mux := routes(db, func(j Job) { jobs = append(jobs, j) })
 	input := bufio.NewScanner(os.Stdin)
 	output := json.NewEncoder(os.Stdout)
 	for input.Scan() {
@@ -164,11 +188,16 @@ func main() {
 			Job                 *Job
 		}
 		check(json.Unmarshal(input.Bytes(), &spec))
+		ctx, trace := sqltrace.Capture(context.Background())
+		jobs := []Job{}
+		enqueue := func(j Job) {
+			jobs = append(jobs, j)
+			trace.Enqueue(j.ID)
+		}
 		if job := spec.Job; job != nil {
-			ctx, trace := sqltrace.Capture(context.Background())
 			group := job.Args["group"]
 			reply := map[string]any{
-				"token": spec.Token, "id": job.ID, "status": "completed", "jobs": []Job{},
+				"token": spec.Token, "id": job.ID, "status": "completed",
 			}
 			switch job.Kind {
 			case "increment":
@@ -177,10 +206,15 @@ func main() {
 				})
 				reply["result"] = job.Args["id"]
 			case "activate":
-				activate(ctx, db, group)
-				if os.Getenv("SKIP_CHECK") != "1" {
-					reply["jobs"] = []Job{newJob("count-active", group)}
-				}
+				activate(ctx, db, group, func() {
+					if os.Getenv("SKIP_CHECK") == "1" {
+						return
+					}
+					enqueue(newJob("count-active", group))
+					if os.Getenv("DOUBLE_ENQUEUE") == "1" {
+						enqueue(newJob("count-active", group))
+					}
+				})
 			case "count-active":
 				var count int
 				check(db.QueryRowContext(ctx, "SELECT COUNT(*) FROM visits WHERE active = 1 AND group_id = ?", group).Scan(&count))
@@ -189,17 +223,18 @@ func main() {
 				log.Fatal("unknown job")
 			}
 			reply["sql"] = trace.Statements()
+			reply["jobs"] = jobs
+			reply["enqueues"] = trace.Enqueues()
 			check(output.Encode(reply))
 			continue
 		}
-		jobs = []Job{}
 		r := httptest.NewRequest(spec.Method, spec.Path, nil)
-		ctx, trace := sqltrace.Capture(r.Context())
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r.WithContext(ctx))
+		routes(db, enqueue).ServeHTTP(w, r.WithContext(ctx))
 		reply := map[string]any{
-			"http": map[string]any{"status": w.Code, "body": json.RawMessage(w.Body.Bytes())},
-			"sql":  trace.Statements(),
+			"http":     map[string]any{"status": w.Code, "body": json.RawMessage(w.Body.Bytes())},
+			"sql":      trace.Statements(),
+			"enqueues": trace.Enqueues(),
 		}
 		if spec.Method == "POST" {
 			reply["jobs"] = jobs

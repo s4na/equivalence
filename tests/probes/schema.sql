@@ -13,3 +13,9 @@ CREATE TABLE counters (
   total INT NOT NULL
 ) ENGINE=InnoDB;
 INSERT INTO counters VALUES (2, 0);
+
+CREATE TABLE flags (
+  id INT PRIMARY KEY,
+  visible INT NULL
+) ENGINE=InnoDB;
+INSERT INTO flags VALUES (1, 2);

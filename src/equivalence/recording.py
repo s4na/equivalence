@@ -7,7 +7,7 @@ import shlex
 import subprocess
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from queue import Empty, Queue
 from secrets import token_hex
@@ -15,6 +15,8 @@ from threading import Thread
 from time import monotonic
 
 from . import batches
+from .bindings import statement_bindings
+from .checkpoints import markers
 from .fixtures import explore, plan_trials
 from .flows import ALL_LAYERS, call_labels, changes
 from .jobs import drain
@@ -37,6 +39,7 @@ class Sample:
     before: dict
     after: dict
     jobs: dict | None = None
+    job_bindings: dict = field(default_factory=dict)
 
     def record(self, adapter=None):
         """Keep the DB observations independent of any application projection."""
@@ -48,9 +51,9 @@ class Sample:
         else:
             # Projections may consume or rewrite their inputs. Preserve the
             # original calls for the recorder's independent sequence.
-            raw = deepcopy(self.raw) if "timeline" in self.raw else self.raw
-            record = adapter(self.request, raw)
+            record = adapter(self.request, deepcopy(self.raw))
             record["projection"] = "adapter"
+            record.pop("bindings", None)
             record.pop("timeline", None)
             record.pop("timeline_calls", None)
         if "timeline" in self.raw:
@@ -64,7 +67,9 @@ class Sample:
         issues.update(reported)
         if self.jobs is not None:
             record["jobs"] = self.jobs
-        elif "jobs" in self.raw:
+            if self.job_bindings:
+                record["bindings"] = {"jobs": self.job_bindings}
+        elif "jobs" in self.raw or self.raw.get("enqueues", []) != []:
             issues.setdefault("jobs", "job execution was not observed")
             issues.setdefault("state", "pending background effects")
         http = record["http"]
@@ -79,6 +84,8 @@ class Sample:
         record["state"] = delta(self.before, self.after)
         try:
             sql = analyze(self.raw.get("sql"))
+            if "mysql" not in issues and (rows := statement_bindings(self.raw["sql"])):
+                record.setdefault("bindings", {})["request"] = rows
             record["order"] = {"events": sql["effects"]}
             if adapter is None:
                 record["mysql"] = {"statements": sql["statements"]}
@@ -128,6 +135,7 @@ def _stable(first, second, adapter, *, trial=False):
             )
         ):
             raise ValueError("source trials require successful, read-only observations")
+        record.pop("bindings", None)
         rows.append(record)
     if observation_key(rows[0]) != observation_key(rows[1]):
         raise ValueError("unstable request, fixture or observations")
@@ -346,11 +354,20 @@ class _Target:
             return reply
 
         try:
+            bindings = {}
             jobs, after = drain(
-                [root], execute, self.snapshot, initial, initial, self.max_jobs
+                [root],
+                execute,
+                self.snapshot,
+                initial,
+                initial,
+                self.max_jobs,
+                bindings=bindings,
             )
             row.update(batches.summaries(jobs["events"]))
             row.update(jobs=jobs, state=delta(initial, after))
+            if bindings:
+                row["bindings"] = {"jobs": bindings}
         except (ValueError, TypeError) as exc:
             issues["jobs"] = str(exc)
             issues["state"] = "incomplete batch execution"
@@ -374,7 +391,9 @@ class _Target:
                     sample.before,
                     sample.after,
                     self.max_jobs,
+                    bindings=sample.job_bindings,
                 )
+                sample.jobs.update(markers(sample.raw))
             except ValueError as exc:
                 issues["jobs"] = str(exc)
                 issues["state"] = "missing final worker state"
