@@ -393,7 +393,8 @@ reports a changed pixel count for equally sized still images.
 Run the relevant checks locally and push related commits together.
 [CI](.github/workflows/ci.yml) checks the latest revision of each PR ready
 for review. Changes limited to the README pairs, `AGENTS.md` and `PLAN.md`
-only run the README checks. Merging does not trigger another run. Use
+only run the [README checks](.github/workflows/readmes.yml). Other changes
+run both workflows in parallel. Merging does not trigger another run. Use
 **Actions → CI → Run workflow** when a revision needs a full check.
 
 ```sh

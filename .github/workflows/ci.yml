@@ -3,6 +3,14 @@ name: CI
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+    # README pairing runs independently, including on mixed code and doc PRs.
+    paths-ignore:
+      - AGENTS.md
+      - PLAN.md
+      - README.md
+      - README.ja.md
+      - demo/README.md
+      - demo/README.ja.md
   workflow_dispatch:
 
 permissions:
@@ -13,34 +21,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  readmes:
-    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
-    runs-on: ubuntu-slim
-    timeout-minutes: 3
-    outputs:
-      full: ${{ steps.scope.outputs.full }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check both README pairs and classify the entire proposed merge
-        id: scope
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          python3 scripts/check_readmes.py --base "$BASE"
-          if [[ -n "$BASE" ]] && git diff --quiet --no-renames "$BASE" HEAD -- . \
-            ':!AGENTS.md' ':!PLAN.md' ':!README.md' ':!README.ja.md' \
-            ':!demo/README.md' ':!demo/README.ja.md'; then
-            echo "full=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "full=true" >> "$GITHUB_OUTPUT"
-          fi
-
   verify:
-    needs: readmes
-    if: &full needs.readmes.outputs.full == 'true'
+    if: &ready github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -72,12 +54,13 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
           wait "$gems"
+      - if: github.event_name == 'workflow_dispatch'
+        run: make lint-readmes
       - run: make lint-code
       - run: make test
 
   integration:
-    needs: readmes
-    if: *full
+    if: *ready
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -92,8 +75,7 @@ jobs:
       - run: bundle exec make integration
 
   mutations:
-    needs: readmes
-    if: *full
+    if: *ready
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -104,8 +86,7 @@ jobs:
       - run: make mutations
 
   lean:
-    needs: readmes
-    if: *full
+    if: *ready
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
@@ -122,8 +103,7 @@ jobs:
           PATH="$RUNNER_TEMP/lean-4.22.0-linux/bin:$PATH" make lean
 
   catalog:
-    needs: readmes
-    if: *full
+    if: *ready
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -141,8 +121,7 @@ jobs:
       - run: EQUIV_SERVICE_SUITE=catalog bundle exec make services
 
   service-races:
-    needs: readmes
-    if: *full
+    if: *ready
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -153,8 +132,7 @@ jobs:
       - run: EQUIV_SERVICE_SUITE=races make services
 
   probes:
-    needs: readmes
-    if: *full
+    if: *ready
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
@@ -188,8 +166,7 @@ jobs:
         run: docker compose stop --timeout 2
 
   images:
-    needs: readmes
-    if: *full
+    if: *ready
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
@@ -220,8 +197,7 @@ jobs:
           overwrite: true
 
   store:
-    needs: readmes
-    if: *full
+    if: *ready
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

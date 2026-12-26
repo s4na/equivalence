@@ -324,7 +324,8 @@ equiv pixels --left reports/left.png --right reports/right.png
 
 変更に関係するテストをローカルで実行し、関連するコミットはまとめてプッシュしてください。
 [CI](.github/workflows/ci.yml) はレビュー可能な PR の最新版を検証します。
-変更が日英の README、`AGENTS.md`、`PLAN.md` に限られる場合は、README の検査だけを実行します。
+変更が日英の README、`AGENTS.md`、`PLAN.md` に限られる場合は、[README の検査](.github/workflows/readmes.yml)だけを実行します。
+コードの変更を含む場合は、README の検査とほかの検証を並列で実行します。
 マージ後の再実行はありません。全項目を手動で検証するには **Actions → CI → Run workflow** を選びます。
 
 ```sh
