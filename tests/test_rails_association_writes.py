@@ -87,6 +87,7 @@ class AssociationWrites(unittest.TestCase):
                 self.assertEqual(fields["/name"]["inputs"], ["artist"])
                 self.assertEqual(fields["/fk"]["inputs"], [])
                 self.assertEqual(report["result"], "unknown")
+                self.assertTrue(any("autosave" in g["reason"] for g in report["gaps"]))
 
     def test_latest_association_key_wins_even_after_record_assignment(self):
         _, fields = self.trace(
