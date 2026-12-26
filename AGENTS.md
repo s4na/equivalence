@@ -53,6 +53,10 @@ for the alternatives tested and the limits of the proposed comparison.
 - Run `make lint-readmes BASE=origin/main` before publishing. It checks paired
   edits, links, headings and examples offline. Review translations and
   instructions by hand as well.
+- When a Ruby or Rails series ships or leaves security maintenance, check the
+  [upstream support lists](docs/development.md#ruby-and-rails-compatibility).
+  Keep the CI matrix, setup action, locked test bundles, `make ruby-compat`
+  and both guides in sync. Verify each pairing before changing support claims.
 
 ## Keep CI runs focused
 

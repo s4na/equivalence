@@ -37,7 +37,7 @@ candidate does not imply equal behavior or even an active registration.
 ## Measure Rails source coverage
 
 `audit-rails` reads local files without starting the application. It uses
-Ruby with Prism and Psych (tested on Ruby 4) for explicit response statuses,
+[Ruby with Prism and Psych](development.md#ruby-and-rails-compatibility) for explicit response statuses,
 implicit calls in jobs and the syntax of `config/recurring.yml`. It never
 evaluates templates. Use `--environment` to override `production`. Repeat
 `--endpoint` to include JSON traces. Omit `--expected` for discovery alone.

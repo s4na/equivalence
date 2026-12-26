@@ -11,7 +11,7 @@
 GET paths. No graph files, server processes or function mapping are needed
 as inputs. Install each application's test dependencies first. For the
 synthetic pair, install the repository bundle and use a recent Go toolchain
-(CI uses Go 1.26 and Ruby 4).
+(CI uses Go 1.26 and Ruby 4.0 for this example).
 
 ```sh
 bundle install
@@ -48,8 +48,13 @@ private. They can contain source, query strings, SQL literals and paths.
 - Repeat `--endpoint` for concrete paths (including encoded queries) or
   templates. Each `--value` fills all placeholders in a path with the same
   value. The default is 1. At most 32 distinct cases run in selection order.
-- Rails boots `config/environment.rb` in test mode. Use
-  `--rails-command 'bundle exec ruby'` to change the launcher. To run in
+- Rails boots `config/environment.rb` in test mode. Select a
+  [compatible Ruby](development.md#ruby-and-rails-compatibility) on your PATH.
+  If the app has a Gemfile, the default launcher and `compare --verify-rails`
+  use it and ignore `BUNDLE_GEMFILE` and `BUNDLE_LOCKFILE` paths outside the app.
+  You can select a different bundle inside the app with absolute paths.
+  A custom launcher such as `--rails-command 'bundle exec ruby'` keeps the
+  caller's bundle settings, as do apps without a Gemfile. To run in
   an existing fixture context use `--rails-example spec/requests/items_spec.rb:15`.
   This selects an RSpec example and runs the requests in a prepended after
   hook. The launcher then defaults to `bundle exec rspec`.

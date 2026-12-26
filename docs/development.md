@@ -19,7 +19,7 @@ make mutations
 bundle exec make integration
 ```
 
-CI uses Python 3.11, Go 1.26 and Ruby 4.0. Put the Go binary directory on
+The main CI jobs use Python 3.11, Go 1.26 and Ruby 4.0. Put the Go binary directory on
 PATH for actionlint. Integration tests use Rack and Go's ServeMux in process,
 without listening on a port. They check expected responses and generated
 boundary cases, then alter the price, limit, error status and error body in
@@ -30,6 +30,29 @@ They also check a Ruby runtime override and an unsupported Go side effect.
 copy, then changes one expression per run. CI requires an assertion failure
 for every listed change. A stale mutation site, crash, skip or timeout fails
 the check. These cases cover selected regressions.
+
+## Ruby and Rails compatibility
+
+CI pairs each [maintained Ruby series](https://www.ruby-lang.org/en/downloads/branches/)
+(3.3, 3.4, 4.0 and 4.1) with both [Rails series receiving security fixes](https://rubyonrails.org/maintenance)
+([8.0.5.2](../gemfiles/rails_8_0.gemfile) and [8.1.4.1](../gemfiles/rails_8_1.gemfile)).
+After installing the Python package, select a Ruby on your PATH and run
+the following from the repository root with Bundler 4.0.20.
+
+```sh
+make ruby-compat
+```
+
+This checks offline Prism parsing and installs the two locked test bundles.
+Each runs real Rails requests against in-memory SQLite. The checks cover
+path and query precedence, conversion, SQL binds, commit, rollback, early
+rejection and the JSON response. They also verify that both launchers can
+start an 8.0 app from an 8.1 bundle. Only the 8.0 test bundle pins `json`
+to 2.x because its encoder uses an option removed in 3.x.
+The separate [store demo](../demo/README.md) exercises MySQL, Redis and
+OpenSearch on Ruby 4.0 and Rails 8.1.
+
+## Proofs
 
 With Lean 4.22.0 on PATH (see [lean-toolchain](../lean-toolchain)), run
 `make lean` to check the [expressions produced by the model](../scripts/check_lean.py).
@@ -61,6 +84,8 @@ The CLI runs without Lean. The checks cover
 
 The proofs assume correct observations. Parsing, driver behavior, scheduling
 and whole applications remain outside the model.
+
+## Contributions
 
 Update both translations of a README or guide in the same PR.
 Run `make lint-readmes BASE=origin/main` to check paired changes, language
