@@ -39,7 +39,8 @@ equiv rails-surface --root tests/apps/rails --dispatch reports/trial/report.json
 `report.json`、`rails.json`、または Rails の[実行記録](record.ja.md)を指定できます。
 `dynamic_sites` と `dispatch.targets` を照らし合わせ、呼び出しを受けた側、メソッドや定数、観測回数を確認します。
 複数のメソッドを呼び分けても、呼び出す箇所は1件と数えます。継承したメソッドでは、定義元のモジュール名を
-括弧内に表示することがあります。Go 側と名前をそろえる必要はありません。
+括弧内に表示することがあります。匿名モジュールや個別のオブジェクトに定義したメソッドなど、
+定義元を名前で区別できない場合は未判定です。Go 側と名前をそろえる必要はありません。
 
 Ruby の TracePoint と Prism で、Ruby ファイル内の `public_send`、引数の式が単純な `send` と `__send__`、
 `method_missing`、`define_method` と `define_singleton_method` で定義したメソッド、

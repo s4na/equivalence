@@ -41,7 +41,9 @@ or a [recording](record.md) with Rails traces. Compare `dynamic_sites` with
 `dispatch.targets` for the receiver, method or constant and number of observations.
 Each site counts once, even if different inputs reached different methods.
 For an inherited method the receiver can include its defining module in
-parentheses. These labels help explain behavior. They do not have to match Go names.
+parentheses. Methods from anonymous modules or a single object's singleton
+class leave a gap when the owner has no stable name. These labels help explain
+behavior. They do not have to match Go names.
 
 The probe uses Ruby TracePoint and Prism for selected calls in Ruby files,
 including `public_send`, simple `send` and `__send__` operands, `method_missing`,

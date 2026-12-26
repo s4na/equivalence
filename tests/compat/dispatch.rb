@@ -16,6 +16,11 @@ DISPATCH_SAMPLE = <<~RUBY
     def redirect(*) = :custom
     alias public_send redirect
   end
+  class NormalPrice
+    def pick = :normal
+    def self.pick = :class_price
+  end
+  class DerivedPrice < NormalPrice; end
   class DispatchExample
     def to_str = "actual"
     def actual = :ok
@@ -81,6 +86,38 @@ def check_owners(root, example)
     example.select_price(Object.new.extend(GreenPrice))
   end
   check_receivers(evidence, ['Object (BluePrice)', 'Object (GreenPrice)'])
+end
+
+def check_unnamed_owner(root, example, receiver)
+  result, evidence = Equivalence::DispatchTrace.capture(root:) do
+    example.select_price(NormalPrice.new)
+    example.select_price(receiver)
+  end
+  raise 'Changed override result' unless result == :special
+  raise 'Merged unnamed owner' if evidence[:complete] || !evidence[:gaps].include?('unnamed_owner')
+
+  check_receivers(evidence, ['NormalPrice'])
+end
+
+def check_price_owners(root, example)
+  check_owners(root, example)
+  check_class_owners(root, example)
+  single = NormalPrice.new
+  def single.pick = :special
+  check_unnamed_owner(root, example, single)
+  mixin = Module.new { def pick = :special }
+  check_unnamed_owner(root, example, NormalPrice.new.extend(mixin))
+end
+
+def check_class_owners(root, example)
+  _, evidence = Equivalence::DispatchTrace.capture(root:) do
+    example.select_price(NormalPrice)
+    example.select_price(DerivedPrice)
+  end
+  raise 'Named class method unresolved' unless evidence[:complete]
+
+  expected = ['NormalPrice.singleton_class', 'DerivedPrice.singleton_class (NormalPrice.singleton_class)']
+  check_receivers(evidence, expected)
 end
 
 def check_modified_source(root, example, path)
@@ -161,7 +198,7 @@ Dir.mktmpdir do |root|
   raise 'Argument call used as dispatch' unless evidence[:gaps].include?('ambiguous')
 
   check_conversion(root, DispatchExample.new)
-  check_owners(root, DispatchExample.new)
+  check_price_owners(root, DispatchExample.new)
   check_foreign_dispatch(root, DispatchExample.new)
   [CustomPrice, AliasedPrice].each { |klass| check_override(root, DispatchExample.new, klass.new) }
   check_lookup_override(root, DispatchExample.new)

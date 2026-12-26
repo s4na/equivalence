@@ -88,7 +88,17 @@ module Equivalence
 
     def owner_label(point)
       owner = point.defined_class
-      module_name(owner) unless owner.equal?(object_class(point.self))
+      return if BasicObject.instance_method(:equal?).bind_call(owner, object_class(point.self))
+      return module_name(owner) || :unnamed unless Module.instance_method(:singleton_class?).bind_call(owner)
+
+      # A class method can be attributed to a named class, even if inherited.
+      # An individual object's singleton class has no stable public label.
+      attached = Class.instance_method(:attached_object).bind_call(owner)
+      name = module_name(attached)
+      return :unnamed unless name
+      return if BasicObject.instance_method(:equal?).bind_call(attached, point.self)
+
+      "#{name}.singleton_class"
     end
   end
 
@@ -229,10 +239,11 @@ module Equivalence
     end
 
     def record(site, receiver, target, owner = nil)
+      return gap('unnamed_owner') if owner == :unnamed
       return gap('event_limit') if @events.size >= 4096
 
       name = receiver_name(receiver)
-      return gap('unnamed_target') if !target || target.empty? || !name || name.empty?
+      return gap('unnamed_target') if target.to_s.empty? || name.to_s.empty?
 
       @events << site.merge(receiver: owner ? "#{name} (#{owner})" : name, target:)
     end
