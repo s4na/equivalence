@@ -4,6 +4,8 @@ import re
 from collections import Counter
 
 from . import batches, checkpoints, races
+from . import contracts as acceptance
+from .contract_result import aggregate
 from .model import require
 from .runtime import observation_key
 
@@ -519,12 +521,52 @@ def _publication(capture, target):
             return unknown
     elif (
         "batch" in capture
-        or not isinstance(capture.get("request"), dict)
-        or not capture["request"]
+        or not acceptance.valid_request(capture.get("request"))
         or not _complete("http", capture)
     ):
         return unknown
     return checkpoints.assess(capture, target)
+
+
+def _contract_layers(record):
+    profile = record.get("profile")
+    if (
+        not _digest(record.get("initial"))
+        or profile not in ("mysql", batches.PROFILE)
+        or record.get("projection", "sql") != "sql"
+        or record.keys() & {"races", "scenario"}
+    ):
+        return set()
+    valid = {
+        name
+        for name in ("http", "mysql", "order", "jobs", "state")
+        if _complete(name, record) and name not in record.get("issues", {})
+    }
+    if profile == batches.PROFILE:
+        if (
+            "jobs" not in valid
+            or record.keys() & {"request", "http", "projection", "sources", "fixtures"}
+            or not batches.consistent(record)
+        ):
+            return set()
+        valid.add("batch")
+    elif "batch" in record or not acceptance.valid_request(record.get("request")):
+        return set()
+    else:
+        valid.add("request")
+    if "jobs" in valid:
+        jobs = record["jobs"]
+        if any(job.get("issues") for job in jobs["events"]):
+            valid.difference_update({"jobs", "state"})
+        try:
+            net = batches._net_state([{"state": jobs["foreground"]}, *jobs["events"]])
+            if "state" in valid and observation_key(net) != observation_key(
+                record["state"]
+            ):
+                valid.difference_update({"state", "jobs"})
+        except (ValueError, TypeError):
+            valid.difference_update({"state", "jobs"})
+    return valid
 
 
 def flows(
@@ -535,12 +577,16 @@ def flows(
     required=(),
     requirements=None,
     publish_after_commit=None,
+    contracts=None,
 ):
+    if contracts is not None:
+        acceptance.validate(contracts)
+        require(publish_after_commit is None, "select one source of publication checks")
     """Adapters supply normalized values, producer links and any coverage issues."""
     require(
         isinstance(left, dict)
         and isinstance(right, dict)
-        and (left or right or requirements),
+        and (left or right or requirements or contracts),
         "expected non-empty flow observations",
     )
     if baseline is not None:
@@ -564,10 +610,25 @@ def flows(
     )
     rows = []
     counts = {}
-    for case in sorted(left.keys() | right.keys() | requirements.keys()):
+    for case in sorted(
+        left.keys() | right.keys() | requirements.keys() | (contracts or {}).keys()
+    ):
         needed = [*required, *requirements.get(case, ())]
         a, b = left.get(case, {}), right.get(case, {})
         row = compare_case(a, b, required=needed)
+        if contracts is not None:
+            readings = {
+                side: acceptance.inspect(
+                    capture,
+                    contracts.get(case),
+                    _contract_layers(capture),
+                    changes,
+                    _publication,
+                )
+                for side, capture in (("left", a), ("right", b))
+            }
+            outcome = aggregate([item["result"] for item in readings.values()])
+            row["contract"] = {"result": outcome, **readings}
         if publish_after_commit is not None:
             require(
                 isinstance(publish_after_commit, str) and publish_after_commit.strip(),
@@ -591,6 +652,11 @@ def flows(
         "version": 1,
         "scope": "Observed requests and batches only. Paths are JSON pointers within each layer.",
         "observations": rows,
+        **(
+            {"contract_counts": Counter(row["contract"]["result"] for row in rows)}
+            if contracts is not None
+            else {}
+        ),
         "impact_counts": Counter(row["impact"] for row in rows),
         "unrecorded_counts": Counter(
             name for row in rows for name in row["not_recorded"]

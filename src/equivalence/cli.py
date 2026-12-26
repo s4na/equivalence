@@ -136,16 +136,25 @@ def flow_details(rows, pair):
     for index, row in enumerate(rows):
         case = row["case"]
         a, b = (side.get(case, {}) for side in pair)
-        passed = row["result"] == "match" and (
-            "publication" not in row
-            or all(
-                row["publication"][side]["result"] == "match"
-                for side in ("left", "right")
+        passed = (
+            row["result"] == "match"
+            and row.get("contract", {}).get("result", "match") == "match"
+            and (
+                "publication" not in row
+                or all(
+                    row["publication"][side]["result"] == "match"
+                    for side in ("left", "right")
+                )
             )
         )
         opened = "" if passed else " open"
+        contract = ""
+        if "contract" in row:
+            outcome = row["contract"]["result"]
+            style = "different" if outcome == "violation" else outcome
+            contract = f' · <span class="{style}">Contract · {escape(outcome)}</span>'
         parts.append(
-            f'<details id="flow-{index}"{opened}><summary class="{row["result"]}">{escape(case)} · {row["result"]}</summary>'
+            f'<details id="flow-{index}"{opened}><summary class="{row["result"]}">{escape(case)} · {row["result"]}{contract}</summary>'
         )
         parts.append(f"<p>Impact · {escape(row['impact'])}</p>")
         for title, names in (
@@ -157,6 +166,8 @@ def flow_details(rows, pair):
         parts.append(show(a.get("scenario", a.get("batch", a.get("request")))))
         if "publication" in row:
             parts.append("<b>Publication contract</b>" + show(row["publication"]))
+        if "contract" in row:
+            parts.append("<b>Case contract</b>" + show(row["contract"]))
         if "bindings" in a or "bindings" in b:
             parts.append(
                 "<details><summary>SQL bind diagnostics</summary>"
@@ -229,6 +240,12 @@ th{background:#eef3f8}pre{white-space:pre-wrap;overflow-wrap:anywhere}.different
             "</table><pre>" + escape(json.dumps(score["mistakes"], indent=2)) + "</pre>"
         )
     if flow_pair:
+        if "contract_counts" in report:
+            body += (
+                "<h2>Contracts</h2><p>"
+                + escape(json.dumps(report["contract_counts"]))
+                + "</p>"
+            )
         body += (
             "<h2>Impact</h2><p>" + escape(json.dumps(report["impact_counts"])) + "</p>"
         )
@@ -442,6 +459,11 @@ def main(argv=None):
         cmd.add_argument("--html", type=Path)
         cmd.add_argument("--json", type=Path)
         if mode == "flows":
+            cmd.add_argument(
+                "--contracts",
+                type=Path,
+                help="independent per-case expectations for each recorded side",
+            )
             cmd.add_argument(
                 "--publish-after-commit",
                 metavar="KIND",
@@ -720,14 +742,30 @@ def main(argv=None):
                     raise Unsupported("expected per-case layer labels")
                 for case, layers in labels.items():
                     requirements.setdefault(case, []).extend(layers)
+            contracts = None
+            if args.contracts:
+                contracts = load_observations(
+                    args.contracts.read_text(encoding="utf-8")
+                )
+                if not isinstance(contracts, dict):
+                    raise Unsupported("expected case contracts")
             report = flows(
                 *flow_pair,
                 baseline=args.baseline,
                 required=args.require_layer,
                 requirements=requirements,
                 publish_after_commit=args.publish_after_commit,
+                contracts=contracts,
             )
             results.extend(report["counts"])
+            if "contract_counts" in report:
+                print(
+                    "Contracts", json.dumps(report["contract_counts"], sort_keys=True)
+                )
+                results.extend(
+                    "different" if key == "violation" else key
+                    for key in report["contract_counts"]
+                )
             if args.expected:
                 score = report["accuracy"] = accuracy(report, labels)
                 print(
@@ -744,6 +782,22 @@ def main(argv=None):
                     json.dumps(report["unrecorded_counts"], sort_keys=True),
                 )
             for row in report["observations"]:
+                if "contract" in row:
+                    for side in ("left", "right"):
+                        reading = row["contract"][side]
+                        if "reason" in reading:
+                            print(row["case"], side, "unknown", reading["reason"])
+                        for name, check in reading.get("checks", {}).items():
+                            if check["result"] != "match":
+                                print(
+                                    row["case"],
+                                    side,
+                                    name,
+                                    check["result"],
+                                    check.get("paths")
+                                    or check.get("missing")
+                                    or check.get("reason", ""),
+                                )
                 if "publication" in row:
                     for side in ("left", "right"):
                         outcome = row["publication"][side]["result"]

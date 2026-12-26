@@ -1,0 +1,15 @@
+tests = ["test_contracts"]
+mutations = [
+    ['summary', 'contract_result', 'pass empty evidence', 'or not results:', ':'],
+    ['summary', 'contract_result', 'hide a known violation', 'if "violation" in results:', 'if False:'],
+    ['summary', 'contract_result', 'accept one matching check', 'all(value == "match" for value in results)', 'any(value == "match" for value in results)'],
+    ['contract', 'contracts', 'ignore a failed job', 'if job["status"] != "completed"', 'if False'],
+    ['contract', 'contracts', 'allow invalid parent indexes', '0 <= parent < index', '0 <= parent <= index'],
+    ['contract', 'contracts', 'ignore rolled back writes', 'for i in _writes(sql)', 'for i in []'],
+    ['contract', 'contracts', 'hide a known server failure', 'and status != spec["status"]', 'and False'],
+    ['contract', 'contracts', 'assume complete batch SQL', '{"state", "jobs", "mysql", "order"} - valid', '{"state", "jobs"} - valid'],
+    ['contract', 'contracts', 'ignore retry evidence', 'job["attempts"] != 1', 'False'],
+    ['contract', 'contracts', 'drop job arguments', 'for k in ("kind", "args", "parent")', 'for k in ("kind", "parent")'],
+    ['contract', 'contracts', 'forget missing cases', '{"result": "unknown", "reason": "missing case contract"}', '{"result": "match", "reason": "missing case contract"}'],
+    ['contract', 'contracts', 'skip the final delta', 'actual["state"] = record["state"]', 'actual["state"] = spec.get("state", {})'],
+]
