@@ -6,6 +6,8 @@ issue, pull request, review comment and attachment as public.
 See the [development plan](PLAN.md) for priorities and completion criteria.
 The [public project evaluations](PLAN.md#公開プロダクトでの検証) distinguish
 static findings from runtime comparisons.
+See the [intermediate state model](PLAN.md#処理の途中を-lean-でどう表すか)
+for the alternatives tested and the limits of the proposed comparison.
 
 - Keep private project content and personal information out of this repository.
   Never copy application code, internal names, business rules, schemas, real
