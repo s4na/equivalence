@@ -48,7 +48,7 @@ jobs:
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - run: make lint
       - run: make test
-      - name: Detect Rails, batch, concurrency, service and arithmetic mutations
+      - name: Detect input, Rails, publication, batch, concurrency, service and arithmetic mutations
         run: make mutations
       - run: bundle exec make integration
       - name: Exercise real services including concurrent Redis and OpenSearch updates
@@ -65,7 +65,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install .
-      - name: Verify arithmetic, predicates, joint serial outcomes and accuracy scoring
+      - name: Verify arithmetic, predicates, publication order, joint outcomes and accuracy scoring
         run: |
           archive=lean-4.22.0-linux.tar.zst
           curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' \

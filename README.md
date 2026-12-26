@@ -458,7 +458,7 @@ the [independent check](tests/probes/check.py). It creates temporary databases
 and users for two small apps with their own routes, tables and handlers. The
 check covers rollback, an extra lock, reordered filters and two counts that
 happen to agree until one row changes. It also changes one side at a time
-in Rails and Go, scoring 110 labeled observations across 25 cases including
+in Rails and Go, scoring 146 labeled observations across 33 cases including
 deferred jobs and standalone batches. A separate trial drops evidence.
 
 ```sh
@@ -692,6 +692,38 @@ are excluded. Defaults are `--max-jobs 64` per request and
 `--job-timeout 90` seconds per reply. Incomplete execution cannot establish
 a match. Only jobs supplied by the driver participate. To test overlapping
 work, use [concurrent jobs](#check-concurrent-jobs).
+
+### Check publication after commit
+
+The SQL recorder keeps bind diagnostics outside the compared layers.
+`bindings.request` and `bindings.jobs` use zero-based statement and job
+indices. `driver` contains converted arguments. Rails also includes `before`
+when every original value is available. Strings use SHA-256 digests.
+Compare these with the independently read row changes under `state`.
+Bind positions alone do not identify the destination column.
+
+To observe publication order, mark **queue acceptance** synchronously.
+Use `SQLTrace.capture(enqueues: true)` and call `trace.enqueue(id)` on
+the yielded trace, or call `trace.Enqueue(id)` in Go. Return the third
+Ruby result or Go's `trace.Enqueues()` as `enqueues` alongside `jobs`
+in the driver or worker reply. Each entry pairs a local job ID with
+`after`, the count of completed SQL calls including transaction boundaries.
+Use an empty list for no jobs. The recorder checks identity and order,
+then retains only the counts. Legacy recordings lack timing evidence.
+
+Pass `--publish-after-commit KIND` to `equiv flows` when each case must
+have exactly one job of that kind. Use `@request` for the foreground.
+The selected operation must write in one explicit transaction, commit,
+then publish exactly once. A separate read must show a change in a written
+table. Reads do not count as writes. Missing evidence, retries or an
+ambiguous selection yield `unknown`. This check requires raw SQL captures,
+one synchronous execution context and an isolated database and queue.
+
+Each side's `publication` result is independent of pairwise agreement.
+A violation exits 1 even if the implementations match. Unresolved evidence
+exits 2 unless a difference or violation was found. The [Lean proof](proofs/Publication.lean)
+checks the order rule given faithful events and a durable-change flag.
+It cannot establish that the correct row or value changed.
 
 ### Compare standalone batches
 
