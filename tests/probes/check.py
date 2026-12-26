@@ -1,11 +1,16 @@
 """Run against the active Compose project using a disposable database."""
 
+import argparse
 import hashlib
 import json
+import os
 import secrets
 import shlex
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -50,7 +55,14 @@ SCENARIOS = {
 }
 
 
-def build(directory):
+def build(directory, *, host_drivers):
+    if host_drivers:
+        subprocess.run(
+            ["go", "build", "-C", HERE, "-o", directory / "counts", "."],
+            env={**os.environ, "CGO_ENABLED": "0"},
+            check=True,
+        )
+        return
     subprocess.run(
         [
             "docker",
@@ -83,12 +95,14 @@ def admin(sql):
 
 
 @contextmanager
-def database(directory):
+def database(directory, host_port):
     name = "probe" + secrets.token_hex(10)
     password = secrets.token_hex(20)
     secret = directory / name
     secret.write_text(password)
-    secret.chmod(0o444)  # Non-root containers mount this file, not its private parent.
+    driver = partial(app, directory, name, host_port)
+    # Non-root containers mount this file, not its private parent.
+    secret.chmod(0o444 if host_port is None else 0o600)
     with ExitStack() as cleanup:
         admin(f"CREATE DATABASE {name};")
         cleanup.callback(admin, f"DROP DATABASE {name};")
@@ -103,15 +117,51 @@ def database(directory):
         )
 
         # Keep the client password out of argv and the host environment.
-        config = f"/tmp/{name}.cnf"
-        command = [*MYSQL, "sh", "-eC", "-c", 'umask 077; cat > "$1"', "sh", config]
         credentials = f"[client]\nuser={name}\npassword={password}\n"
-        subprocess.run(command, input=credentials, text=True, check=True)
-        cleanup.callback(subprocess.run, [*MYSQL, "rm", "-f", config], check=True)
-        yield name, [*MYSQL, "mysql", f"--defaults-extra-file={config}", "-BNr", name]
+        if host_port is not None:
+            config = directory / f"{name}.cnf"
+            config.write_text(credentials)
+            config.chmod(0o600)
+            cli = [
+                "mysql",
+                f"--defaults-file={config}",
+                "--host=127.0.0.1",
+                f"--port={host_port}",
+            ]
+        else:
+            config = f"/tmp/{name}.cnf"
+            command = [*MYSQL, "sh", "-eC", "-c", 'umask 077; cat > "$1"', "sh", config]
+            subprocess.run(command, input=credentials, text=True, check=True)
+            cleanup.callback(subprocess.run, [*MYSQL, "rm", "-f", config], check=True)
+            cli = [*MYSQL, "mysql", f"--defaults-extra-file={config}"]
+        yield driver, [*cli, "-BNr", name]
 
 
-def app(directory, name, service, flag=None):
+def app(directory, name, host_port, service, flag=None):
+    if host_port is not None:
+        cmd = [
+            "env",
+            "DB_HOST=127.0.0.1",
+            f"DB_PORT={host_port}",
+            f"DB_NAME={name}",
+            f"DB_USER={name}",
+            f"DB_PASSWORD_FILE={directory / name}",
+        ]
+        if flag:
+            cmd.append(f"{flag}=1")
+        if service == "rails":
+            cmd += [
+                f"BUNDLE_GEMFILE={HERE.parents[1] / 'demo/rails/Gemfile'}",
+                "RAILS_ENV=production",
+                "bundle",
+                "exec",
+                "ruby",
+                str(HERE / "probe.rb"),
+            ]
+        else:
+            cmd.append(str(directory / "counts"))
+        return shlex.join(cmd)
+
     cmd = [*COMPOSE, "run", "--rm", "--no-deps", "-T"]
     cmd += ["-e", f"DB_NAME={name}", "-e", f"DB_USER={name}"]
     cmd += [
@@ -342,24 +392,27 @@ def check_contracts(left, right, record, write):
             expect(row["contract"][side]["result"], "violation" if faulty else "match")
 
 
-def check_mutations(directory, batch, reset, record, write):
+def check_mutations(primary, host_port):
+    directory = primary.directory
     spec = {"kind": "activate", "args": {"group": 7}}
     cases = directory / "batches.json"
     cases.write_text(json.dumps({"activate": spec}))
 
-    def capture(service, scenario, flag=None):
+    def capture(probe, service, scenario, flag=None):
         if scenario == "read":
-            return record(service, GET, flag)
+            return probe.record(service, GET, flag)
         if scenario == "source":
-            return record(service, GET, flag, vary=True)
+            return probe.record(service, GET, flag, vary=True)
         if scenario == "save":
-            return write(service, flag)
+            return probe.write(service, flag)
         if scenario == "queue":
-            return write(service, flag, method=POST)
+            return probe.write(service, flag, method=POST)
         expect(scenario, "batch")
         # Rails runs the child in a separate process. Go uses the root driver.
-        path = batch(service, cases, flag, standalone=True, worker=service == "rails")
-        reset()
+        path = probe.batch(
+            service, cases, flag, standalone=True, worker=service == "rails"
+        )
+        probe.reset()
         row = json.loads(path.read_text())["activate"]
         expect(row["batch"], spec)
         expect("http" in row or "request" in row, False)
@@ -375,14 +428,28 @@ def check_mutations(directory, batch, reset, record, write):
                     for layer in layers
                 }
 
+    def samples(name):
+        with ExitStack() as stack:
+            # Keep the variant pair for source trials. Concurrent writers
+            # must each own the database they snapshot, modify and reset.
+            probe = primary
+            if host_port is not None and name != "source":
+                base = stack.enter_context(database(directory, host_port))
+                probe = Recorder(directory, base)
+            left = {name: capture(probe, "rails", name)}
+            right = {name: capture(probe, "go", name)}
+            for flag in SCENARIOS[name][1]:
+                # Keep exactly one side unchanged for each isolated edit.
+                a, b = f"{name}-rails-{flag}", f"{name}-go-{flag}"
+                left[a], right[a] = capture(probe, "rails", name, flag), right[name]
+                left[b], right[b] = left[name], capture(probe, "go", name, flag)
+            return left, right
+
     left, right = {}, {}
-    for name, (_, edits) in SCENARIOS.items():
-        left[name], right[name] = capture("rails", name), capture("go", name)
-        for flag in edits:
-            # Keep exactly one side unchanged for each isolated edit.
-            a, b = f"{name}-rails-{flag}", f"{name}-go-{flag}"
-            left[a], right[a] = capture("rails", name, flag), right[name]
-            left[b], right[b] = left[name], capture("go", name, flag)
+    with ThreadPoolExecutor(max_workers=3 if host_port is not None else 1) as pool:
+        for rails, go in pool.map(samples, SCENARIOS):
+            left.update(rails)
+            right.update(go)
 
     result = score(directory / "edits", left, right, labels)
     overall = result["accuracy"]["overall"]
@@ -475,10 +542,10 @@ def check_mutations(directory, batch, reset, record, write):
     expect(gaps["unknown_rate"]["value"], 1.0)
     expect(gaps["recall"]["value"], 0.0)
     expect(gaps["false_positive_rate"]["value"], None)
-    check_contracts(left, right, record, write)
+    check_contracts(left, right, primary.record, primary.write)
 
 
-def check_races(directory, name, cli):
+def check_races(directory, driver, cli):
     job = {"kind": "increment", "args": {"id": 2}}
     cases = directory / "races.json"
     cases.write_text(json.dumps({"inc": {"jobs": [job, job], "checkpoints": ["read"]}}))
@@ -493,7 +560,7 @@ def check_races(directory, name, cli):
                 "--cases",
                 cases,
                 "--driver",
-                app(directory, name, service, flag),
+                driver(service, flag),
                 "--database",
                 shlex.join(cli),
                 "--reset",
@@ -532,17 +599,14 @@ def check_races(directory, name, cli):
     )
 
 
-def check(directory, base, variant):
-    name, cli = base
-    changed, changed_cli = variant
-    subprocess.run(
-        changed_cli,
-        input="UPDATE visits SET active=1 WHERE id=2;",
-        check=True,
-        text=True,
-    )
+@dataclass
+class Recorder:
+    directory: Path
+    base: tuple
+    variant: tuple | None = None
 
     def batch(
+        self,
         service,
         cases,
         flag=None,
@@ -552,7 +616,8 @@ def check(directory, base, variant):
         worker=False,
         standalone=False,
     ):
-        out = directory / (secrets.token_hex(8) + ".json")
+        driver, cli = self.base
+        out = self.directory / (secrets.token_hex(8) + ".json")
         cmd = [
             "equiv",
             "record",
@@ -561,15 +626,17 @@ def check(directory, base, variant):
             "--out",
             out,
             "--driver",
-            app(directory, name, service, flag),
+            driver(service, flag),
             "--database",
             shlex.join(cli),
         ]
+        if vary or explore:
+            changed, changed_cli = self.variant
         if vary:
             cmd.extend(
                 [
                     "--variant",
-                    app(directory, changed, service, flag),
+                    changed(service, flag),
                     shlex.join(changed_cli),
                 ]
             )
@@ -579,7 +646,7 @@ def check(directory, base, variant):
             cmd.extend(
                 [
                     "--explore",
-                    app(directory, changed, service, flag),
+                    changed(service, flag),
                     shlex.join(changed_cli),
                     "--column",
                     "visits.active",
@@ -592,25 +659,44 @@ def check(directory, base, variant):
         subprocess.run(cmd, check=True)
         return out
 
-    def record(service, method, flag=None, **options):
-        cases = directory / "cases.json"
+    def record(self, service, method, flag=None, **options):
+        cases = self.directory / (secrets.token_hex(8) + ".json")
         cases.write_text(json.dumps({"count": method}))
-        out = batch(service, cases, flag, worker=method["method"] == "POST", **options)
+        out = self.batch(
+            service, cases, flag, worker=method["method"] == "POST", **options
+        )
         return json.loads(out.read_text())["count"]
 
-    def reset():
+    def reset(self):
+        _, cli = self.base
         subprocess.run(
             cli, input="UPDATE visits SET active=(id = 1);", check=True, text=True
         )
 
-    def write(service, flag=None, method=PUT):
-        saved = record(service, method, flag)
-        reset()
+    def write(self, service, flag=None, method=PUT):
+        saved = self.record(service, method, flag)
+        self.reset()
         return saved
 
-    check_casts(record, cli)
-    check_generated(directory, batch)
-    check_mutations(directory, batch, reset, record, write)
+
+def check(directory, base, variant, shard, host_port):
+    probe = Recorder(directory, base, variant)
+    _, cli = base
+    _, changed_cli = variant
+    subprocess.run(
+        changed_cli,
+        input="UPDATE visits SET active=1 WHERE id=2;",
+        check=True,
+        text=True,
+    )
+
+    if shard in (None, "requests"):
+        check_casts(probe.record, cli)
+        check_generated(directory, probe.batch)
+    if shard in (None, "mutations"):
+        check_mutations(probe, host_port)
+    if shard == "mutations":
+        return
 
     # Start with an unchanged clone. The recorder selects and restores cells.
     subprocess.run(
@@ -619,10 +705,10 @@ def check(directory, base, variant):
         check=True,
         text=True,
     )
-    measured = record("rails", GET, explore=True)
+    measured = probe.record("rails", GET, explore=True)
     expect(len(measured["sources"]), 2)
-    verify(measured, record("go", GET, explore=True))
-    verify(measured, record("go", GET, "WRONG_SOURCE", explore=True), "sources")
+    verify(measured, probe.record("go", GET, explore=True))
+    verify(measured, probe.record("go", GET, "WRONG_SOURCE", explore=True), "sources")
     for db in (cli, changed_cli):
         expect(
             subprocess.check_output(
@@ -630,12 +716,29 @@ def check(directory, base, variant):
             ).split(),
             ["1", "0"],
         )
-    check_races(directory, name, cli)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shard", choices=("requests", "mutations", "races"))
+    parser.add_argument(
+        "--host-drivers",
+        action="store_true",
+        help="Run Go, the demo Rails bundle and mysql locally against Compose MySQL on 127.0.0.1:$DB_PORT (default 3306).",
+    )
+    args = parser.parse_args()
+    host_port = int(os.getenv("DB_PORT", "3306")) if args.host_drivers else None
+    with TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        build(directory, host_drivers=args.host_drivers)
+        with database(directory, host_port) as base:
+            if args.shard != "races":
+                with database(directory, host_port) as variant:
+                    check(directory, base, variant, args.shard, host_port)
+            if args.shard in (None, "races"):
+                check_races(directory, *base)
+    print(f"Independent Rails and Go probes passed ({args.shard or 'all'}).")
 
 
 if __name__ == "__main__":
-    with TemporaryDirectory() as tmp:
-        build(tmp)
-        with database(Path(tmp)) as base, database(Path(tmp)) as variant:
-            check(Path(tmp), base, variant)
-    print("Independent Rails and Go probes passed.")
+    main()
