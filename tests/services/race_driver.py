@@ -7,7 +7,7 @@ from contextlib import ExitStack
 from urllib.parse import urlsplit
 
 import redis
-from test_catalog import LOCAL, Clients, mysql
+from clients import LOCAL, Clients, mysql
 
 
 def conditional_increment(clients, document):

@@ -12,20 +12,20 @@ import tempfile
 import time
 import unittest
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
 
 import pymysql
 import redis
+from clients import LOCAL, Clients, mysql
 
 from equivalence.flows import compare_case
 from equivalence.graphs import SERVICES, Capture, graphs
 from equivalence.recording import record_cases
 
 APPS = Path(__file__).resolve().parents[1] / "apps"
-LOCAL = "127.0.0.1"
 CASES = {
     "cold": "/catalog/red",
     "warm": "/catalog/red",
@@ -34,104 +34,55 @@ CASES = {
 }
 
 
-def start(cls, image, port, *args, env=None):
+def start(image, port, *args, env=None):
     cid = subprocess.check_output(
         ["docker", "run", "--rm", "-d", "-p", f"{LOCAL}::{port}", *args, image],
         text=True,
         env=env,
     ).strip()
-    cls.addClassCleanup(
+    unittest.addModuleCleanup(
         subprocess.run, ["docker", "stop", cid], stdout=subprocess.DEVNULL, timeout=40
     )
     addr = subprocess.check_output(["docker", "port", cid, str(port)], text=True)
     return cid, int(addr.strip().split(":")[-1])
 
 
-def mysql(sql_port, key):
-    return pymysql.connect(
-        host=LOCAL,
-        port=sql_port,
-        user="reader",
-        password=key,
-        database="demo",
-        autocommit=True,
-        connect_timeout=3,
-        read_timeout=5,
-    )
-
-
-class Clients:
-    def __init__(self, db, cache, port):
-        self.db, self.cache, self.port = db, cache, port
-
-    def http(self, verb, path, body=None):
-        conn = HTTPConnection(LOCAL, self.port, timeout=8)
-        try:
-            conn.request(
-                verb,
-                path,
-                json.dumps(body) if body else None,
-                {"Content-Type": "application/json"},
-            )
-            res = conn.getresponse()
-            data = json.loads(res.read())
-            if res.status >= 400:
-                raise OSError(res.status)
-            return data
-        finally:
-            conn.close()
-
-    def execute(self, kind, args):
-        if kind == "application":
-            return True
-        if kind == "mysql":
-            with self.db.cursor() as cursor:
-                cursor.execute(args[0], (args[1],))
-                row = cursor.fetchone()
-                return row[0] if row else None
-        if kind == "search":
-            data = self.http("POST", "/catalog/_search", args)
-            return [int(hit["_id"]) for hit in data["hits"]["hits"]]
-        if kind == "cache" and args[0] == "GET":
-            value = self.cache.get(args[1])
-            return json.loads(value) if value else None
-        if kind == "cache" and args[0] == "SETEX":
-            return self.cache.setex(args[1], args[2], json.dumps(args[3]))
-        raise ValueError(kind)
-
-
 class Services(Clients):
-    def __init__(self, cls):
+    def __init__(self):
         self.key = secrets.token_hex(18)
-        self.mysql_id, self.mysql_port = start(
-            cls,
-            "mysql:8.0.42",
-            3306,
-            "-e",
-            "MYSQL_DATABASE=demo",
-            "-e",
-            "MYSQL_RANDOM_ROOT_PASSWORD=yes",
-            "-e",
-            "MYSQL_USER=reader",
-            "-e",
-            "MYSQL_PASSWORD",
-            env={**os.environ, "MYSQL_PASSWORD": self.key},
-        )
-        _, self.redis_port = start(cls, "redis:7.0-alpine", 6379)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            search = pool.submit(
+                start,
+                "opensearchproject/opensearch:3.10.1",
+                9200,
+                "-e",
+                "discovery.type=single-node",
+                "-e",
+                "DISABLE_INSTALL_DEMO_CONFIG=true",
+                "-e",
+                "DISABLE_SECURITY_PLUGIN=true",
+                "-e",
+                "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m",
+            )
+            db = pool.submit(
+                start,
+                "mysql:8.0.42",
+                3306,
+                "-e",
+                "MYSQL_DATABASE=demo",
+                "-e",
+                "MYSQL_RANDOM_ROOT_PASSWORD=yes",
+                "-e",
+                "MYSQL_USER=reader",
+                "-e",
+                "MYSQL_PASSWORD",
+                env={**os.environ, "MYSQL_PASSWORD": self.key},
+            )
+            cache = pool.submit(start, "redis:7.0-alpine", 6379)
+            _, self.port = search.result()
+            self.mysql_id, self.mysql_port = db.result()
+            _, self.redis_port = cache.result()
         self.cache = redis.Redis(host=LOCAL, port=self.redis_port, socket_timeout=5)
-        _, self.port = start(
-            cls,
-            "opensearchproject/opensearch:3.10.1",
-            9200,
-            "-e",
-            "discovery.type=single-node",
-            "-e",
-            "DISABLE_INSTALL_DEMO_CONFIG=true",
-            "-e",
-            "DISABLE_SECURITY_PLUGIN=true",
-            "-e",
-            "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m",
-        )
         for _ in range(100):
             try:
                 self.cache.ping()
@@ -142,8 +93,8 @@ class Services(Clients):
                 time.sleep(1)
         else:
             raise RuntimeError("temporary services did not start")
-        cls.addClassCleanup(self.db.close)
-        cls.addClassCleanup(self.cache.close)
+        unittest.addModuleCleanup(self.db.close)
+        unittest.addModuleCleanup(self.cache.close)
         self.http(
             "PUT",
             "/catalog",
@@ -236,51 +187,12 @@ def changed_go(old, new):
         yield root
 
 
-class Catalog(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.services = Services(cls)
-        cls.reference = cls.run_app(APPS / "rails")
+def setUpModule():
+    # Share the same disposable stack when running both suites locally.
+    ServiceTest.services = Services()
 
-    @classmethod
-    def run_app(cls, root):
-        cls.services.cache.flushdb()
-        with app(root) as proc:
-            records = {
-                case: trace(proc, cls.services, path) for case, path in CASES.items()
-            }
-        return {"graphs": records}
 
-    def test_requests(self):
-        actual = self.run_app(APPS / "go")
-        report = graphs(self.reference, actual, runtime=True)
-        self.assertEqual(report["counts"], {"match": 4}, report)
-        for key, counts, response in [
-            ("cold", [3, 1, 2], [200, {"titles": ["ball", "kite"]}]),
-            ("warm", [0, 0, 1], [200, {"titles": ["ball", "kite"]}]),
-            ("empty", [0, 1, 2], [200, {"titles": []}]),
-            ("invalid", [0, 0, 0], [422, {"error": "color"}]),
-        ]:
-            graph = actual["graphs"][key]
-            self.assertEqual(graph["nodes"][-1]["value"], response)
-            self.assertEqual([graph["coverage"][k] for k in SERVICES], counts)
-
-    def test_hidden_changes(self):
-        for old, new, layer in [
-            ("enabled = 1", "enabled > 0", "mysql"),
-            ('"size": 10', '"size": 20', "search"),
-            ("key, 90", "key, 60", "cache"),
-            ('&title, "search"', '&title, "application"', "dependencies"),
-            ("enabled = 1", "enabled = 0", "response"),
-        ]:
-            with self.subTest(layer=layer), changed_go(old, new) as root:
-                report = graphs(self.reference, self.run_app(root), runtime=True)
-                row = report["endpoints"][0]
-                self.assertEqual(row["endpoint"], "cold")
-                self.assertEqual(row["layers"][layer]["result"], "different")
-                if layer != "response":
-                    self.assertEqual(row["layers"]["response"]["result"], "match")
-
+class ServiceTest(unittest.TestCase):
     def database_command(self):
         return shlex.join(
             [
@@ -294,35 +206,8 @@ class Catalog(unittest.TestCase):
             ]
         )
 
-    def record_request(self, spec, driver, argument, *, timeline=False):
-        services = self.services
-        script = Path(__file__).with_name(driver)
-        with patch.dict(os.environ, CATALOG_PASSWORD=services.key):
-            return record_cases(
-                {"case": spec},
-                shlex.join(
-                    [
-                        sys.executable,
-                        str(script),
-                        str(argument),
-                        str(services.mysql_port),
-                    ]
-                ),
-                self.database_command(),
-                redis_port=services.redis_port,
-                search_port=services.port,
-                timeline=timeline,
-            )["case"]
 
-    def record_cold(self, root, *, timeline=False):
-        self.services.cache.flushdb()
-        return self.record_request(
-            {"method": "GET", "path": CASES["cold"]},
-            "wire_driver.py",
-            root,
-            timeline=timeline,
-        )
-
+class Races(ServiceTest):
     def test_concurrent_service_updates(self):
         services = self.services
         services.http("PUT", "/totals", {"settings": {"number_of_replicas": 0}})
@@ -453,6 +338,80 @@ class Catalog(unittest.TestCase):
         with patch.dict(os.environ, CATALOG_PASSWORD=services.key):
             capture("mixed", "redis", database=True)
 
+
+class Catalog(ServiceTest):
+    @classmethod
+    def setUpClass(cls):
+        cls.reference = cls.run_app(APPS / "rails")
+
+    @classmethod
+    def run_app(cls, root):
+        cls.services.cache.flushdb()
+        with app(root) as proc:
+            records = {
+                case: trace(proc, cls.services, path) for case, path in CASES.items()
+            }
+        return {"graphs": records}
+
+    def test_requests(self):
+        actual = self.run_app(APPS / "go")
+        report = graphs(self.reference, actual, runtime=True)
+        self.assertEqual(report["counts"], {"match": 4}, report)
+        for key, counts, response in [
+            ("cold", [3, 1, 2], [200, {"titles": ["ball", "kite"]}]),
+            ("warm", [0, 0, 1], [200, {"titles": ["ball", "kite"]}]),
+            ("empty", [0, 1, 2], [200, {"titles": []}]),
+            ("invalid", [0, 0, 0], [422, {"error": "color"}]),
+        ]:
+            graph = actual["graphs"][key]
+            self.assertEqual(graph["nodes"][-1]["value"], response)
+            self.assertEqual([graph["coverage"][k] for k in SERVICES], counts)
+
+    def test_hidden_changes(self):
+        for old, new, layer in [
+            ("enabled = 1", "enabled > 0", "mysql"),
+            ('"size": 10', '"size": 20', "search"),
+            ("key, 90", "key, 60", "cache"),
+            ('&title, "search"', '&title, "application"', "dependencies"),
+            ("enabled = 1", "enabled = 0", "response"),
+        ]:
+            with self.subTest(layer=layer), changed_go(old, new) as root:
+                report = graphs(self.reference, self.run_app(root), runtime=True)
+                row = report["endpoints"][0]
+                self.assertEqual(row["endpoint"], "cold")
+                self.assertEqual(row["layers"][layer]["result"], "different")
+                if layer != "response":
+                    self.assertEqual(row["layers"]["response"]["result"], "match")
+
+    def record_request(self, spec, driver, argument, *, timeline=False):
+        services = self.services
+        script = Path(__file__).with_name(driver)
+        with patch.dict(os.environ, CATALOG_PASSWORD=services.key):
+            return record_cases(
+                {"case": spec},
+                shlex.join(
+                    [
+                        sys.executable,
+                        str(script),
+                        str(argument),
+                        str(services.mysql_port),
+                    ]
+                ),
+                self.database_command(),
+                redis_port=services.redis_port,
+                search_port=services.port,
+                timeline=timeline,
+            )["case"]
+
+    def record_cold(self, root, *, timeline=False):
+        self.services.cache.flushdb()
+        return self.record_request(
+            {"method": "GET", "path": CASES["cold"]},
+            "wire_driver.py",
+            root,
+            timeline=timeline,
+        )
+
     def test_cache_invalidation_before_commit(self):
         def record(phase):
             self.services.cache.set("catalog:red", '["ball","kite"]')
@@ -518,3 +477,20 @@ class Catalog(unittest.TestCase):
                 self.assertEqual(report["result"], "different", report)
                 self.assertEqual(report["layers"][layer]["paths"], [path])
                 self.assertEqual(report["layers"]["http"]["result"], "match")
+
+
+def load_tests(loader, tests, pattern):
+    suite = os.environ.get("EQUIV_SERVICE_SUITE")
+    if suite is None:
+        return tests
+    if suite not in {"catalog", "races"}:
+        raise ValueError("EQUIV_SERVICE_SUITE must be catalog or races")
+    selected = unittest.TestSuite(
+        test
+        for group in tests
+        for test in group
+        if isinstance(test, Races) == (suite == "races")
+    )
+    if not selected.countTestCases():
+        raise ValueError(f"No service tests selected for {suite}")
+    return selected

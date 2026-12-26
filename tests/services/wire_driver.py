@@ -7,7 +7,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import redis
-from test_catalog import Clients, app, mysql, trace
+from clients import Clients, mysql
+from test_catalog import app, trace
 
 
 def main(root, port):
