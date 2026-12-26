@@ -856,6 +856,27 @@ private. They can contain source, query strings, SQL literals and paths.
   Arbitrary routers, middleware setup and build configurations may need
   a test mux. Launcher arguments are split without a shell.
 
+### Exercise raw query inputs
+
+Add `--probe-query n` to a GET whose query does not already contain `n`.
+Each path expands to 13 requests including omission, blank, reordered and
+identical duplicates, malformed digits and signed integer boundaries. The
+32-case cap still applies. The [integration test](tests/integration/test_raw_query.py)
+compares the default Go getter with a handler selecting the last value.
+
+Read `http_result` and `http_counts` separately from graph differences.
+An HTTP match covers status, Location and body for one run. It does not
+extend the static proof over common decimal inputs. `query.reads` compares
+the observed values for that key at Rails parameter lookups and supported
+Go query getters. Missing, unsupported or conflicting readings are unknown.
+Rails parameter maps can also include path and nested fields.
+
+`execution[].observations` lists reads and conversions (`to_i`, `ParseInt`,
+`Atoi`, `ParseBool`) separately. Strings use SHA-256 digests. Equal values
+do not establish provenance. `calls` shows entered application methods and
+Ruby raises, including callbacks that ran on the request thread. Child
+jobs and other threads need separate evidence.
+
 ### Read the evidence
 
 `rails.json` and `go.json` store executed nodes, locations and edges.
