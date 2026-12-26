@@ -44,24 +44,119 @@ def _go_files(root):
                 yield path
 
 
-def _go(call):
+def _registration(call):
+    return call.type == "call_expression" and text(
+        field(field(call, "function"), "field")
+    ) in ("HandleFunc", "Handle")
+
+
+def _registration_args(call):
     receiver = field(field(call, "function"), "operand")
     args = children(field(call, "arguments"))
+    while receiver is not None and receiver.type == "selector_expression":
+        receiver = field(receiver, "operand")
     require(
-        receiver.type == "identifier" and len(args) == 2, "unsupported registration"
+        receiver is not None and receiver.type == "identifier" and len(args) == 2,
+        "unsupported registration",
     )
-    pattern = (
-        text(args[0])[1:-1]
-        if args[0].type == "raw_string_literal"
-        else literal(args[0])
+    return args
+
+
+def _string_expr(node, values, depth=0):
+    require(depth <= 16, "nested route expression")
+    if node.type == "identifier":
+        name = text(node)
+        require(name in values, "unknown pattern name")
+        return values[name]
+    if node.type == "binary_expression":
+        require(text(field(node, "operator")) == "+", "unsupported pattern operator")
+        left = _string_expr(field(node, "left"), values, depth + 1)
+        right = _string_expr(field(node, "right"), values, depth + 1)
+        require(len(left) + len(right) <= 8192, "oversized pattern")
+        return left + right
+    return text(node)[1:-1] if node.type == "raw_string_literal" else literal(node)
+
+
+def _range_values(call):
+    """Expand a direct loop over a small literal slice, with one optional prefix."""
+    statement = call.parent
+    require(statement.type == "expression_statement", "indirect registration")
+    block = statement.parent.parent
+    require(
+        block.type == "block" and block.parent.type == "for_statement", "expected range"
     )
+    clause = children(block.parent)[0]
+    names = children(field(clause, "left"))
+    source = field(clause, "right")
+    require(
+        clause.type == "range_clause"
+        and any(c.type == ":=" for c in clause.children)
+        and len(names) == 2
+        and text(names[0]) == "_"
+        and text(names[1]) != "_"
+        and source.type == "composite_literal"
+        and text(field(source, "type")) == "[]string",
+        "expected a literal string range",
+    )
+    items = children(field(source, "body"))
+    require(
+        1 <= len(items) <= 32 and all(n.type == "literal_element" for n in items),
+        "unsupported slice elements",
+    )
+    variable = text(names[1])
+    prefix = expr = None
+    # Check the entire body. A break or return after this registration
+    # can still prevent the next literal from reaching it.
+    require(statement.parent.named_child_count <= 64, "registration block too large")
+    body = children(statement.parent)
+    if body[0].type == "short_var_declaration":
+        declaration = body.pop(0)
+        lhs, rhs = (children(field(declaration, side)) for side in ("left", "right"))
+        require(
+            len(lhs) == len(rhs) == 1 and text(lhs[0]) not in ("_", variable),
+            "ambiguous prefix",
+        )
+        prefix, expr = text(lhs[0]), rhs[0]
+    for stmt in body:
+        require(stmt.type == "expression_statement", "unknown loop effects")
+        op = children(stmt)[0]
+        require(_registration(op), "unknown loop call")
+        pattern, handler = _registration_args(op)
+        require(
+            all(
+                text(n) not in (variable, prefix)
+                for n in walk(handler)
+                if n.type == "identifier"
+            ),
+            "loop variable may escape",
+        )
+        if op != call:
+            # Other pattern expressions can change the binding.
+            _string_expr(pattern, {variable: "", prefix: ""})
+    for item in items:
+        values = {variable: _string_expr(children(item)[0], {})}
+        if expr is not None:
+            values[prefix] = _string_expr(expr, values)
+        yield values
+
+
+def _go_key(pattern):
     match = re.fullmatch(r"([A-Z]+)[ \t]+(/\S*)", pattern)
     require(match, "expected literal method and path")
     # The literal ServeMux pattern "/" matches an entire subtree. Only
     # "/{$}" asserts an exact root match.
     require(match[2] != "/", "unbounded root prefix")
     path = "/" if match[2] == "/{$}" else match[2]
-    return [route_key(match[1], path, "go")[0]]
+    return route_key(match[1], path, "go")[0]
+
+
+def _go(call):
+    pattern = _registration_args(call)[0]
+    if any(n.type == "identifier" for n in walk(pattern)):
+        return [
+            _go_key(_string_expr(pattern, values)) for values in _range_values(call)
+        ]
+    return [_go_key(_string_expr(pattern, {}))]
 
 
 def _symbol(node):
@@ -84,6 +179,7 @@ def _options(args, allowed):
 def _scopes(call, wrappers, on=None):
     # Resolve nearest parent first. A collection excludes the parent id
     # only at that level. Singular resources never introduce one.
+    path_scope = False
     for _ in range(32):
         if call.parent.type not in ("body_statement", "block_body"):
             break
@@ -103,27 +199,51 @@ def _scopes(call, wrappers, on=None):
         require(not field(call, "receiver"), "unsupported route context")
         if kind in wrappers:
             continue
-        if kind in ("collection", "member"):
+        if kind in ("collection", "member", "nested"):
             require(not args and on is None, "ambiguous resource scope")
             on = kind
             continue
         require(args, "unsupported route context")
         if kind in ("resource", "resources"):
+            require(not path_scope or on == "nested", "ambiguous path scope")
             require(
                 _options(args[1:], _RESOURCE_OPTIONS), "unsupported resource context"
             )
             yield kind, args, on
             on = None
+            path_scope = False
             continue
         if kind == "namespace":
             require(_options(args[1:], _OPTIONS | {"module"}), "unsupported namespace")
         else:
             require(
-                kind == "scope" and _options(args, _OPTIONS | {"module"}),
+                kind == "scope" and _options(args, _OPTIONS | {"module", "path"}),
                 "unsupported scope",
             )
+            if _scope_path(args):
+                require(on is None, "ambiguous path scope")
+                path_scope = True
         yield kind, args, None
     raise Unsupported("outside a route block")
+
+
+def _scope_path(args):
+    nodes = [
+        field(a, "value")
+        for a in args
+        if text(field(a, "key")).removeprefix(":") == "path"
+    ]
+    if not nodes:
+        return ""
+    require(len(nodes) == 1, "ambiguous scope path")
+    path = "/" + literal(nodes[0]).strip("/")
+    _, slots = route_key("GET", path, "ruby")
+    require(
+        path != "/"
+        and not any(re.fullmatch(r"id|controller|action|parent_\d+", n) for n in slots),
+        "ambiguous scope parameter",
+    )
+    return path
 
 
 def _resources(prefix, args, plural):
@@ -181,10 +301,14 @@ def ruby_declaration(call, wrappers=()):
             on = _symbol(value)
             require(on in ("member", "collection"), "unsupported resource scope")
     scopes = list(_scopes(call, wrappers, on))
+    if verb == "root" and scopes and scopes[0][0] == "resources" and not scopes[0][2]:
+        scopes[0] = ("resources", scopes[0][1], "collection")
     scopes.reverse()
     prefix = ""
     for i, (kind, parent_args, member) in enumerate(scopes):
-        if kind != "scope":
+        if kind == "scope":
+            prefix += _scope_path(parent_args)
+        else:
             prefix += "/" + _symbol(parent_args[0])
         if kind == "resources" and member != "collection":
             prefix += f"/:parent_{i}"
@@ -236,6 +360,11 @@ def _scan(root, wrappers=()):
             len(data) <= _FILE_LIMIT and total <= 128 * 1024 * 1024,
             "source size limit exceeded",
         )
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            errors += 1
+            continue
         top = parser.parse(data).root_node
         if top.has_error:
             errors += 1
@@ -247,9 +376,7 @@ def _scan(root, wrappers=()):
                     or text(field(node, "method")) not in _DECLARATIONS
                 ):
                     continue
-            elif node.type != "call_expression" or text(
-                field(field(node, "function"), "field")
-            ) not in ("HandleFunc", "Handle"):
+            elif not _registration(node):
                 continue
             scanned += 1
             try:
@@ -276,7 +403,7 @@ def validate_wrappers(wrappers):
             and re.fullmatch(r"[a-z_]\w*", name)
             and name
             not in _DECLARATIONS
-            | {"scope", "namespace", "collection", "member", "draw"}
+            | {"scope", "namespace", "collection", "member", "nested", "draw"}
             for name in wrappers
         ),
         "expected path-neutral custom block names",

@@ -1,0 +1,19 @@
+# Perturb one declaration rule at a time on synthetic route sets.
+tests = ["test_inventory"]
+mutations = [
+    ['go', 'inventory', 'ignore a later loop exit', 'for stmt in body:', 'for stmt in body[:body.index(statement) + 1]:'],
+    ['go', 'inventory', 'ignore field receivers', 'while receiver is not None and receiver.type == "selector_expression":', 'while False:'],
+    ['go', 'inventory', 'accept a computed receiver', 'receiver.type == "identifier"', 'True'],
+    ['go', 'inventory', 'drop the last path fragment', 'return left + right', 'return left'],
+    ['go', 'inventory', 'mistake assignment for fresh range bindings', 'and any(c.type == ":=" for c in clause.children)', 'and True'],
+    ['go', 'inventory', 'accept an oversized range', '1 <= len(items) <= 32', '1 <= len(items)'],
+    ['go', 'inventory', 'expand only the first literal', 'for item in items:', 'for item in items[:1]:'],
+    ['go', 'inventory', 'trust a mutable binding in a handler', 'text(n) not in (variable, prefix)', 'True'],
+    ['go', 'inventory', 'ignore earlier argument effects', 'if op != call:', 'if False:'],
+    ['go', 'inventory', 'forget a computed prefix', 'if expr is not None:', 'if False:'],
+    ['rails', 'inventory', 'drop a literal path scope', 'prefix += _scope_path(parent_args)', 'pass'],
+    ['rails', 'inventory', 'accept a duplicate path', 'require(len(nodes) == 1,', 'require(True,'],
+    ['rails', 'inventory', 'invent an implicit nesting order', 'not path_scope or on == "nested"', 'True'],
+    ['rails', 'inventory', 'ignore explicit nesting', '("collection", "member", "nested")', '("collection", "member")'],
+    ['rails', 'inventory', 'allow unresolved nested wrappers', '"member", "nested", "draw"', '"member", "draw"'],
+]
