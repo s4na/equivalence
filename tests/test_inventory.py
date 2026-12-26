@@ -6,6 +6,7 @@ from pathlib import Path
 
 from equivalence.inventory import inventory
 from equivalence.model import Unsupported
+from equivalence.rails_routes import resolve_route
 
 
 class RouteInventory(unittest.TestCase):
@@ -187,3 +188,162 @@ class RouteInventory(unittest.TestCase):
         self.assertEqual(result["assumed_transparent"], ["audit"])
         with self.assertRaises(Unsupported):
             inventory(self.rails, self.go, wrappers=["scope"])
+
+    def test_explicit_nested_paths_match_literal_selector_registrations(self):
+        self.config.write_text("""
+            Rails.application.routes.draw do
+              scope path: "/v2/" do
+                resources :depots, only: [], param: :code do
+                  nested do
+                    scope path: ":zone", module: :shipping do
+                      resources :parcels, only: :show
+                    end
+                    scope path: "counter" do
+                      resource :meter, only: :update
+                    end
+                  end
+                end
+              end
+            end
+        """)
+        (self.go / "main.go").write_text("""
+            package api
+            func install() {
+              app.public.mux.Handle("GET /v2/depots/{d}/" + "{z}/parcels/{p}", read)
+              for _, method := range []string{"PATCH", `PUT`} {
+                app.mux.HandleFunc(method + " /v2/depots/{d}/counter/meter", update)
+              }
+            }
+        """)
+        result = inventory(self.rails, self.go)
+        self.assertEqual(
+            result["shared"],
+            [
+                "GET /v2/depots/:/:/parcels/:",
+                "PATCH /v2/depots/:/counter/meter",
+                "PUT /v2/depots/:/counter/meter",
+            ],
+        )
+        self.assertEqual(result["left_only"] + result["right_only"], [])
+        route = resolve_route(self.rails, "GET /v2/depots/4/west/parcels/5")
+        self.assertEqual(route["params"], ["depot_code", "zone", "id"])
+        self.assertEqual(route["controller"], "shipping/parcels")
+
+    def test_literal_range_reuses_the_same_binding_within_each_pattern(self):
+        self.config.write_text("Rails.application.routes.draw {}")
+        (self.go / "main.go").write_text("""
+            package api
+            func install() {
+              for _, key := range []string{"north", "east"} {
+                base := "/v2/" + key
+                srv.mux.HandleFunc("GET " + base, srv.list)
+                srv.mux.Handle("POST " + base + "/" + key, wrap(srv.add))
+              }
+            }
+        """)
+        report = inventory(self.go, self.rails)
+        self.assertEqual(report["left"]["scanned"], 2)
+        self.assertEqual(report["left"]["unsupported"], 0)
+        self.assertEqual(
+            report["left_only"],
+            [
+                "GET /v2/east",
+                "GET /v2/north",
+                "POST /v2/east/east",
+                "POST /v2/north/north",
+            ],
+        )
+
+    def test_unresolved_or_mutable_go_bindings_never_emit_partial_routes(self):
+        self.config.write_text("Rails.application.routes.draw {}")
+        (self.go / "main.go").write_text("""
+            package api
+            func install() {
+              find().mux.Handle("GET /filtered", read)
+              table[0].HandleFunc("GET /indexed", read)
+              for _, p := range []string{"/ok", other} { m.Handle("GET "+p, read) }
+              for _, p := range []string{"/first", 3: "/last"} { m.Handle("GET "+p, read) }
+              for _, p := range []string{"/old"} {
+                p = transform(p)
+                m.Handle("GET "+p, read)
+              }
+              for _, p := range []string{"/x"} {
+                m.Handle("GET "+p, bind(&p))
+                m.Handle("PUT "+p, write)
+              }
+              for _, p := range []string{"/y"} {
+                m.Handle(dynamic(&p), read)
+                m.Handle("PUT "+p, write)
+              }
+              for _, p := range []string{"/z"} {
+                if ok { m.Handle("GET "+p, read) }
+              }
+              for _, p = range []string{"/changed"} { m.Handle("GET "+p, read) }
+              for p := range []string{"/index"} { m.Handle("GET "+p, read) }
+            }
+        """)
+        report = inventory(self.rails, self.go)
+        self.assertEqual(report["right"]["syntax_errors"], 0)
+        self.assertEqual(report["right"]["unsupported"], 12)
+        self.assertEqual(report["right_only"], [])
+
+    def test_range_exit_and_invalid_encoding_do_not_invent_registrations(self):
+        self.config.write_text("Rails.application.routes.draw {}")
+        (self.go / "bad.go").write_bytes(
+            b'package api\nfunc setup() { m.Handle("GET /" + "\xff", h) }'
+        )
+        (self.go / "main.go").write_text("""
+            package api
+            func install() {
+              for _, p := range []string{"/first", "/second"} {
+                m.Handle("GET "+p, read)
+                if stop { break }
+              }
+            }
+        """)
+        report = inventory(self.rails, self.go)
+        self.assertEqual(report["right"]["syntax_errors"], 1)
+        self.assertEqual(report["right"]["unsupported"], 1)
+        self.assertEqual(report["right_only"], [])
+
+    def test_reject_ambiguous_scope_paths_and_unbound_nested_blocks(self):
+        self.config.write_text("""
+            Rails.application.routes.draw do
+              nested do
+                get "unbound", to: "data#read"
+              end
+              scope path: variable do
+                resources :unstable, only: :index
+              end
+              scope path: "a", path: "b" do
+                get "ambiguous", to: "data#read"
+              end
+              resources :bins, only: [] do
+                scope path: "before" do
+                  resources :parts, only: :index
+                end
+                scope path: "unclear" do
+                  nested do
+                    resources :notes, only: :index
+                  end
+                end
+              end
+            end
+        """)
+        report = inventory(self.rails, self.go)
+        self.assertEqual(report["left"]["unsupported"], 5)
+        self.assertEqual(report["left_only"], [])
+        with self.assertRaises(Unsupported):
+            inventory(self.rails, self.go, wrappers=["nested"])
+
+    def test_expansion_limit_applies_to_the_entire_declaration(self):
+        self.config.write_text("Rails.application.routes.draw {}")
+        for count in (32, 33):
+            paths = ", ".join(f'"/n{i}"' for i in range(count))
+            (self.go / "main.go").write_text(
+                f"package api\nfunc routes() {{ for _, p := range []string{{{paths}}} {{"
+                'srv.mux.Handle("GET "+p, read) } }'
+            )
+            report = inventory(self.rails, self.go)
+            self.assertEqual(report["right"]["unsupported"], int(count == 33))
+            self.assertEqual(len(report["right_only"]), 32 if count == 32 else 0)

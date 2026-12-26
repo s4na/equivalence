@@ -65,7 +65,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install .
-      - name: Verify arithmetic, predicates and the joint serial outcome model
+      - name: Verify arithmetic, predicates, joint serial outcomes and accuracy scoring
         run: |
           archive=lean-4.22.0-linux.tar.zst
           curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' \
@@ -101,7 +101,7 @@ jobs:
           python demo/check_flow.py --mutations --out reports/flows
           equiv flows --left reports/flows/rails.json --right reports/flows/go.json
           python demo/check_evidence.py
-      - name: Compare Rails and Go requests, batches and concurrent updates
+      - name: Score Rails and Go changes across requests, batches and concurrent jobs
         run: python tests/probes/check.py
       - name: Check price publication and detect known implementation differences
         run: python demo/check_updates.py

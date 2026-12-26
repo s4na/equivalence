@@ -11,6 +11,18 @@ from equivalence.inventory import inventory
 
 ROUTES = """
   root "pages#index"
+  scope path: "api" do
+    resources :entries, only: [] do
+      root "records#show"
+    end
+  end
+  resources :regions, only: [] do
+    nested do
+      scope path: ":locale", as: :localized do
+        resources :prices, only: %i[index update]
+      end
+    end
+  end
   namespace :api do
     resources :racks, except: [:destroy, :edit] do
       scope module: :racks do

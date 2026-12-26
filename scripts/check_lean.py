@@ -1,7 +1,9 @@
-"""Check arithmetic proofs, the joint outcome criterion and serial controls."""
+"""Check arithmetic, concurrency and scoring proofs against generated expressions."""
 
 import subprocess
 import sys
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 import z3
@@ -9,6 +11,7 @@ import z3
 ROOT = Path(__file__).resolve().parents[1]
 # Always check this checkout, even with an older wheel in the environment.
 sys.path.insert(0, str(ROOT / "src"))
+from equivalence.accuracy import _summary
 from equivalence.model import Term, binary
 from equivalence.races import controls
 
@@ -157,6 +160,72 @@ def control_cases():
         )
 
 
+@dataclass(frozen=True)
+class _Sum:
+    """Trace addition in the scoring code without assigning the six buckets values."""
+
+    term: str
+
+    def __add__(self, other):
+        return _Sum(f"({self.term} + {other.term})")
+
+    def __radd__(self, other):
+        # Counter.total starts with integer zero.
+        return self if other == 0 else NotImplemented
+
+    def __truediv__(self, other):
+        return self, other
+
+
+_BUCKETS = {
+    "tp": ("different", "different"),
+    "fp": ("match", "different"),
+    "fn": ("different", "match"),
+    "tn": ("match", "match"),
+    "unknown_positive": ("different", "unknown"),
+    "unknown_negative": ("match", "unknown"),
+}
+
+
+def score_terms(counts):
+    summary = _summary(counts)
+    terms = [summary[name] for name in _BUCKETS]
+    for name in ("precision", "recall", "false_positive_rate", "unknown_rate"):
+        rate = summary[name]
+        n, d = rate["numerator"], rate["denominator"]
+        # Symbolic division yields a pair. Concrete trials also check the
+        # undefined branch, which has no floating point representation here.
+        if rate["value"] != (n / d if d else None):
+            raise ValueError(f"Inconsistent {name} value")
+        terms.extend((n, d))
+    if not all(isinstance(t, _Sum) or type(t) is int and t >= 0 for t in terms):
+        raise ValueError("Expected nonnegative counts or symbolic sums")
+    return (
+        "[" + ", ".join(t.term if isinstance(t, _Sum) else str(t) for t in terms) + "]"
+    )
+
+
+def scoring_cases():
+    # Verify the additive expressions emitted by _summary for arbitrary counts.
+    symbolic = Counter({key: _Sum(name) for name, key in _BUCKETS.items()})
+    yield (
+        f"example ({' '.join(_BUCKETS)} : Nat) : "
+        f"Scoring.report ⟨{', '.join(_BUCKETS)}⟩ = {score_terms(symbolic)} := by rfl"
+    )
+    # Separately compare actual counters with Lean's tally of the labeled rows.
+    mixed = [key for i, key in enumerate(_BUCKETS.values(), 1) for _ in range(i)]
+    predictions = {"different": "some true", "match": "some false", "unknown": "none"}
+    for sample in [[], *([key] for key in _BUCKETS.values()), mixed]:
+        rows = ", ".join(
+            f"({str(label == 'different').lower()}, {predictions[prediction]})"
+            for label, prediction in sample
+        )
+        yield (
+            f"example : Scoring.report (Scoring.tally [{rows}]) = "
+            f"{score_terms(Counter(sample))} := by decide"
+        )
+
+
 def main():
     toolchain = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
     version = toolchain.removeprefix("leanprover/lean4:v")
@@ -170,6 +239,7 @@ def main():
             "Division.lean",
             "Bounds.lean",
             "JointOutcome.lean",
+            "Scoring.lean",
         )
     ]
     operations = list(operation_cases())
@@ -177,20 +247,22 @@ def main():
     wrapping = list(wrapping_cases())
     bounds = list(interval_cases())
     orders = list(control_cases())
-    groups = (operations, division, wrapping, bounds, orders)
-    if tuple(map(len, groups)) != (11, 16, 16, 24, 2):
+    scores = list(scoring_cases())
+    groups = (operations, division, wrapping, bounds, orders, scores)
+    if tuple(map(len, groups)) != (11, 16, 16, 24, 2, 9):
         raise ValueError("Incomplete set of Lean obligations")
     cases = operations + division + wrapping + bounds
     subprocess.run(
         ["lean", "-DwarningAsError=true", "--stdin"],
         cwd=ROOT,
-        input="\n".join([*proofs, *cases, *orders]),
+        input="\n".join([*proofs, *cases, *orders, *scores]),
         encoding="utf-8",
         check=True,
     )
     print(
         f"Lean verified {len(cases)} arithmetic and predicate cases, "
-        f"{len(orders)} serial control tables and the joint outcome criterion."
+        f"{len(orders)} serial control tables, the joint outcome criterion, "
+        f"scoring invariants and {len(scores)} scoring checks."
     )
 
 

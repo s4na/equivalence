@@ -39,7 +39,7 @@ class Evidence:
         self.outputs = []
         self.path_budget = 4096
 
-    def parse(self, relative, optional=False):
+    def parse(self, relative, optional=False, *, collect=None):
         """Read only selected Ruby files, never load code or follow symlinks."""
         path = Path(relative)
         require(
@@ -72,10 +72,14 @@ class Evidence:
             self.gap("oversized source: " + str(path))
             return None
         try:
-            data.decode("utf8")
+            content = data.decode("utf8")
         except UnicodeDecodeError:
             self.gap("unsupported encoding: " + str(path))
             return None
+        if collect is not None:
+            # Give an independent parser the original source, including
+            # valid Ruby constructs not recognized by this grammar.
+            collect[str(path)] = content
         tree = self.parser.parse(data)
         if tree.root_node.has_error:
             self.gap("source syntax error: " + str(path))
@@ -92,8 +96,8 @@ class Evidence:
             node = node.parent
         return {"file": self.files[node.id], "line": line}
 
-    def gap(self, reason, node=None):
-        gap = {"reason": reason, **self.location(node)}
+    def gap(self, reason, node=None, **scope):
+        gap = {"reason": reason, **self.location(node), **scope}
         if gap not in self.gaps and len(self.gaps) < 256:
             self.gaps.append(gap)
 

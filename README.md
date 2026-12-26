@@ -101,7 +101,10 @@ Inspect `shared`, `left_only` and `right_only`. A colon marks a variable
 segment by position. The inventory reads literal Rails routes in
 `config/routes.rb`, including nested resources, namespaces and member or
 collection paths. It also recognizes Go `Handle` and `HandleFunc` calls
-with a literal method and path, including registrations inside functions.
+with a literal method and path, including receiver chains and simple loops
+over at most 32 literal strings. Rails path scopes may include named segments
+under an explicit `nested` block. A range with ambiguous control flow or
+mutable bindings cannot supply path values.
 
 Review unsupported declarations, duplicates and syntax errors on each side.
 A resource can generate several candidates. Conditions, controller bindings,
@@ -109,6 +112,55 @@ custom mounts and middleware may change the effective routes. Use
 `--transparent-block NAME` only for a custom Rails block you have checked
 does not change paths. This assumption is saved in the report. A shared
 candidate does not imply equal behavior or even an active registration.
+
+## Measure Rails source coverage
+
+`audit-rails` reads local files without starting the application. It uses
+Ruby with Prism and Psych (tested on Ruby 4) for explicit response statuses,
+implicit calls in jobs and the syntax of `config/recurring.yml`. It never
+evaluates templates. Use `--environment` to override `production`. Repeat
+`--endpoint` to include JSON traces. Omit `--expected` for discovery alone.
+
+Write independent positive and negative examples in `labels.json` before
+checking results. Each group and fact combination must be unique.
+
+```json
+[
+  {"group":"input","fact":["GET /stations/:station_id/readings","station_id"],"expected":true},
+  {"group":"query","fact":["GET /stations/:station_id/readings","Station","destroy"],"expected":false}
+]
+```
+
+```sh
+equiv audit-rails --root examples/rails \
+  --endpoint 'GET /stations/:station_id/readings' \
+  --expected labels.json --json reports/audit.json
+```
+
+| Group | Fact elements in order |
+| --- | --- |
+| `input`, `output` | Endpoint, input name or response field |
+| `query` | Endpoint, model, operation |
+| `path` | Endpoint, input name, response field (data dependency) |
+| `status` | Controller file, action, response method, explicit symbol without `:` or number as text |
+| `jobs`, `calls` | Job class alone for a declaration, or class and method called in `perform` |
+| `enqueues` | File, line, optionally job class |
+| `batches` | Target alone, or task name, target line, target, conditional flag |
+| `definitions` | Task name alone, or task name, file, line |
+
+Use relative files, one-based integer lines and Boolean flags. The scan
+covers controllers, models and jobs under `app` (up to 512 parsed files,
+32 MiB total). It recognizes literal Active Job declarations, direct and
+selected bulk enqueues, and recurring classes or single command calls.
+Review conditional tasks, dynamic statuses, unresolved targets and trace
+gaps separately. A candidate can appear in an unreachable branch. A missing
+candidate in a partial trace tells you only what the extractor missed.
+
+`accuracy.groups` scores only the listed facts. Unknown positives reduce
+recall. The false positive rate counts false positives among decided
+negatives. Always check unknown counts and endpoint completeness alongside
+the rates. A wrong definite answer exits 1, gaps or unknowns alone exit 2,
+and a complete scan with no label errors exits 0.
 
 ## Trace a Rails JSON response
 
@@ -355,7 +407,7 @@ boundary cases, then alter the price, limit, error status and error body in
 temporary copies. Each counterexample must reproduce on both request stacks.
 They also check a Ruby runtime override and an unsupported Go side effect.
 
-`make mutations` runs the [Rails, batch, concurrency, service and arithmetic suites](tests/mutations) on a clean
+`make mutations` runs the [route, source audit, Rails, batch, concurrency, service and arithmetic suites](tests/mutations) on a clean
 copy, then changes one expression per run. CI requires an assertion failure
 for every listed change. A stale mutation site, crash, skip or timeout fails
 the check. These cases cover selected regressions.
@@ -378,6 +430,9 @@ The CLI runs without Lean. The checks cover
   observations, a trial conflicts exactly when every serial order disagrees
   on at least one observation. CI also checks that the recorder generates
   every permutation twice for two and three jobs.
+- [Scoring](proofs/Scoring.lean) for arbitrary labeled lists. The six
+  outcomes partition the rows, the denominators count the intended
+  populations and masking predictions as unknown cannot increase recall.
 
 The proofs assume correct observations. Parsing, driver behavior, scheduling
 and whole applications remain outside the model.
@@ -402,7 +457,9 @@ To try it, install the package and start the Compose services above, then run
 the [independent check](tests/probes/check.py). It creates temporary databases
 and users for two small apps with their own routes, tables and handlers. The
 check covers rollback, an extra lock, reordered filters and two counts that
-happen to agree until one row changes.
+happen to agree until one row changes. It also changes one side at a time
+in Rails and Go, scoring 110 labeled observations across 25 cases including
+deferred jobs and standalone batches. A separate trial drops evidence.
 
 ```sh
 python tests/probes/check.py
@@ -603,9 +660,10 @@ equiv flows --left reports/write-left.json --right reports/write-right.json \
 
 Include at least one label per case. Labels also require the corresponding
 observations. Each labeled case and layer counts once. The report gives
-precision, recall and the fraction unknown, with numerators and denominators
+precision, recall, false positive rate and the fraction unknown, with numerators and denominators
 for each layer and overall. Unobserved positive cases count against recall.
-An undefined rate is null. Inspect `accuracy.mistakes` for missing observations
+False positive rate is FP / (FP + TN). An undefined rate is null.
+Inspect `accuracy.mistakes` for missing observations
 and incorrect verdicts. Confirmed differences and incorrect definitive
 verdicts exit with code 1. Gaps alone exit with code 2.
 

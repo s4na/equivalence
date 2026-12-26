@@ -44,6 +44,7 @@ class AccuracyTests(unittest.TestCase):
                 "unknown_negative": 0,
                 "precision": {"numerator": 1, "denominator": 2, "value": 0.5},
                 "recall": {"numerator": 1, "denominator": 3, "value": 1 / 3},
+                "false_positive_rate": {"numerator": 1, "denominator": 2, "value": 0.5},
                 "unknown_rate": {"numerator": 1, "denominator": 5, "value": 0.2},
             },
         )
@@ -84,6 +85,7 @@ class AccuracyTests(unittest.TestCase):
         self.assertEqual(overall["unknown_rate"]["value"], 1)
         self.assertEqual(overall["recall"]["value"], 0)
         self.assertIsNone(overall["precision"]["value"])
+        self.assertIsNone(overall["false_positive_rate"]["value"])
         self.assertIsNone(score["layers"]["redis"]["recall"]["value"])
         self.assertEqual([m["actual"] for m in score["mistakes"]], ["unknown"] * 2)
 

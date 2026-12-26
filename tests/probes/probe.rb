@@ -21,7 +21,8 @@ module Probe
   def self.activate(group)
     ActiveRecord::Base.with_connection do |db|
       db.transaction do
-        db.execute("UPDATE visits SET active = 1 WHERE group_id = #{group}")
+        filter = ENV['SINGLETON_IN'] == '1' ? "IN (#{group})" : "= #{group}"
+        db.execute("UPDATE visits SET active = 1 WHERE group_id #{filter}")
         raise ActiveRecord::Rollback if ENV['ROLLBACK'] == '1'
       end
     end
@@ -35,6 +36,8 @@ module Probe
 
   def self.activate_and_enqueue(group)
     activate(group)
+    return { jobs: [] } if ENV['SKIP_CHECK'] == '1'
+
     { jobs: [{ id: SecureRandom.uuid, kind: 'count-active', args: { group: } }] }
   end
 
@@ -80,7 +83,9 @@ module Probe
       active = params.fetch(:active, '1')
       return render json: { error: 'active' }, status: 422 unless %w[0 1].include?(active)
 
-      render json: { count: selected_count(group, active.to_i) }
+      count = selected_count(group, active.to_i)
+      count += 1 if ENV['OFFSET_COUNT'] == '1'
+      render json: { count: }
     end
 
     def create

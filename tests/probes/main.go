@@ -41,7 +41,11 @@ func newJob(kind string, group int) Job {
 func activate(ctx context.Context, db *sql.DB, group int) {
 	tx, err := db.BeginTx(ctx, nil)
 	check(err)
-	_, err = tx.ExecContext(ctx, "UPDATE visits SET active = 1 WHERE group_id = ?", group)
+	statement := "UPDATE visits SET active = 1 WHERE group_id = ?"
+	if os.Getenv("SINGLETON_IN") == "1" {
+		statement = "UPDATE visits SET active = 1 WHERE group_id IN (?)"
+	}
+	_, err = tx.ExecContext(ctx, statement, group)
 	check(err)
 	if os.Getenv("ROLLBACK") == "1" {
 		check(tx.Rollback())
@@ -116,6 +120,9 @@ func routes(db *sql.DB, enqueue func(Job)) http.Handler {
 		count := visits
 		if os.Getenv("WRONG_SOURCE") == "1" {
 			count = badges
+		}
+		if os.Getenv("OFFSET_COUNT") == "1" {
+			count++
 		}
 		check(json.NewEncoder(w).Encode(map[string]int{"count": count}))
 	})
