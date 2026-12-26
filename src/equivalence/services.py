@@ -1,4 +1,4 @@
-"""Observe serial requests to explicit, isolated Redis and OpenSearch test ports."""
+"""Observe calls to isolated Redis and OpenSearch ports on a per-driver relay."""
 
 import math
 import re
@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler
 from socketserver import StreamRequestHandler, ThreadingTCPServer
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+from . import race_scope
 from .model import Unsupported
 from .runtime import read_json
 
@@ -19,7 +20,9 @@ _LIMIT = 4 * 1024 * 1024
 
 
 class _Capture:
-    def __init__(self, timeline):
+    def __init__(self, timeline, targets=None):
+        self.targets = targets
+        self.versions = {}
         self.timeline = timeline
         self.env = {}
         self.layers = []
@@ -144,9 +147,9 @@ class _SQLMarker(StreamRequestHandler):
 
 
 @contextmanager
-def service_capture(redis_port=None, search_port=None, *, timeline=False):
+def service_capture(redis_port=None, search_port=None, *, timeline=False, targets=None):
     """Route trusted drivers via ephemeral loopback listeners, one per target."""
-    capture = _Capture(timeline)
+    capture = _Capture(timeline, targets)
     with ExitStack() as stack:
 
         def listen(handler, layer, port):
@@ -320,6 +323,11 @@ class _Redis(StreamRequestHandler):
                     command, args = parts[0].decode("ascii").upper(), parts[1:]
                     reply = bytearray()
                     if command in _COMMANDS:
+                        targets = self.server.capture.targets
+                        if targets is not None:
+                            race_scope.redis_keys(
+                                self.db, command, _value(args), targets["redis"]
+                            )
                         with self.server.capture.observe("redis") as call:
                             upstream.sendall(raw)
                             result = _resp(replies, reply)
@@ -335,6 +343,14 @@ class _Redis(StreamRequestHandler):
                             in (b"SETINFO", b"SETNAME", b"MAINT_NOTIFICATIONS")
                         )
                     ):
+                        if (
+                            self.server.capture.targets is not None
+                            and command == "SELECT"
+                            and args != [b"0"]
+                        ):
+                            raise ValueError(
+                                "concurrent Redis trials require database zero"
+                            )
                         upstream.sendall(raw)
                         _resp(replies, reply)
                         if command == "SELECT" and reply.startswith(b"+OK"):
@@ -378,6 +394,9 @@ class _Search(BaseHTTPRequestHandler):
                 path[-1] in ("_search", "_count", "_refresh")
                 or len(path) == 4
                 and path[2] == "_doc"
+                or self.server.capture.targets is not None
+                and len(path) == 4
+                and path[2] == "_update"
             )
             or len(types) != 1
             or not re.fullmatch(
@@ -404,6 +423,10 @@ class _Search(BaseHTTPRequestHandler):
             raise ValueError("incomplete search request")
         # Canonicalize the observation only. Repeated values keep their order.
         query = urlencode(sorted(params, key=lambda item: item[0]))
+        if self.server.capture.targets is not None:
+            race_scope.document(
+                self.command, self.path, self.server.capture.targets["search"]
+            )
         return data, types[0], url._replace(query=query).geturl()
 
     def _forward(self):
@@ -423,7 +446,19 @@ class _Search(BaseHTTPRequestHandler):
                 data = response.read(_LIMIT + 1)
                 if len(data) > _LIMIT or response.length:
                     raise ValueError("unsupported search response size")
-                if 200 <= response.status < 300:
+                if server.capture.targets is not None:
+                    call.update(
+                        race_scope.search_call(
+                            self.command,
+                            path,
+                            body,
+                            response.status,
+                            read_json(data),
+                            server.capture.targets["search"],
+                            server.capture.versions,
+                        )
+                    )
+                elif 200 <= response.status < 300:
                     result = read_json(data)
                     if (
                         not isinstance(result, dict)
@@ -451,3 +486,9 @@ class _Search(BaseHTTPRequestHandler):
             conn.close()
 
     do_GET = do_POST = do_PUT = _forward
+
+    def do_DELETE(self):
+        if self.server.capture.targets is None:
+            self.send_error(501)
+        else:
+            self._forward()
