@@ -1,4 +1,4 @@
-.PHONY: lint lint-readmes test integration services
+.PHONY: lint lint-readmes test integration services mutations lean
 
 lint: lint-readmes
 	ruff check src tests scripts demo/*.py demo/setup
@@ -28,3 +28,9 @@ integration:
 
 services:
 	python -m unittest discover -s tests/services -v
+
+mutations:
+	python scripts/check_mutations.py rails batch
+
+lean:
+	python scripts/check_lean.py
