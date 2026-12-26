@@ -41,6 +41,22 @@ def build_record(ctx, info, method, node, receiver, args, values):
     return record
 
 
+def _store_member(ctx, value, member, node):
+    """Read only the requested key, retaining an opaque hash as uncertain evidence."""
+    fields = ctx.fields.get(value)
+    if fields is None:
+        ctx.gap("unresolved store contents", node)
+        return value
+    guards = ctx.nodes[value].get("guards", ())
+    return ctx.emit("attribute", member, node, [fields.get(member), *guards])
+
+
+def store_members(ctx, info, column, value, node):
+    if info:
+        for reader, member in info.stores.get(column, {}).items():
+            yield reader, _store_member(ctx, value, member, node)
+
+
 def projected(ctx, record, column, node, alternatives=()):
     """A lookup selects a row. A constructor supplies individual column values.
 
@@ -67,6 +83,14 @@ def projected(ctx, record, column, node, alternatives=()):
             built = True
             initial = ctx.initializers[origin]
             sources.extend(initial[k] for k in (column, *alternatives) if k in initial)
+            info = ctx.index.model(ctx.types[origin])
+            for backing, readers in info.stores.items():
+                if column in readers and backing in initial:
+                    if column in initial:
+                        ctx.gap("overlapping store assignments", node)
+                    sources.append(
+                        _store_member(ctx, initial[backing], readers[column], node)
+                    )
         elif origin in ctx.ambiguous_origins and ctx.nodes[origin]["kind"] in (
             "merge",
             "branch",

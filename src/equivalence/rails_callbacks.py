@@ -1,6 +1,7 @@
 """Follow simple, unconditional model callback declarations in lifecycle order."""
 
 from .discovery import children, field, text, walk
+from .rails_builders import store_members
 from .rails_params import name_of
 
 
@@ -45,6 +46,8 @@ def apply_callbacks(ctx, info, receiver, phases, attributes):
             column, value = ctx.pending_column(info, name, value, None)
             supplied.setdefault(column, []).append(name)
             ctx.writes[record, column] = value
+            for reader, member in store_members(ctx, info, column, value, None):
+                ctx.writes[record, reader] = member
         for phase in phases:
             for _, declaration in info.model_callbacks:
                 if text(field(declaration, "method")) != phase:

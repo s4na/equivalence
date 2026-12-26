@@ -41,6 +41,54 @@ class BuilderFields(unittest.TestCase):
         self.assertEqual(report["outputs"][0]["inputs"], ["scale", "second"])
         self.assertEqual(count["model"], "Reading")
 
+    def test_store_readers_select_one_member_before_and_after_insert(self):
+        for method in ("new", "create!"):
+            with self.subTest(method=method):
+                report = self.report(
+                    f"""
+                      data = {{ unit: params[:scale], color: params[:shade] }}
+                      option = Setting.{method}(preferences: data, offset: params[:bias])
+                      list = Reading.where(scale: option.unit)
+                      render json: {{ total: list.count }}
+                    """,
+                    "store_accessor :preferences, :unit, :color",
+                )
+                where = report["queries"][-2]
+                self.assertEqual(where["arguments"]["scale"]["inputs"], ["scale"])
+                self.assertEqual(report["outputs"][0]["inputs"], ["scale"])
+                self.assertIn(where["node"], report["outputs"][0]["paths"]["scale"])
+
+    def test_callback_reads_a_member_of_the_supplied_store(self):
+        report = self.report(
+            """
+              option = Setting.create!(prefs: { unit: params[:size], mode: params[:mode] })
+              render json: { result: option.scale }
+            """,
+            """
+              store_accessor :prefs, :unit
+              before_create { self.scale = unit }
+            """,
+        )
+        self.assertEqual(report["outputs"][0]["inputs"], ["size"])
+        self.assertEqual(report["queries"][0]["arguments"]["scale"]["inputs"], ["size"])
+
+    def test_prefixed_store_access_and_unresolved_contents(self):
+        report = self.report(
+            """
+              option = Setting.new(settings: { unit: params[:scale] }, extra: params[:extra])
+              list = Reading.where(scale: option.settings_unit, theme: option.theme)
+              render json: { total: list.count }
+            """,
+            """
+              store :settings, accessors: [:unit], prefix: true
+              store_accessor :extra, :theme
+            """,
+        )
+        where = report["queries"][0]
+        self.assertEqual(where["arguments"]["scale"]["inputs"], ["scale"])
+        self.assertEqual(where["arguments"]["theme"]["inputs"], ["extra"])
+        self.assertEqual(report["result"], "unknown")
+
     def test_lookup_keys_are_not_assigned_to_every_filter_value(self):
         report = self.report(
             """

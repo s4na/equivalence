@@ -129,6 +129,7 @@ class _Members:
     conditional_callbacks: set = factory(default_factory=set)
     aliases: dict = factory(default_factory=dict)
     delegates: dict = factory(default_factory=dict)
+    stores: dict = factory(default_factory=dict)
     param_attribute: str = ""
     reflections: dict = factory(default_factory=dict)
     associations: dict = factory(default_factory=dict)
@@ -340,6 +341,13 @@ class Index:
                     else:
                         self.ctx.gap("dynamic attribute alias", node)
                     continue
+                if (
+                    not action
+                    and method in ("store_accessor", "store")
+                    and text(receiver) in ("", "self")
+                ):
+                    self._store(members, node, method, defaults)
+                    continue
                 if not action and method in _MODEL_CALLBACKS:
                     if not receiver or text(receiver) == "self":
                         self._model_callback(members, node, method, defaults)
@@ -481,6 +489,8 @@ class Index:
                         self.ctx.gap("conditional callback declaration", node)
                     elif method == "alias_attribute":
                         self.ctx.gap("conditional attribute alias", call)
+                    elif method in ("store_accessor", "store"):
+                        self.ctx.gap("conditional store declaration", call)
                     elif (
                         method == "primary_key"
                         and text(field(call, "receiver")) == "self"
@@ -496,6 +506,39 @@ class Index:
                         yield call, private, singleton, defaults or {}
             else:
                 yield node, private, singleton, defaults or {}
+
+    def _store(self, members, node, method, defaults):
+        raw = children(field(node, "arguments"))
+        args = [arg for arg in raw if arg.type != "pair"]
+        opts = {**defaults, **options(raw)}
+        column = _name(args[0]) if args else ""
+        keys = args[1:] if method == "store_accessor" else [opts.get("accessors")]
+        if method == "store" and "accessors" not in opts:
+            return
+        if not column:
+            self.ctx.gap("dynamic store column", node)
+            return
+        affixes = []
+        for option in ("prefix", "suffix"):
+            value = opts.get(option)
+            part = column if text(value) == "true" else _name(value)
+            if value and not part and text(value) != "false":
+                self.ctx.gap("dynamic store accessor name", node)
+                return
+            affixes.append(part)
+        for arg in keys:
+            items = (
+                children(arg)
+                if arg and arg.type in ("array", "symbol_array", "string_array")
+                else [arg]
+            )
+            for item in items:
+                key = _name(item)
+                if not key:
+                    self.ctx.gap("dynamic store accessor", node)
+                    continue
+                name = "_".join(filter(None, (affixes[0], key, affixes[1])))
+                members.stores.setdefault(column, {})[name] = key
 
     @staticmethod
     def _model_callback(members, node, method, defaults):

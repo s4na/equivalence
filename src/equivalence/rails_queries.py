@@ -2,7 +2,7 @@
 
 from .discovery import children, field, text
 from .rails_association_writes import AssociationWrites
-from .rails_builders import arguments, projected
+from .rails_builders import arguments, projected, store_members
 from .rails_callbacks import prepare_write
 from .rails_index import classify, singularize
 from .rails_params import name_of
@@ -485,6 +485,12 @@ class Relations(AssociationWrites):
                         column, node, key, selection, value
                     )
                     self.writes[record, column] = attribute
+                    for reader, member in store_members(
+                        self, info, column, value, node
+                    ):
+                        self.writes[record, reader] = self.written_attribute(
+                            reader, node, key, selection, member
+                        )
                     if related is not None:
                         self.assigned_objects[attribute] = related
                         if (
