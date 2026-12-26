@@ -32,5 +32,5 @@ mutations = [
     ['comparison', 'flows', 'ignore conflicting behavior', 'if left["result"] != right["result"]:', 'if False:'],
     ['comparison', 'flows', 'let two conflicts match', 'if not paths and left["result"] == "conflict":', 'if False:'],
     ['comparison', 'flows', 'allow different initial fixtures', 'left["initial"] != right["initial"] or observation_key(', 'observation_key('],
-    ['comparison', 'flows', 'ignore a missing required layer', 'missing = [layer for layer in required if layer != "races"]', 'missing = []'],
+    ['comparison', 'flows', 'ignore a missing required layer', 'missing = [layer for layer in required if layer not in layers]', 'missing = []'],
 ]
