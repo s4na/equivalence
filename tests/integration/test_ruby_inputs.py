@@ -12,6 +12,8 @@ RAILS = Path(__file__).resolve().parents[1] / "apps" / "rails"
 CONTROLLER = """
 class QuotesController < ActionController::API
   before_action :deny, if: :blocked?
+  around_action :wrap
+  after_action :finish, unless: :empty?
   rescue_from ArgumentError, with: :invalid
 
   def show
@@ -29,6 +31,16 @@ class QuotesController < ActionController::API
   end
 
   private
+
+  def wrap
+    yield
+  end
+
+  def finish; end
+
+  def empty?
+    !request.query_parameters.key?('amount')
+  end
 
   def blocked?
     params[:units] == 'blocked'
@@ -72,11 +84,33 @@ class RubyInputs(unittest.TestCase):
             records = rails_run(root, paths)
 
         self.assertFalse(any(r["partial"] for r in records))
+
+        def phases(record):
+            self.assertTrue(record["callbacks"]["complete"])
+            return [
+                (event["kind"], event.get("method"))
+                for event in record["callbacks"]["events"]
+                if event["chain"] == "process_action"
+                and (
+                    event.get("method") in ("deny", "wrap", "finish")
+                    or event["kind"] == "halt"
+                )
+            ]
+
+        self.assertEqual(phases(records[0]), [("around", "wrap")])
+        self.assertEqual(phases(records[1]), [("around", "wrap"), ("after", "finish")])
+        self.assertEqual(phases(records[-3]), [("before", "deny"), ("halt", None)])
         for record, (_, raw, result) in zip(records[:-3], cases, strict=True):
             self.assertEqual(record["status"], 200)
             self.assertEqual(
                 [e["text"] for e in record["events"] if e["phase"] == "enter"],
-                ["blocked?", "show"],
+                [
+                    "blocked?",
+                    "wrap",
+                    "show",
+                    "empty?",
+                    *([] if raw is None else ["finish"]),
+                ],
             )
             self.assertEqual(
                 record["observations"][-2:],
@@ -105,7 +139,7 @@ class RubyInputs(unittest.TestCase):
         self.assertEqual(error["status"], 422)
         self.assertEqual(
             [e["text"] for e in error["events"] if e["phase"] in ("enter", "raise")],
-            ["blocked?", "show", "ArgumentError", "invalid"],
+            ["blocked?", "wrap", "show", "ArgumentError", "invalid"],
         )
         self.assertEqual(
             error["observations"][-1],

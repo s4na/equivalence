@@ -90,6 +90,43 @@ func increment(ctx context.Context, db *sql.DB, id int, afterRead func()) {
 	check(err)
 }
 
+const pageSize = 3
+
+func pending(ctx context.Context, db *sql.DB, group, cursor int) []int {
+	rows, err := db.QueryContext(ctx, "SELECT id FROM deliveries WHERE group_id=? AND active=0 AND id>? ORDER BY id LIMIT ?", group, cursor, pageSize)
+	check(err)
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		check(rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	check(rows.Err())
+	return ids
+}
+
+func activatePending(ctx context.Context, db *sql.DB, group, stop int) ([][]int, string) {
+	pages := [][]int{}
+	cursor, count := 0, 0
+	for {
+		ids := pending(ctx, db, group, cursor)
+		if len(ids) == 0 || (os.Getenv("DROP_PARTIAL_PAGE") == "1" && len(ids) < pageSize) {
+			return pages, "completed"
+		}
+		for i, id := range ids {
+			_, err := db.ExecContext(ctx, "UPDATE deliveries SET active=1, confirmed=1 WHERE id=?", id)
+			check(err)
+			cursor = id
+			count++
+			if count == stop {
+				return append(pages, ids[:i+1]), "failed"
+			}
+		}
+		pages = append(pages, ids)
+	}
+}
+
 func routes(db *sql.DB, enqueue func(Job)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /visibility", func(w http.ResponseWriter, r *http.Request) {
@@ -200,6 +237,7 @@ func main() {
 		var spec struct {
 			Method, Path, Token string
 			Job                 *Job
+			StopAfter           int `json:"stop_after"`
 		}
 		check(json.Unmarshal(input.Bytes(), &spec))
 		ctx, trace := sqltrace.Capture(context.Background())
@@ -214,6 +252,10 @@ func main() {
 				"token": spec.Token, "id": job.ID, "status": "completed",
 			}
 			switch job.Kind {
+			case "activate-pending":
+				pages, status := activatePending(ctx, db, group, spec.StopAfter)
+				reply["result"] = map[string]any{"pages": pages}
+				reply["status"] = status
 			case "increment":
 				increment(ctx, db, job.Args["id"], func() {
 					reply["token"] = checkpoint(input, output, spec.Token, job.ID)

@@ -5,7 +5,7 @@ lint: lint-readmes lint-code
 lint-code:
 	ruff check src tests scripts demo/*.py demo/setup
 	ruff format --check src tests scripts demo/*.py demo/setup
-	bundle exec rubocop --no-server examples/ruby examples/rails tests/probes/probe.rb tests/apps/rails tests/compat gemfiles/*.gemfile src/equivalence/inspect_rails.rb src/equivalence/native \
+	bundle exec rubocop --no-server examples/ruby examples/rails tests/probes/probe.rb tests/apps/rails tests/compat tests/queues gemfiles/*.gemfile src/equivalence/inspect_rails.rb src/equivalence/native \
 		demo/rails/app demo/rails/config demo/rails/config.ru demo/rails/Gemfile demo/rails/trace.rb demo/*mutations.rb
 	output=$$(gofmt -l src/equivalence/native examples/go src/equivalence/golink tests/apps/go tests/probes demo/go) && test -z "$$output"
 	go vet src/equivalence/golink/main.go
@@ -37,6 +37,7 @@ ruby-compat:
 		export BUNDLE_GEMFILE="$$PWD/gemfiles/rails_$$(echo "$$rails" | tr . _).gemfile"; \
 		bundle install; \
 		bundle exec ruby tests/compat/rails.rb "$(RUBY_SERIES)" "$$rails"; \
+		bundle exec ruby tests/compat/notifications.rb; \
 	done; \
 	bundle exec python tests/compat/launch.py
 
@@ -44,7 +45,7 @@ services:
 	python -m unittest discover -s tests/services -v
 
 mutations:
-	python scripts/check_mutations.py rails batch races model services inventory work audit inputs publication contracts interventions reconcile
+	python scripts/check_mutations.py rails batch races model services inventory work audit inputs publication contracts interventions reconcile batch_calendar batch_inventory batch_recovery rails_evidence
 
 lean:
 	python scripts/check_lean.py

@@ -15,7 +15,15 @@ abort 'Active Record version differs from Rails' unless ActiveRecord.version.to_
 Rails.application.env_config['action_dispatch.show_exceptions'] = :none
 
 # Store one row per successful quote, rolling back rejected requests.
-class QuoteRequest < ActiveRecord::Base; end
+class QuoteRequest < ActiveRecord::Base
+  before_save :check_units, if: -> { units == 4 }
+  after_commit :publish
+  after_rollback :discard
+
+  def check_units; end
+  def publish; end
+  def discard; end
+end
 
 ActiveRecord::Base.establish_connection(adapter: 'sqlite3', database: ':memory:')
 QuoteRequest.with_connection do |db|
@@ -47,7 +55,9 @@ cases = {
 records, statements = Equivalence::SQLTrace.capture do
   Dir.mktmpdir do |dir|
     native = File.expand_path('../../src/equivalence/native', __dir__)
-    %w[observe input_observations boundary_events result_events].each do |name|
+    FileUtils.cp(File.join(native, 'notification_topics.json'), dir)
+    %w[observe input_observations boundary_events result_events callback_trace notification_trace
+       rails_trace].each do |name|
       FileUtils.cp(File.join(native, "#{name}.rb"), dir)
     end
     File.write(File.join(dir, 'requests.json'), JSON.generate(cases.keys))
@@ -57,6 +67,30 @@ records, statements = Equivalence::SQLTrace.capture do
 end
 
 raise 'Missing request records' unless records.map { |r| r.fetch('path') } == cases.keys
+
+callbacks = records.map { |r| r.fetch('callbacks') }
+notifications = records.map { |r| r.fetch('notifications') }
+raise 'Missing controller event' unless notifications.all? do |capture|
+  capture.fetch('events').any? { |event| event['name'] == 'process_action.action_controller' }
+end
+raise 'Missing callback evidence' unless callbacks.all? { |c| c.fetch('complete') }
+
+filters = callbacks.map do |capture|
+  capture.fetch('events').filter_map do |event|
+    next unless %w[check_units publish discard].include?(event['method'])
+
+    event.values_at('target', 'chain', 'kind', 'method', 'after_sql')
+  end
+end
+expected = [[['QuoteRequest', 'save', 'before', 'check_units', 1],
+             ['QuoteRequest', 'commit', 'after', 'publish', 4]],
+            [['QuoteRequest', 'rollback', 'after', 'discard', 4]], []]
+raise "Wrong callback dispatch #{filters.inspect}" unless filters == expected
+
+_, foreign = Equivalence::CallbackTrace.capture do
+  Fiber.new { QuoteRequest.new.run_callbacks(:save) { true } }.resume
+end
+raise 'Cross-fiber callbacks attributed to the caller' if foreign[:complete] || foreign[:events].any?
 
 records.each do |record|
   path = record.fetch('path')
@@ -88,5 +122,7 @@ converted = inputs.any? do |event|
   event['op'] == 'to_i' && event['input'] == read.fetch('value') && event['value'] == 'n:4'
 end
 raise 'Missing conversion' unless converted
+
+require_relative 'associations'
 
 puts "Ruby #{RUBY_VERSION}, Rails #{Rails.version}, Active Record #{ActiveRecord.version}, json #{JSON::VERSION}"

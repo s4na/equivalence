@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Always check this checkout, even with an older wheel in the environment.
 sys.path.insert(0, str(ROOT / "src"))
 from equivalence.accuracy import _summary
+from equivalence.batch_recovery import once
 from equivalence.contract_result import aggregate
 from equivalence.model import Term, binary
 from equivalence.publication import verdict
@@ -294,6 +295,28 @@ def contract_cases():
             yield f"example : Contracts.aggregate [{values}] = .{results[actual]} := by decide"
 
 
+def recovery_cases():
+    # Keep integer 0 distinct from the string "0". Enumerate every interruption
+    # point of every trace of up to two durable effects over these two keys.
+    labels = {0: ".inl 0", "0": '.inr "0"'}
+
+    def keys(values):
+        return "[" + ", ".join(labels[v] for v in values) + "]"
+
+    for expected, replayed in product(([], [0], [0, "0"], [0, 0]), ([], [0])):
+        for size in range(3):
+            for effects in product(labels, repeat=size):
+                for split in range(size + 1):
+                    interrupted = list(effects[:split])
+                    resumed = list(effects[split:])
+                    actual = once(expected, interrupted, resumed, replayed)
+                    yield (
+                        f"example : Recovery.once ({keys(expected)} : List (Sum Int String)) "
+                        f"{keys(interrupted)} {keys(resumed)} {keys(replayed)} "
+                        f"= {str(actual).lower()} := by decide"
+                    )
+
+
 def main():
     toolchain = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
     version = toolchain.removeprefix("leanprover/lean4:v")
@@ -311,6 +334,7 @@ def main():
             "Publication.lean",
             "CacheSchedule.lean",
             "Contracts.lean",
+            "Recovery.lean",
         )
     ]
     operations = list(operation_cases())
@@ -322,6 +346,7 @@ def main():
     publications = list(publication_cases())
     schedules = list(schedule_cases())
     contracts = list(contract_cases())
+    recoveries = list(recovery_cases())
     groups = (
         operations,
         division,
@@ -332,15 +357,25 @@ def main():
         publications,
         schedules,
         contracts,
+        recoveries,
     )
-    if tuple(map(len, groups)) != (11, 16, 16, 24, 2, 9, 93, 96, 85):
+    if tuple(map(len, groups)) != (11, 16, 16, 24, 2, 9, 93, 96, 85, 136):
         raise ValueError("Incomplete set of Lean obligations")
     cases = operations + division + wrapping + bounds
     subprocess.run(
         ["lean", "-DwarningAsError=true", "--stdin"],
         cwd=ROOT,
         input="\n".join(
-            [*proofs, *cases, *orders, *scores, *publications, *schedules, *contracts]
+            [
+                *proofs,
+                *cases,
+                *orders,
+                *scores,
+                *publications,
+                *schedules,
+                *contracts,
+                *recoveries,
+            ]
         ),
         encoding="utf-8",
         check=True,
@@ -349,8 +384,8 @@ def main():
         f"Lean verified {len(cases)} arithmetic and predicate cases, "
         f"{len(orders)} serial control tables, the joint outcome criterion, "
         f"scoring invariants, {len(scores)} scoring checks, "
-        f"{len(publications)} publication checks, {len(schedules)} cache schedule checks "
-        f"and {len(contracts)} contract checks."
+        f"{len(publications)} publication checks, {len(schedules)} cache schedule checks, "
+        f"{len(contracts)} contract checks and {len(recoveries)} recovery checks."
     )
 
 

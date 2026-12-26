@@ -58,7 +58,7 @@ def run_tests(target, names):
 def execute(files, tests, target=""):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        (root / SOURCE).mkdir(parents=True)
+        (root / SOURCE / "native").mkdir(parents=True)
         (root / "tests").mkdir()
         for relative, content in files.items():
             (root / relative).write_text(content, encoding="utf-8")
@@ -117,6 +117,7 @@ def check_suite(path):
 
     # Both the baseline and every mutant start from the same immutable snapshot.
     paths = [*(ROOT / SOURCE).glob("*.py"), *(ROOT / "tests").glob("*.py")]
+    paths.extend((ROOT / SOURCE).glob("native/*.json"))
     files = {
         p.relative_to(ROOT): p.read_text(encoding="utf-8")
         for p in paths

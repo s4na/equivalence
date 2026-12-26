@@ -98,6 +98,30 @@ jobs:
           BUNDLE_PATH__SYSTEM: 'true'
         run: make ruby-compat
 
+  queues:
+    if: *ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      COMPOSE_FILE: compose.yaml:.github/compose.ci.yaml
+      BUNDLE_GEMFILE: gemfiles/queues.gemfile
+      BUNDLE_FROZEN: 'true'
+    steps:
+      - *checkout
+      - *ruby
+      - name: Start a dedicated Redis while installing queue adapters
+        run: |
+          docker compose up --wait redis & cache=$!
+          bundle install --jobs 4
+          wait "$cache"
+      - name: Exercise real Sidekiq and Solid Queue delivery
+        run: |
+          binding=$(docker compose port redis 6379)
+          REDIS_URL="redis://$binding/0" bundle exec ruby tests/queues/check.rb
+          bundle exec ruby tests/queues/components.rb
+      - if: always()
+        run: docker compose stop --timeout 2 redis
+
   mutations:
     if: *ready
     runs-on: ubuntu-24.04
@@ -162,7 +186,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [requests, mutations, races]
+        shard: [requests, mutations, races, recovery]
     env:
       COMPOSE_FILE: compose.yaml:.github/compose.ci.yaml
       SHARD: ${{ matrix.shard }}

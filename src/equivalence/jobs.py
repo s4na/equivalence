@@ -17,7 +17,9 @@ def _descriptor(job):
     )
 
 
-def drain(jobs, work, snapshot, initial, foreground, limit, *, bindings=None):
+def drain(
+    jobs, work, snapshot, initial, foreground, limit, *, bindings=None, rails=None
+):
     """Run a bounded breadth-first traversal. Opaque IDs are local to a run."""
     if not isinstance(jobs, list) or len(jobs) > limit:
         raise ValueError("missing job list")
@@ -59,6 +61,8 @@ def drain(jobs, work, snapshot, initial, foreground, limit, *, bindings=None):
         }
         if bindings is not None and (rows := statement_bindings(reply["sql"])):
             diagnostics[str(len(events))] = rows
+        if rails is not None and "rails" in reply:
+            rails[str(len(events))] = reply["rails"]
         for key in ("result", "redis", "search", "timeline"):
             if key in reply:
                 event[key] = reply[key]

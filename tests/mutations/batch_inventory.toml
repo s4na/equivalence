@@ -1,0 +1,15 @@
+# Keep batch suggestions conservative when either side has missing or ambiguous evidence.
+tests = ["test_batch_inventory"]
+mutations = [
+    ['pairing', 'batch_inventory', 'assume every enqueue belongs to the surrounding hook', 'expected == "statement_list" and len(children(node)) != 1', 'False'],
+    ['pairing', 'batch_inventory', 'pair a hook without checking the job action', 'methods & _names(entry)', '_names(entry)'],
+    ['pairing', 'batch_inventory', 'treat uncorroborated queue keys as operations', 'if key in {_path(site["method"]), _path(site.get("receiver", ""))}:', 'if True:'],
+    ['pairing', 'batch_inventory', 'accept shared Go handlers', ' or incoming[j] != 1', ''],
+    ['pairing', 'batch_inventory', 'ignore an unresolved duplicate registration', ' or duplicate:', ':'],
+    ['pairing', 'batch_inventory', 'use a single read as identity', 'len(accesses) > 1', 'len(accesses) > 0'],
+    ['pairing', 'batch_inventory', 'ignore matching domain calls', 'len(methods) >= 2', 'len(methods) >= 10'],
+    ['discovery', 'batch_inventory', 'lose local imported handlers', 'package = imports.get(text(field(handler, "operand")))', 'package = None'],
+    ['discovery', 'batch_inventory', 'drop inherited callbacks', 'reversed([*chain, base])', '[target]'],
+    ['discovery', 'batch_inventory', 'lose writes through block arguments', ' or _block_model(call)', ''],
+    ['discovery', 'batch_inventory', 'assume a dynamic cursor is fixed', 'value = _option(field(arg, "value"))', 'value = _option(field(arg, "value")) or 0'],
+]

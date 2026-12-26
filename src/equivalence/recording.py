@@ -40,6 +40,7 @@ class Sample:
     after: dict
     jobs: dict | None = None
     job_bindings: dict = field(default_factory=dict)
+    rails: dict = field(default_factory=dict)
 
     def record(self, adapter=None):
         """Keep the DB observations independent of any application projection."""
@@ -56,6 +57,11 @@ class Sample:
             record.pop("bindings", None)
             record.pop("timeline", None)
             record.pop("timeline_calls", None)
+        traces = dict(self.rails)
+        if "rails" in self.raw:
+            traces["request"] = self.raw["rails"]
+        if traces:
+            record["rails"] = traces
         if "timeline" in self.raw:
             record["timeline"] = self.raw["timeline"]
         issues = record["issues"]
@@ -354,7 +360,7 @@ class _Target:
             return reply
 
         try:
-            bindings = {}
+            bindings, rails = {}, {}
             jobs, after = drain(
                 [root],
                 execute,
@@ -363,9 +369,12 @@ class _Target:
                 initial,
                 self.max_jobs,
                 bindings=bindings,
+                rails=rails,
             )
             row.update(batches.summaries(jobs["events"]))
             row.update(jobs=jobs, state=delta(initial, after))
+            if rails:
+                row["rails"] = rails
             if bindings:
                 row["bindings"] = {"jobs": bindings}
         except (ValueError, TypeError) as exc:
@@ -392,6 +401,7 @@ class _Target:
                     sample.after,
                     self.max_jobs,
                     bindings=sample.job_bindings,
+                    rails=sample.rails,
                 )
                 sample.jobs.update(markers(sample.raw))
             except ValueError as exc:

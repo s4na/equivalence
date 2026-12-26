@@ -28,4 +28,4 @@ equiv = "equivalence.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-equivalence = ["golink/main.go", "inspect_rails.rb", "native/*.rb", "native/*.go", "native/probe/*.go", "native/mysql/*.rb", "native/mysql/trace.go", "native/mysql/go.mod"]
+equivalence = ["golink/main.go", "inspect_rails.rb", "native/*.rb", "native/*.json", "native/*.go", "native/probe/*.go", "native/mysql/*.rb", "native/mysql/trace.go", "native/mysql/go.mod"]

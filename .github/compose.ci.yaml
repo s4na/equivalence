@@ -10,6 +10,7 @@ services:
   opensearch:
     healthcheck: *startup
   redis:
+    ports: ["127.0.0.1::6379"]
     healthcheck: *startup
   rails-indexer:
     healthcheck: *startup
