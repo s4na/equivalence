@@ -179,6 +179,26 @@ class AssociationWrites(unittest.TestCase):
         self.assertIn("dropped", fields["/*/visible"]["guard_inputs"])
         self.assertEqual(fields["/*/visible"]["inputs"], [])
 
+    def test_collection_size_reflects_guarded_writes_only_after_the_change(self):
+        report, fields = self.trace(
+            """
+              slots = album.slots
+              previous = slots.size
+              slots.insert_all([{ track_id: params[:new] }]) if params[:apply]
+              render json: { size: slots.size, length: slots.length, empty: slots.empty?,
+                             previous: previous, standalone: album.size }
+            """,
+            "has_many :slots",
+        )
+        write = report["queries"][-1]
+        self.assertEqual(write["operation"], "insert_all")
+        for field in ("/size", "/length", "/empty"):
+            self.assertIn("new", fields[field]["paths"])
+            self.assertIn(write["node"], fields[field]["paths"]["new"])
+            self.assertIn("apply", fields[field]["guard_inputs"])
+        self.assertEqual(fields["/previous"]["inputs"], ["id"])
+        self.assertEqual(fields["/standalone"]["inputs"], ["id"])
+
     def test_successive_collection_changes_both_contribute_to_reread(self):
         report, fields = self.trace(
             """

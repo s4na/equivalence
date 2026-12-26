@@ -124,6 +124,30 @@ class BuilderFields(unittest.TestCase):
         self.assertEqual(where["arguments"]["theme"]["inputs"], ["extra"])
         self.assertEqual(report["result"], "unknown")
 
+    def test_generated_readers_use_the_underlying_attribute_and_honor_overrides(self):
+        for reader in (
+            "unit_before_type_cast",
+            "unit_for_database",
+            "read_attribute_before_type_cast(:unit)",
+            "read_attribute_for_database(:unit)",
+        ):
+            with self.subTest(reader=reader):
+                report = self.report(
+                    f"""
+                      option = Setting.new(unit: params[:scale], offset: params[:bias])
+                      list = Reading.where(scale: option.{reader}, extra: option.custom_before_type_cast)
+                      render json: {{ total: list.count }}
+                    """,
+                    "def custom_before_type_cast; offset; end",
+                )
+                self.assertEqual(
+                    [q["operation"] for q in report["queries"]], ["where", "count"]
+                )
+                where = report["queries"][0]
+                self.assertEqual(where["arguments"]["scale"]["inputs"], ["scale"])
+                self.assertEqual(where["arguments"]["extra"]["inputs"], ["bias"])
+                self.assertIn(where["node"], report["outputs"][0]["paths"]["scale"])
+
     def test_lookup_keys_are_not_assigned_to_every_filter_value(self):
         report = self.report(
             """

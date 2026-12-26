@@ -9,6 +9,7 @@ from .rails_params import name_of
 
 # Branch-local persistence state, separate from staged columns and @associations.
 _SAVED = "@@saved"
+_READER_SUFFIXES = ("_before_type_cast", "_for_database", "_came_from_user?")
 _RELATION = {
     "where",
     "not",
@@ -175,6 +176,7 @@ class Relations(AssociationWrites):
             in (
                 "attributes",
                 "attributes_before_type_cast",
+                "attributes_for_database",
                 "as_json",
                 "serializable_hash",
                 "to_json",
@@ -260,7 +262,15 @@ class Relations(AssociationWrites):
                 self.gap("model inferred from an accessor name", node)
                 return result
         column = key
-        if info and info.record and key.endswith("?"):
+        if info and info.record and key.endswith(_READER_SUFFIXES):
+            # Generated readers refer to the same assignment. We cannot
+            # establish its type conversion or even the schema from source.
+            for suffix in _READER_SUFFIXES:
+                if key.endswith(suffix):
+                    column = key.removesuffix(suffix)
+                    break
+            self.gap("assumed generated attribute reader: " + key, node)
+        elif info and info.record and key.endswith("?"):
             # A generated predicate reads the underlying attribute, or
             # the enum column for a named value. We never load the schema.
             reader = key[:-1]
@@ -355,6 +365,18 @@ class Relations(AssociationWrites):
         model = self.types.get(receiver)
         if not model or method not in _RELATION | _READS | _WRITES:
             return None
+        if (
+            not args
+            and method not in _WRITES
+            and method != "reload"
+            and self.record_receiver(receiver)
+        ):
+            origin = self.origins.get(receiver, receiver)
+            if (
+                method in self.initializers.get(origin, {})
+                or (origin, method) in self.writes
+            ):
+                return self.property(receiver, method, node)
         predicates = arguments(self, args, values)
         info = self.index.model(model)
         receiver = self.relation_base(method, node, receiver, args)

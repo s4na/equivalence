@@ -15,6 +15,21 @@ from .rails_routes import resolve_route
 from .rails_search import search_operation
 from .rails_views import pointer, render_partial, render_view
 
+_COLLECTION_READERS = {
+    "size",
+    "length",
+    "empty?",
+    "any?",
+    "none?",
+    "one?",
+    "many?",
+    "blank?",
+    "present?",
+    "to_a",
+    "to_ary",
+    "records",
+}
+
 
 def _args(node):
     return children(field(node, "arguments"))
@@ -527,6 +542,11 @@ class Trace(Relations):
                 return self.invoke(name, extension, env, args, values, source)
             if name == "proxy_association" and not args:
                 return self.emit("proxy", name, node, [origin])
+            if not args and not block and name in _COLLECTION_READERS:
+                # These consumers can use an already loaded association.
+                # Reflect candidate changes without inventing a SQL call.
+                current = self.iteration_source(source, node)
+                return self.emit("transform", name, node, [current])
         if (
             source is not None
             and self.nodes[source]["kind"] == "proxy"
@@ -564,7 +584,13 @@ class Trace(Relations):
             "last",
         ):
             return self.array_lookup(source, node, name, args, values)
-        if source in self.types and name in ("[]", "read_attribute", "_read_attribute"):
+        if source in self.types and name in (
+            "[]",
+            "read_attribute",
+            "_read_attribute",
+            "read_attribute_before_type_cast",
+            "read_attribute_for_database",
+        ):
             key = name_of(args[0]) if len(args) == 1 else None
             if key is not None and self.record_receiver(source):
                 return self.property(source, key, node)
