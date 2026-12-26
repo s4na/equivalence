@@ -98,7 +98,11 @@ equiv inventory --left demo/rails --right demo/go --json reports/routes.json
 ```
 
 Inspect `shared`, `left_only` and `right_only`. A colon marks a variable
-segment by position. The inventory reads literal Rails routes in
+segment by position. A fixed prefix stays in the pattern (`v:`). A final
+`*` can span multiple segments. For a simple Rails capture registered
+before a matching literal, the trace reports the earlier action and
+`shadowed_literal_line`. Constraints and ambiguous overlaps can prevent
+resolution. The inventory reads literal Rails routes in
 `config/routes.rb`, including nested resources, namespaces and member or
 collection paths. It also recognizes Go `Handle` and `HandleFunc` calls
 with a literal method and path, including receiver chains and simple loops
@@ -192,8 +196,16 @@ such as an echoed parameter. `guard_inputs` lists inputs to conditions,
 including Ruby blocks that filter or sort a collection after retrieval.
 Node IDs index `nodes` within that endpoint.
 Follow `parents` for data, `guards` for conditions, and `write` for the
-mutation preceding an attribute read. Field patterns use `/*` for explicit
-collections. Named partials do not imply a particular array size or shape.
+mutation preceding an attribute read. Field patterns use `/*` for collections,
+including a known relation or array passed to a named Jbuilder partial.
+A join may identify the element class while leaving the SQL unresolved.
+
+`@request.body` marks raw bytes read from the request. An initial `@` in
+a parameter name is doubled. With an explicit `wrap_parameters` root and
+allowlist, a nested field may also come from a flat JSON key. Both paths
+remain candidates because wrapping depends on the content type and the
+absence of the root. Controller calls through `super` and alternative
+attribute hashes can contribute separate inputs to each written column.
 
 For a record built from several inputs, the reader tracks individual
 attributes through the first save, simple assignments in unconditional
@@ -216,7 +228,8 @@ checked that a helper passes its argument to an instance variable, you can
 describe that boundary with `--assigns 'paginate=@batch'`. The report records
 the assumption and leaves the result unknown. When `Gemfile.lock` lists
 Geared Pagination, the reader can infer the assignment to `@page` for its
-single-argument helper. This also appears in `assumed_assignments`. An
+helper with a relation and optional `per_page` or `ordered_by` keywords.
+Page selection is a guard. This also appears in `assumed_assignments`. An
 explicit binding takes precedence.
 
 `traced` means the reader found candidate operations and fields without a
@@ -526,6 +539,41 @@ a 200 versus 404 response still counts as `different`. In the absence of
 a difference, gaps yield `unknown`. Invalid input or failed collection
 exits with code 2. Keep all artifacts private, including cache values,
 job arguments, query results and snapshots.
+
+### Compare HTTP and stored rows without a SQL probe
+
+Use the `http+state` profile with an independent reader, including for SQLite.
+Read every row in the selected tables before the request and again after
+the transaction ends. Use stable row keys and include empty tables as `{}`.
+The [SQLite test](tests/integration/test_snapshot_cli.py) shows a rollback
+that leaves the HTTP response unchanged.
+
+```python
+from equivalence.snapshots import evidence
+
+scope = {"bins": ["units"]}
+before = {"bins": {"a": {"units": 4}}}
+after = {"bins": {"a": {"units": 3}}}
+cases = {
+    "reserve": {
+        **evidence(scope, before, after),
+        "request": {"method": "POST", "path": "/reserve", "body": {"units": 1}},
+        "selection": "full-body-v1",
+        "http": {"status": 204, "body": None},
+    }
+}
+```
+
+Serialize each application's `cases` as JSON and compare the files with
+`equiv flows --left reports/left.json --right reports/right.json`. Use
+the same request, starting rows, tables and columns. If selecting response
+fields or headers, give that selection the same versioned name on both sides.
+Optional `http.headers` values are strings or ordered lists of strings.
+Header names are case-insensitive. A different selection or starting
+fingerprint yields `unknown`. Record missing observations in `issues` by layer.
+The adapter is responsible for complete reads and consistent projections.
+Equal final rows cannot establish that no writes occurred. SQL, execution
+order, caches and jobs require separate evidence.
 
 ### Generate requests from field domains
 

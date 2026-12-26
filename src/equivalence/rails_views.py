@@ -150,6 +150,9 @@ class _View:
         if collection or (method == "child!" and not prefix.endswith("/*")):
             prefix += "/*"
         if method == "partial!" or "partial" in options:
+            if method != "partial!" and ("as" not in options or not args):
+                self.ctx.gap("missing inline partial object or alias", node)
+                return
             self.partial(node, env, prefix, args, options, collection)
             return
         if options:
@@ -212,7 +215,8 @@ class _View:
         options.pop("cached", None)
         alias = options.pop("as", None)
         source = options.pop("collection", None) or options.pop("object", None)
-        if source is None and args:
+        positional = source is None and bool(args)
+        if positional:
             source = args.pop(0)
         if args or (alias and not source) or "object" in options:
             self.ctx.gap("unsupported JSON partial binding", node)
@@ -241,6 +245,17 @@ class _View:
                 if arg.type == "hash_key_symbol"
                 else self.ctx.expr(arg, env)
             )
+            if (
+                not collection
+                and arg is source
+                and positional
+                and text(field(node, "method")) != "partial!"
+                and (value in self.ctx.many or value in self.ctx.elements)
+            ):
+                # Named attributes with a partial accept both records and
+                # collections. A partial's arbitrary local is not a collection.
+                collection = True
+                prefix += "/*"
             if collection and arg is source:
                 value = self.ctx.iteration_source(value, arg)
                 guard = self.ctx.collection_guard(value, arg)

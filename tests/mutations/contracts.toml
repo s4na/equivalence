@@ -1,5 +1,6 @@
-tests = ["test_contracts"]
+tests = ["test_contracts", "test_snapshots"]
 mutations = [
+    ['snapshot', 'snapshots', 'treat a single header value as a different representation', '[value] if isinstance(value, str) else value', 'value'],
     ['summary', 'contract_result', 'pass empty evidence', 'or not results:', ':'],
     ['summary', 'contract_result', 'hide a known violation', 'if "violation" in results:', 'if False:'],
     ['summary', 'contract_result', 'accept one matching check', 'all(value == "match" for value in results)', 'any(value == "match" for value in results)'],
@@ -12,4 +13,10 @@ mutations = [
     ['contract', 'contracts', 'drop job arguments', 'for k in ("kind", "args", "parent")', 'for k in ("kind", "parent")'],
     ['contract', 'contracts', 'forget missing cases', '{"result": "unknown", "reason": "missing case contract"}', '{"result": "match", "reason": "missing case contract"}'],
     ['contract', 'contracts', 'skip the final delta', 'actual["state"] = record["state"]', 'actual["state"] = spec.get("state", {})'],
+    ['snapshot', 'snapshots', 'allow omitted tables', 'image.keys() == columns.keys()', 'image.keys() <= columns.keys()'],
+    ['snapshot', 'snapshots', 'ignore missing columns in a delta', 'row is None or row.keys() == columns[table]', 'row is None or row.keys() <= columns[table]'],
+    ['snapshot', 'snapshots', 'trust ambiguous header names', 'or name.lower() in result', 'or False'],
+    ['snapshot', 'flows', 'compare different field selections', 'left.get("selection") != right.get("selection")', 'False'],
+    ['snapshot', 'flows', 'ignore conflicting starting rows', 'not snapshots.same_start(left["state"], right["state"])', 'False'],
+    ['snapshot', 'contracts', 'check unavailable tables', 'or snapshots.covers(snapshots.scope(record), spec.get("state", {}))', 'or True'],
 ]

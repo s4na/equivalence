@@ -91,9 +91,124 @@ class RouteInventory(unittest.TestCase):
         result = inventory(self.rails, self.go)
         self.assertEqual(result["shared"], ["GET /good"])
         self.assertEqual(result["left_only"], [])
-        self.assertEqual(result["right_only"], [])
+        self.assertEqual(result["right_only"], ["GET /static/*"])
         self.assertEqual(result["left"]["unsupported"], 7)
-        self.assertEqual(result["right"]["unsupported"], 4)
+        self.assertEqual(result["right"]["unsupported"], 3)
+
+    def test_prefix_and_tail_captures_are_not_single_segment_matches(self):
+        self.config.write_text("""
+            Rails.application.routes.draw do
+              get "scans/v:revision", to: "drawings#show"
+              get "bundles/:version/*entry", to: "bundles#read"
+              get "covers/:name", to: "covers#show"
+            end
+        """)
+        (self.go / "main.go").write_text("""
+            package api
+            func install() {
+              mux.HandleFunc("GET /scans/{rev}", scan)
+              mux.Handle("GET /bundles/{id}/{asset...}", files)
+              mux.Handle("GET /covers/{name...}", cover)
+            }
+        """)
+        result = inventory(self.rails, self.go)
+        self.assertEqual(result["shared"], ["GET /bundles/:/*"])
+        self.assertEqual(result["left_only"], ["GET /covers/:", "GET /scans/v:"])
+        self.assertEqual(result["right_only"], ["GET /covers/*", "GET /scans/:"])
+        for endpoint in ("GET /scans/v:", "/scans/v:revision", "/scans/v23"):
+            self.assertEqual(
+                resolve_route(self.rails, endpoint)["params"], ["revision"]
+            )
+        for endpoint in ("GET /bundles/:/*", "/bundles/2/a/b", "/bundles/1/leaf"):
+            self.assertEqual(
+                resolve_route(self.rails, endpoint)["params"], ["version", "entry"]
+            )
+        for endpoint in ("/scans/v", "/scans/23", "/bundles/1", "/covers/*"):
+            with self.subTest(endpoint=endpoint), self.assertRaises(Unsupported):
+                resolve_route(self.rails, endpoint)
+
+    def test_invalid_or_repeated_captures_do_not_create_candidates(self):
+        self.config.write_text("""
+            Rails.application.routes.draw do
+              get "files/*path/details", to: "files#read"
+              get "files/:id/r:id", to: "files#read"
+              get "files/:id/*id", to: "files#read"
+              get "files/{name...}", to: "files#read"
+            end
+        """)
+        (self.go / "main.go").write_text("""
+            package api
+            func install() {
+              mux.HandleFunc("GET /files/{path...}/more", more)
+              mux.HandleFunc("GET /files/{id}/{id...}", duplicate)
+              mux.HandleFunc("GET /files/*path", literal)
+              mux.HandleFunc("GET /files/{...}", missing)
+            }
+        """)
+        result = inventory(self.rails, self.go)
+        for side in ("left", "right"):
+            self.assertEqual(result[side]["unsupported"], 4)
+        self.assertEqual(
+            result["shared"] + result["left_only"] + result["right_only"], []
+        )
+
+    def test_tail_capture_respects_an_earlier_narrower_route(self):
+        self.config.write_text("""
+            Rails.application.routes.draw do
+              get "boxes/:code", to: "boxes#show"
+              get "boxes/*key", to: "assets#show"
+            end
+        """)
+        self.assertEqual(resolve_route(self.rails, "/boxes/x")["controller"], "boxes")
+        self.assertEqual(
+            resolve_route(self.rails, "/boxes/x/y")["controller"], "assets"
+        )
+        self.config.write_text("""
+            Rails.application.routes.draw do
+              get "boxes/*key/preview", to: "assets#preview"
+              get "boxes/:code/preview", to: "boxes#preview"
+            end
+        """)
+        self.assertIn(
+            "possible_shadow_line", resolve_route(self.rails, "/boxes/x/preview")
+        )
+
+    def test_literal_defaults_are_overridden_only_by_required_captures(self):
+        self.config.write_text("""
+            Rails.application.routes.draw do
+              resources :regions, only: [] do
+                scope defaults: { region_id: "west" } do
+                  resources :drawings, only: :show, defaults: { format: :json }
+                end
+              end
+              get "tools/:code", to: "tools#show", defaults: { code: 3 }
+            end
+        """)
+        route = resolve_route(self.rails, "/regions/east/drawings/1")
+        self.assertEqual(route["controller"], "drawings")
+        self.assertEqual(route["params"], ["region_id", "id"])
+        self.assertEqual(resolve_route(self.rails, "/tools/8")["params"], ["code"])
+        with self.assertRaises(Unsupported):
+            resolve_route(self.rails, "/regions/drawings/1")
+        for defaults in (
+            'other: "fixed"',
+            'action: "create"',
+            'controller: "other"',
+            'id: "#{lookup}"',
+            'id: "a", id: "b"',
+            "id: dynamic",
+            "**options",
+        ):
+            with self.subTest(defaults=defaults):
+                self.config.write_text(f"""
+                    Rails.application.routes.draw do
+                      scope defaults: {{ {defaults} }} do
+                        resources :drawings, only: :show
+                      end
+                    end
+                """)
+                with self.assertRaises(Unsupported):
+                    resolve_route(self.rails, "/drawings/2")
 
     def test_skip_tests_symlinks_and_invalid_syntax(self):
         self.config.write_text("Rails.application.routes.draw { get '/', to: 'd#a' }")

@@ -97,10 +97,58 @@ class RailsRoutes(unittest.TestCase):
         self.assertEqual(result["controller"], "receipts")
         self.assertEqual(result["params"], ["token"])
 
+    def test_plain_capture_can_shadow_a_later_literal_route(self):
+        self.draw('get "/:slug", to: "x#lookup"\nget "/r", to: "x#a"')
+        route = resolve_route(self.app, "/r")
+        self.assertEqual(route["action"], "lookup")
+        self.assertEqual(route["params"], ["slug"])
+        self.assertEqual(route["shadowed_literal_line"], 4)
+        self.assertNotIn("shadowed_literal_line", resolve_route(self.app, "/q"))
+
+    def test_resource_and_namespace_overlap_follows_registration_order(self):
+        resources = "resources :drawings, only: :show, param: :code"
+        group = """namespace :drawings do
+          resources :drafts, only: %i[index show]
+        end"""
+        self.draw(resources + "\n" + group)
+        route = resolve_route(self.app, "/drawings/drafts")
+        self.assertEqual(route["controller"], "drawings")
+        self.assertEqual(route["action"], "show")
+        self.assertEqual(route["params"], ["code"])
+        self.assertEqual(route["shadowed_literal_line"], 5)
+        self.assertEqual(
+            resolve_route(self.app, "/drawings/drafts/1")["controller"],
+            "drawings/drafts",
+        )
+        self.draw(group + "\n" + resources)
+        route = resolve_route(self.app, "/drawings/drafts")
+        self.assertEqual(route["controller"], "drawings/drafts")
+        self.assertEqual(route["action"], "index")
+        self.assertEqual(route["params"], [])
+        self.assertNotIn("shadowed_literal_line", route)
+
+    def test_capture_overlap_requires_plain_unconditional_routes(self):
+        for lines, endpoint in (
+            ("resources :drawings, constraints: { id: /[0-9]+/ }", "/drawings/list"),
+            ('get "/drawings/*rest", to: "d#read"', "/drawings/list"),
+            ('get "/drawings/l:id", to: "d#read"', "/drawings/list"),
+            ('get "/drawings/:id", to: "d#read"', "/drawings/list.json"),
+            ('get "/drawings/:action", to: "d#read"', "/drawings/list"),
+            ('get "/drawings/:id", to: lookup', "/drawings/list"),
+            (
+                'get "/drawings/:id", to: "d#read"\nget "/drawings/list", to: "d#new"',
+                "/drawings/list",
+            ),
+        ):
+            with self.subTest(lines=lines, endpoint=endpoint):
+                self.draw(lines + f'\nget "{endpoint}", to: "d#list"')
+                with self.assertRaises(Unsupported):
+                    resolve_route(self.app, endpoint)
+
     def test_ambiguous_unsupported_or_conditional_targets(self):
         for declarations in (
             'get "/r", to: "x#a"\nget "/r", to: "x#b"',
-            'get "/:slug", to: "x#lookup"\nget "/r", to: "x#a"',
+            'get "/:slug", to: "x#lookup"\nget "/:code", to: "x#a"',
             'get "/r", to: "x#a" if enabled',
             'get "/r", to: generate_target',
             'get "/r", to: "x#a", constraints: { host: "example.invalid" }',

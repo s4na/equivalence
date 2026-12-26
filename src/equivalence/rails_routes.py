@@ -6,12 +6,13 @@ from pathlib import Path
 import tree_sitter_ruby
 from tree_sitter import Language, Parser
 
-from .discovery import children, field, literal, route_key, text, walk
+from .discovery import children, field, literal, text, walk
 from .inventory import (
     _DECLARATIONS,
     _FILE_LIMIT,
     _VERBS,
     _symbol,
+    route_pattern,
     ruby_declaration,
     validate_wrappers,
 )
@@ -27,26 +28,45 @@ def _name(node):
     )
 
 
-def _options(nodes):
+def _path_defaults(value):
+    names = set()
+    for item in children(value):
+        label, val = field(item, "key"), field(item, "value")
+        require(
+            item.type == "pair"
+            and label.type in ("simple_symbol", "hash_key_symbol")
+            and val is not None,
+            "unsupported route default",
+        )
+        name = text(label).removeprefix(":")
+        require(name not in names, "duplicate route default")
+        names.add(name)
+        if name == "format" and text(val) == ":json":
+            continue
+        require(
+            name not in ("format", "controller", "action"),
+            "unsupported route default",
+        )
+        if val.type not in ("integer", "true", "false"):
+            _name(val)
+    return names - {"format"}
+
+
+def _options(nodes, path_defaults):
     options = {}
     for node in nodes:
         key = text(field(node, "key")).removeprefix(":")
         require(key not in options, "duplicate route option")
         value = field(node, "value")
-        if key == "defaults" and value and value.type == "hash":
-            defaults = children(value)
-            if (
-                len(defaults) == 1
-                and text(field(defaults[0], "key")) == "format"
-                and text(field(defaults[0], "value")) == ":json"
-            ):
-                continue
+        require(value is not None, "dynamic route option")
+        options[key] = value
+        if key == "defaults" and value.type == "hash":
+            path_defaults.update(_path_defaults(value))
+            continue
         require(
             key not in ("constraints", "defaults", "format"),
             "unsupported route conditions",
         )
-        require(value is not None, "dynamic route option")
-        options[key] = value
     return options
 
 
@@ -71,10 +91,12 @@ def _resource(kind, args, options):
     return controller, param
 
 
-def _target(kind, args, controller):
+def _target(kind, args, controller, path_defaults):
     root = kind == "root"
     first = args[0]
-    options = _options(args if root and first.type == "pair" else args[1:])
+    options = _options(
+        args if root and first.type == "pair" else args[1:], path_defaults
+    )
     target = options.get("to")
     if root and first.type == "string":
         require("to" not in options, "duplicate root target")
@@ -98,8 +120,9 @@ def _resolve(call, scopes, method, path, action):
     modules = []
     controller = None
     slots = {}
+    path_defaults = set()
     for i, (kind, args, on) in enumerate(scopes):
-        options = _options(args if kind == "scope" else args[1:])
+        options = _options(args if kind == "scope" else args[1:], path_defaults)
         if "module" in options:
             modules.append(_name(options["module"]))
         elif kind == "namespace":
@@ -117,13 +140,13 @@ def _resolve(call, scopes, method, path, action):
     kind = text(field(call, "method"))
     args = children(field(call, "arguments"))
     if kind in ("resource", "resources"):
-        options = _options(args[1:])
+        options = _options(args[1:], path_defaults)
         if "module" in options:
             modules.append(_name(options["module"]))
         controller, param = _resource(kind, args, options)
         slots[":id"] = ":" + param
     else:
-        controller, action = _target(kind, args, controller)
+        controller, action = _target(kind, args, controller, path_defaults)
     require(
         controller and re.fullmatch(r"[a-z_]\w*", action), "unsupported route action"
     )
@@ -136,7 +159,10 @@ def _resolve(call, scopes, method, path, action):
         re.fullmatch(r"[a-z_]\w*(/[a-z_]\w*)*", owner), "unsupported controller name"
     )
     path = "/".join(slots.get(part, part) for part in path.split("/"))
-    _, params = route_key(method, path, "ruby")
+    _, params = route_pattern(method, path, "ruby")
+    # Literal defaults for required segments are overwritten by path captures.
+    # Unrelated defaults would add inputs the trace does not model.
+    require(path_defaults <= params.keys(), "unsupported route default")
     return {
         "controller": owner,
         "action": action,
@@ -149,10 +175,26 @@ def _resolve(call, scopes, method, path, action):
 def _match(pattern, path):
     expected = pattern.split("/")
     supplied = path.split("/")
-    return len(expected) == len(supplied) and all(
-        token == value or token.startswith(":") and value
-        for token, value in zip(expected, supplied)
-    )
+    if expected[-1].startswith("*"):
+        if len(supplied) < len(expected) or not supplied[-1]:
+            return False
+        supplied = supplied[: len(expected) - 1]
+        expected = expected[:-1]
+    if len(expected) != len(supplied):
+        return False
+    for token, value in zip(expected, supplied):
+        if token == value:
+            continue
+        prefix, sep, _ = token.partition(":")
+        if (
+            not sep
+            or value.startswith("*")
+            or value.endswith("...}")
+            or not value.startswith(prefix)
+            or value == prefix
+        ):
+            return False
+    return True
 
 
 def _may_shadow(call, method, path):
@@ -182,7 +224,7 @@ def _may_shadow(call, method, path):
         first = args[0]
         pattern = _name(field(first, "key") if first.type == "pair" else first)
         pattern = "/" + pattern.lstrip("/")
-        route_key(method, pattern, "ruby")
+        route_pattern(method, pattern, "ruby")
     except Unsupported:
         return True
     return _match(pattern, path)
@@ -217,9 +259,12 @@ def resolve_route(root: Path, endpoint: str, wrappers=()):
     method = parts[0].upper() if len(parts) == 2 else "GET"
     path = parts[-1]
     # Accept the inventory's anonymous placeholders as well as named ones.
-    route_key(
+    route_pattern(
         method,
-        "/".join(f":slot{i}" if p == ":" else p for i, p in enumerate(path.split("/"))),
+        "/".join(
+            f"{p}slot{i}" if p.endswith(":") or p == "*" else p
+            for i, p in enumerate(path.split("/"))
+        ),
     )
     candidates = []
     unsupported = []
@@ -228,6 +273,10 @@ def resolve_route(root: Path, endpoint: str, wrappers=()):
             continue
         try:
             scopes, paths = ruby_declaration(call, wrappers)
+            # An unsupported pattern may still intercept this request.
+            for verb, url, _ in paths:
+                if verb == method:
+                    route_pattern(method, url, "ruby")
         except Unsupported:
             unsupported.append(call)
             continue
@@ -240,21 +289,34 @@ def resolve_route(root: Path, endpoint: str, wrappers=()):
             continue
         # A standard resource registers /new ahead of the /:id route.
         url, action = min(matches, key=lambda pair: pair[0].count(":"))
-        route_key(method, url, "ruby")
         candidates.append((call, scopes, method, url, action))
     require(candidates, "no supported route for this endpoint")
-    # Nested collection paths register before the standard member routes
-    # of the enclosing resource. Accept an earlier, strictly narrower path
-    # while refusing duplicate patterns and shadowed static declarations.
+    # Rails yields a resource's block before registering its standard actions.
+    # Ordering by the end of a declaration preserves this nested precedence.
     first = min(candidates, key=lambda candidate: candidate[0].end_byte)
+    route = _resolve(*first)
     for other in candidates:
         if other is first:
+            continue
+        # Journey uses registration order, even if a later path is more
+        # specific. For a concrete literal and ordinary required captures,
+        # the first route wins. Do not infer precedence for formats, globs,
+        # controller substitutions or overlapping sets of dynamic segments.
+        if (
+            len(candidates) == 2
+            and other[3] == path
+            and re.fullmatch(r"(?:/[\w-]+)+", path)
+            and re.fullmatch(r"(?:/:?[\w-]+)+", first[3])
+            and route["params"]
+            and not {"controller", "action", "format"}.intersection(route["params"])
+        ):
+            later = _resolve(*other)
+            route["shadowed_literal_line"] = later["line"]
             continue
         require(
             _match(other[3], first[3]) and not _match(first[3], other[3]),
             "ambiguous Rails route",
         )
-    route = _resolve(*first)
     # Keep the candidate for inspection even when we cannot prove priority.
     for call in unsupported:
         if call.end_byte < first[0].end_byte and _may_shadow(call, method, path):
