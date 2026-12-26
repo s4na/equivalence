@@ -12,6 +12,9 @@ equiv rails-surface --root tests/apps/rails --json reports/surface.json
 
 This local, read-only scan uses file locations and Ruby syntax, including
 Ruby fragments in ERB views. It never boots the app or evaluates templates.
+If an ordinary Ruby file fails to parse, the scanner can use Ruby with
+Prism to locate anonymous block arguments (`&`). Unresolved files stay in
+`gaps`, including when the optional Ruby interpreter is unavailable.
 In `surfaces`, each group has a `review` prompt and `evidence` with file, line
 and signal. For example, when you find an enqueue call, test both commit
 and rollback. A matching name can belong to an unrelated method.

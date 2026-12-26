@@ -122,6 +122,26 @@ class RailsSurface(unittest.TestCase):
         )
         self.assertIn("concern", [x["signal"] for x in groups["routes"]["evidence"]])
 
+    def test_anonymous_block_forwarding_requires_valid_ruby(self):
+        self.write(
+            "app/helpers/form.rb",
+            """def submit(&)
+  form_with model: "名, &", &
+end
+def jump(&)
+  link_to "page", &
+end""",
+        )
+        self.write("invalid.rb", "def broken; form_with model: nil, &\nend")
+        report = self.scan()
+        self.assertEqual([g["file"] for g in report["gaps"]], ["invalid.rb"])
+        self.assertEqual(report["surfaces"]["forms"]["evidence"][0]["line"], 2)
+        self.assertEqual(report["surfaces"]["helpers"]["evidence"][-1]["line"], 5)
+        with patch("equivalence.rails_surface.subprocess.run", side_effect=OSError):
+            report = self.scan()
+            self.assertEqual(len(report["gaps"]), 2)
+            self.assertNotIn("forms", report["surfaces"])
+
     def test_view_fragments_preserve_lines_and_ignore_comments(self):
         self.write(
             "engines/library/app/views/items/new.html.erb",

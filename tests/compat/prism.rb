@@ -36,4 +36,12 @@ raise "Unexpected statuses: #{codes.inspect}" unless codes == ['ok', '422', 'not
 calls = job.fetch('calls').map { |call| call.fetch('method') }
 raise "Unexpected implicit calls: #{calls.inspect}" unless calls == ['fetch_rows']
 
-puts "Ruby #{RUBY_VERSION} parsed conditional statuses and implicit job calls"
+forwarding = File.expand_path('../../src/equivalence/native/forwarding.rb', __dir__)
+valid = "def wrap(&)\n  render 'item', &\nend"
+sources = [valid, "def invalid; render 'item', &\nend"]
+output, error, status = Open3.capture3(RbConfig.ruby, '--disable-gems', forwarding, stdin_data: JSON.generate(sources))
+abort error unless status.success?
+positions = output.lines.map { |line| JSON.parse(line) }
+raise 'Incorrect anonymous block locations' unless positions == [[valid.rindex('&')], []]
+
+puts "Ruby #{RUBY_VERSION} parsed conditional statuses, implicit job calls and forwarded blocks"

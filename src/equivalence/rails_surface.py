@@ -4,10 +4,13 @@ Signals are fixed framework vocabulary and path categories. Never include the
 source or argument values in the report, even for dynamic configuration.
 """
 
+import json
 import os
 import re
+import subprocess
 from collections import defaultdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import tree_sitter_ruby
 from tree_sitter import Language, Parser
@@ -298,10 +301,33 @@ def _erb(data):
     return bytes(code)
 
 
+def _forwarding(sources):
+    """Ask Prism once for valid anonymous block forwards in otherwise rejected files."""
+    script = Path(__file__).resolve().parent / "native/forwarding.rb"
+    try:
+        with TemporaryDirectory() as cwd:
+            result = subprocess.run(
+                ["ruby", "--disable-gems", str(script)],
+                env={"PATH": os.environ.get("PATH", os.defpath)},
+                cwd=cwd,
+                input=json.dumps([data.decode() for data in sources.values()]),
+                capture_output=True,
+                timeout=20,
+                check=True,
+                text=True,
+            )
+        return dict(
+            zip(sources, map(json.loads, result.stdout.splitlines()), strict=True)
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
 class _Report:
     def __init__(self):
         self.parser = Parser(Language(tree_sitter_ruby.language()))
         self.surfaces = {}
+        self.pending = {}
         self.gaps = []
         self.files = self.bytes = 0
         self.truncated = False
@@ -377,6 +403,31 @@ class _Report:
             self.gap(file, "unsupported encoding")
             return
         tree = self.parser.parse(data)
+        if tree.root_node.has_error and b"&" in data and file.endswith(".rb"):
+            self.pending[file] = data
+            return
+        self.inspect_tree(file, tree)
+
+    def retry_forwarding(self):
+        if not self.pending:
+            return
+        positions = _forwarding(self.pending)
+        for file, data in self.pending.items():
+            offsets = positions.get(file)
+            if not offsets or any(data[i : i + 1] != b"&" for i in offsets):
+                self.gap(file, "unparsed Ruby or template")
+                continue
+            # Supply an explicit block operand only for lexical feature lookup.
+            # Keep line numbers and never compile or execute the transformed text.
+            parts = []
+            start = 0
+            for offset in offsets:
+                parts.append(data[start : offset + 1])
+                start = offset + 1
+            parts.append(data[start:])
+            self.inspect_tree(file, self.parser.parse(b"nil".join(parts)))
+
+    def inspect_tree(self, file, tree):
         if tree.root_node.has_error:
             self.gap(file, "unparsed Ruby or template")
             return
@@ -435,6 +486,7 @@ def rails_surface(root):
             and report.truncated
         ):
             break
+    report.retry_forwarding()
     return {
         "scope": "static_candidates",
         "files": report.files,
