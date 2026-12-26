@@ -355,17 +355,24 @@ boundary cases, then alter the price, limit, error status and error body in
 temporary copies. Each counterexample must reproduce on both request stacks.
 They also check a Ruby runtime override and an unsupported Go side effect.
 
-`make mutations` runs the [Rails and batch suites](tests/mutations) on a clean
+`make mutations` runs the [Rails, batch, concurrency and arithmetic suites](tests/mutations) on a clean
 copy, then changes one expression per run. CI requires an assertion failure
 for every listed change. A stale mutation site, crash, skip or timeout fails
 the check. These cases cover selected regressions.
 
 With Lean 4.22.0 on PATH (see [lean-toolchain](lean-toolchain)), run
-`make lean` to repeat the CI proof. It checks the signed wrapping expressions
-generated for addition, subtraction, multiplication and division at 8, 16,
-32 and 64 bits. The [theorem](proofs/SignedWrap.lean) covers every integer
-result before wrapping. Arithmetic evaluation, parsing and application
-equivalence remain outside its scope. The CLI runs without Lean.
+`make lean` to check the [expressions produced by the model](scripts/check_lean.py).
+The CLI runs without Lean. The checks cover
+
+- [Signed wrapping](proofs/SignedWrap.lean) for every integer result of
+  addition, subtraction, multiplication and division at 8, 16, 32 and 64 bits.
+- Integer addition, subtraction, multiplication, six comparisons and
+  Boolean conjunction and disjunction on symbolic inputs.
+- [Division and remainder](proofs/Division.lean) with Ruby's floor division
+  and Go's truncation toward zero. CI applies the general lemmas to the
+  generated expressions for divisors 1, −1, 3 and −3 and any integer dividend.
+
+The proofs do not cover parsing, concurrency or whole applications.
 
 When you change a README, update its English and Japanese versions in
 the same PR. GitHub Actions checks the root and `demo/` pairs separately,
@@ -617,8 +624,8 @@ jobs breadth-first and compares parent relationships, arguments, outcomes,
 service calls and committed changes at each step. Local IDs and tokens
 are excluded. Defaults are `--max-jobs 64` per request and
 `--job-timeout 90` seconds per reply. Incomplete execution cannot establish
-a match. Only jobs supplied by the driver participate. Live queue scheduling
-and races between workers are outside this test.
+a match. Only jobs supplied by the driver participate. To test overlapping
+work, use [concurrent jobs](#check-concurrent-jobs).
 
 ### Compare standalone batches
 
@@ -646,6 +653,57 @@ The report compares each step and the net database change. Identical failed
 jobs, inconsistent records or different starting data cannot establish a match.
 Cases run serially and can change the next case's starting data. For
 `--baseline` comparisons, ensure the starting data is identical across cases.
+
+### Check concurrent jobs
+
+`equiv races` tests whether concurrent work produces an outcome that no
+serial order can explain. For example, make two workers read the same
+counter before either writes. Two increments should add two even if the
+read values coincide. See the [Rails](tests/probes/probe.rb) and
+[Go](tests/probes/main.go) drivers and the [lost update test](tests/probes/check.py).
+
+**Use only disposable MySQL fixtures with no other writers.** Supply trusted
+drivers and reset commands. Each reset runs before every trial and once
+after each case. It must restore all rows and any relevant sequences.
+Keep time, random values and other external inputs deterministic.
+Save the following case in `races.json`.
+
+```json
+{"increments":{"jobs":[{"kind":"increment","args":{"id":2}},{"kind":"increment","args":{"id":2}}],"checkpoints":["read"],"trials":2}}
+```
+
+```sh
+equiv races --cases races.json --driver ./left-driver \
+  --database 'mysql -BNr left_test' --reset ./reset-left --out left-races.json
+equiv races --cases races.json --driver ./right-driver \
+  --database 'mysql -BNr right_test' --reset ./reset-right --out right-races.json
+equiv flows --left left-races.json --right right-races.json --html races.html
+```
+
+Each of 2 or 3 jobs runs in a fresh process using the job message above.
+At each shared checkpoint (1–16 distinct names, in order), flush a line
+such as `{"token":"t","id":"j","checkpoint":"read"}` and wait. Once all
+workers reach that point, each receives a line such as
+`{"token":"u","id":"j","resume":"read"}`. Echo the **new token** on
+the next checkpoint or completion. A completion must include a `result`
+(explicit `null` is allowed), a nonempty SQL trace and `jobs: []`.
+The default `--job-timeout` is 90 seconds per exchange or reset.
+
+The recorder runs every serial order twice, then runs the jobs concurrently
+2–20 times (`trials`, default 2). It compares the net database change and
+each job's status and result in input order against a single serial run.
+The report retains SQL and retry counts. A successful retry alone is legal.
+
+- `consistent` (exit 0) means every observed outcome fits a serial order.
+- `conflict` (exit 1) lists the trial and paths excluding each order.
+  A later timeout does not erase an observed conflict.
+- `unknown` (exit 2) covers unstable controls or incomplete observations
+  without a witnessed conflict. A blocked checkpoint alone proves nothing.
+
+`flows` compares the serial traces and verdicts under the `races` layer.
+Two identical conflicts cannot pass. Coverage is limited to the supplied
+checkpoints, MySQL rows and job results. Live queue scheduling, child jobs,
+Redis and OpenSearch effects are outside these trials.
 
 ## Follow a request through both applications
 
