@@ -725,6 +725,48 @@ exits 2 unless a difference or violation was found. The [Lean proof](proofs/Publ
 checks the order rule given faithful events and a durable-change flag.
 It cannot establish that the correct row or value changed.
 
+### Set acceptance criteria per case
+
+Use `equiv flows --contracts checks.json` with the usual `--left` and
+`--right` files. Write expectations from the intended behavior of a
+disposable fixture. Copying a capture can preserve a bug shared by both apps.
+For example, a rejected request should leave no work behind.
+
+```json
+{
+  "reject": {"status": 422, "state": {}, "jobs": [], "no_writes": true},
+  "save": {
+    "status": 200,
+    "body": {"saved": true},
+    "state": {"items": {"[5]": {"before": null, "after": {"id": 5, "units": 2}}}},
+    "jobs": [{"kind": "notify", "args": {"id": 5}, "parent": null}],
+    "publish_after_commit": "@request"
+  }
+}
+```
+
+- Supply a nonempty contract for each case. Omitted checks make no claim.
+  A missing case, rule or required observation is unknown. The checks use
+  unprojected MySQL request or batch recordings. Pin inputs with an exact
+  `request` or `batch` object. `status` and `body` check the response separately.
+- `state` is the exact net delta after drained work. Include every changed row,
+  keyed by the compact JSON array of its primary key values. Use full rows
+  and null for a missing row. An empty delta also allows rolled-back writes.
+- `jobs` requires the exact ordered list of completed jobs, including a
+  standalone batch root. Parents are zero-based indices or null for roots.
+  `no_writes` checks recorded SQL for inserts, updates and deletes, including
+  rollbacks, and checks intermediate and final row changes. Both checks
+  need job evidence. Use `--worker` and return an empty job list when idle.
+  `publish_after_commit` applies the order rule above to this case alone.
+  Omit the global publication flag when using contracts.
+- Inspect `contract_counts` and each side's `contract` checks separately from
+  the pairwise result. Failure paths point into the checked fields or recorded
+  effects. A difference or violation exits 1, incomplete checks exit 2, and
+  complete agreement exits 0. Keep contracts and reports local.
+
+The [driver tests](tests/probes/check.py) include two implementations that
+agree on a wrong update and a rejection that still publishes a job.
+
 ### Compare standalone batches
 
 Use `--batches` for a scheduled task with no HTTP request. Each entry in
