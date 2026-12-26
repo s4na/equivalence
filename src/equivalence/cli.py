@@ -171,7 +171,7 @@ def flow_details(rows, pair):
         parts.append(show(a.get("scenario", a.get("batch", a.get("request")))))
         if "rails" in row:
             parts.append(
-                "<details><summary>Rails callbacks and notifications</summary>"
+                "<details><summary>Rails callbacks, dynamic calls and notifications</summary>"
                 + show(row["rails"])
                 + "</details>"
             )
@@ -381,6 +381,11 @@ def main(argv=None):
     )
     surface.add_argument("--root", required=True, type=Path)
     surface.add_argument("--json", required=True, type=Path)
+    surface.add_argument(
+        "--dispatch",
+        type=Path,
+        help="reconcile dynamic sites against local execution evidence",
+    )
     batch_sources = commands.add_parser(
         "batch-inventory",
         help="suggest Rails jobs and Go workers without executing them",
@@ -569,6 +574,16 @@ def main(argv=None):
         flow_pair = None
         if args.mode == "rails-surface":
             report = rails_surface(args.root)
+            if args.dispatch:
+                from .dispatch import reconcile_dispatch
+
+                report = reconcile_dispatch(
+                    report, read_json(args.dispatch.read_text(encoding="utf-8"))
+                )
+                summary = report["dispatch"]
+                print(
+                    summary["observed"], "observed dynamic sites of", summary["total"]
+                )
             output(args.json, json.dumps(report, indent=2) + "\n")
             print(
                 len(report["surfaces"]), "feature groups,", len(report["gaps"]), "gaps"

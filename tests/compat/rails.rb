@@ -57,7 +57,7 @@ records, statements = Equivalence::SQLTrace.capture do
     native = File.expand_path('../../src/equivalence/native', __dir__)
     FileUtils.cp(File.join(native, 'notification_topics.json'), dir)
     %w[observe input_observations boundary_events result_events callback_trace notification_trace
-       rails_trace].each do |name|
+       rails_trace dispatch_trace dispatch_sites].each do |name|
       FileUtils.cp(File.join(native, "#{name}.rb"), dir)
     end
     File.write(File.join(dir, 'requests.json'), JSON.generate(cases.keys))
@@ -124,5 +124,6 @@ end
 raise 'Missing conversion' unless converted
 
 require_relative 'associations'
+require_relative 'dispatch'
 
 puts "Ruby #{RUBY_VERSION}, Rails #{Rails.version}, Active Record #{ActiveRecord.version}, json #{JSON::VERSION}"

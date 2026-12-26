@@ -1,0 +1,105 @@
+# frozen_string_literal: true
+
+# Observe a job-like operation independently of request or SQL tracing.
+DISPATCH_SAMPLE = <<~RUBY
+  module BluePrice
+    def pick = :blue
+  end
+  module GreenPrice
+    def pick = :green
+  end
+  class DispatchExample
+    def to_str = "actual"
+    def actual = :ok
+
+    def conversion
+      public_send(self)
+    end
+
+    def literal
+      public_send(:actual)
+    end
+
+    def select_price(object)
+      object.public_send(:pick)
+    end
+
+    define_method(:pick) { |*| :chosen }
+    def method_missing(name, *)
+      return :fallback if name == :absent
+      super
+    end
+
+    def respond_to_missing?(name, *)
+      name == :absent || super
+    end
+
+    def choose(name)
+      send(name)
+      __send__(:pick)
+      public_send(:absent)
+      Object.const_get(:String)
+      "Integer".constantize
+      "String".safe_constantize
+    end
+
+    def evaluated_argument
+      send(:pick, pick)
+    end
+
+    def ambiguous
+      public_send(:pick); public_send(:pick)
+    end
+  end
+RUBY
+
+def check_conversion(root, example)
+  result, evidence = Equivalence::DispatchTrace.capture(root:) { example.conversion }
+  raise 'Changed conversion result' unless result == :ok
+  raise 'Credited conversion as target' if evidence[:complete] || evidence[:events].any?
+end
+
+def check_owners(root, example)
+  _, evidence = Equivalence::DispatchTrace.capture(root:) do
+    example.select_price(Object.new.extend(BluePrice))
+    example.select_price(Object.new.extend(GreenPrice))
+  end
+  receivers = evidence[:events].map { |event| event[:receiver] }
+  raise 'Lost defining module' unless receivers == ['Object (BluePrice)', 'Object (GreenPrice)']
+end
+
+def check_modified_source(root, example, path)
+  File.write(path, DISPATCH_SAMPLE.sub('public_send(:actual)', 'public_send(:decoy)'))
+  result, evidence = Equivalence::DispatchTrace.capture(root:) { example.literal }
+  raise 'Changed loaded method' unless result == :ok
+  raise 'Credited modified source' if evidence[:complete] || evidence[:events].any?
+end
+
+Dir.mktmpdir do |root|
+  FileUtils.mkdir_p(File.join(root, 'app'))
+  path = File.join(root, 'app', 'selector.rb')
+  File.write(path, DISPATCH_SAMPLE)
+  load path
+  result, evidence = Equivalence::DispatchTrace.capture(root:) { DispatchExample.new.choose(:pick) }
+  raise 'Changed dispatch result' unless result == String
+  raise "Lost target #{evidence}" unless evidence[:complete]
+
+  targets = evidence[:events].map { |event| event.values_at(:signal, :target) }
+  expected = [%w[send pick], %w[define_method pick], %w[__send__ pick], %w[define_method pick],
+              %w[public_send method_missing], %w[method_missing method_missing], %w[const_get String],
+              %w[constantize Integer], %w[safe_constantize String]]
+  raise "Unexpected dynamic targets #{targets}" unless targets == expected
+
+  owners = evidence[:events].map { |event| event[:receiver] }.uniq
+  raise 'Lost receiver identity' unless owners == ['DispatchExample', 'Object.singleton_class', 'String']
+
+  _, evidence = Equivalence::DispatchTrace.capture(root:) { DispatchExample.new.ambiguous }
+  raise 'Ambiguous line reported as resolved' unless evidence[:gaps].include?('ambiguous')
+
+  _, evidence = Equivalence::DispatchTrace.capture(root:) { DispatchExample.new.evaluated_argument }
+  raise 'Argument call used as dispatch' unless evidence[:gaps].include?('ambiguous')
+
+  check_conversion(root, DispatchExample.new)
+  check_owners(root, DispatchExample.new)
+  check_modified_source(root, DispatchExample.new, path)
+end

@@ -4,6 +4,7 @@ Signals are fixed framework vocabulary and path categories. Never include the
 source or argument values in the report, even for dynamic configuration.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -99,7 +100,7 @@ _METHODS = {
     "security": "protect_from_forgery skip_forgery_protection has_secure_password authenticate_or_request_with_http_basic authenticate_or_request_with_http_token sanitize html_safe raw content_security_policy filter_parameters",
     "sessions": "session session_store cookies flash reset_session",
     "errors": "rescue_from rescue_responses report_exception logger",
-    "dynamic": "send __send__ public_send define_method define_singleton_method class_eval module_eval instance_eval eval constantize safe_constantize method_missing",
+    "dynamic": "send __send__ public_send define_method define_singleton_method class_eval module_eval instance_eval eval constantize safe_constantize const_get method_missing",
 }
 _CONSTANTS = {
     "models": "ActiveRecord ActiveModel ApplicationRecord",
@@ -328,6 +329,7 @@ class _Report:
         self.parser = Parser(Language(tree_sitter_ruby.language()))
         self.surfaces = {}
         self.pending = {}
+        self.dynamic_sites = []
         self.gaps = []
         self.files = self.bytes = 0
         self.truncated = False
@@ -406,7 +408,7 @@ class _Report:
         if tree.root_node.has_error and b"&" in data and file.endswith(".rb"):
             self.pending[file] = data
             return
-        self.inspect_tree(file, tree)
+        self.inspect_tree(file, tree, data)
 
     def retry_forwarding(self):
         if not self.pending:
@@ -425,20 +427,31 @@ class _Report:
                 parts.append(data[start : offset + 1])
                 start = offset + 1
             parts.append(data[start:])
-            self.inspect_tree(file, self.parser.parse(b"nil".join(parts)))
+            self.inspect_tree(file, self.parser.parse(b"nil".join(parts)), data)
 
-    def inspect_tree(self, file, tree):
+    def inspect_tree(self, file, tree, source):
         if tree.root_node.has_error:
             self.gap(file, "unparsed Ruby or template")
             return
+        digest = None
         for node in walk(tree.root_node):
             for group, label in _signals(node):
                 self.signal(group, file, label, node.start_point.row + 1)
                 if group == "dynamic":
-                    self.gap(
-                        file,
-                        "resolve dynamic dispatch at runtime",
-                        node.start_point.row + 1,
+                    if len(self.dynamic_sites) >= 4096:
+                        self.truncated = True
+                        return
+                    digest = digest or hashlib.sha256(source).hexdigest()
+                    line = (field(node, "method") or node).start_point.row + 1
+                    site = {
+                        "file": file,
+                        "line": line,
+                        "signal": label,
+                        "source_sha256": digest,
+                    }
+                    self.dynamic_sites.append(site)
+                    self.gaps.append(
+                        {**site, "reason": "resolve dynamic dispatch at runtime"}
                     )
 
 
@@ -489,6 +502,7 @@ def rails_surface(root):
     report.retry_forwarding()
     return {
         "scope": "static_candidates",
+        "dynamic_sites": report.dynamic_sites,
         "files": report.files,
         "surfaces": report.surfaces,
         # Gems, configuration and metaprogramming can enable features without

@@ -19,6 +19,11 @@ _DIAGNOSTICS = {
 def complete(evidence, statements, jobs):
     if not isinstance(evidence, dict):
         return False
+    if "dispatch" in evidence:
+        from .dispatch import complete_dispatch
+
+        if not complete_dispatch(evidence["dispatch"]):
+            return False
     callbacks = evidence.get("callbacks")
     notifications = evidence.get("notifications")
     for capture in (callbacks, notifications):

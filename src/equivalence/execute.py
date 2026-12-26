@@ -82,6 +82,8 @@ def rails_run(root, paths, command=None, example=None):
         shutil.copy(NATIVE / "notification_trace.rb", work)
         shutil.copy(NATIVE / "notification_topics.json", work)
         shutil.copy(NATIVE / "rails_trace.rb", work)
+        shutil.copy(NATIVE / "dispatch_trace.rb", work)
+        shutil.copy(NATIVE / "dispatch_sites.rb", work)
         shutil.copy(NATIVE / "result_events.rb", work)
         (work / "requests.json").write_text(json.dumps(paths))
         if example:

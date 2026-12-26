@@ -1,0 +1,11 @@
+tests = ["test_dispatch"]
+mutations = [
+    ['coverage', 'dispatch', 'claim unobserved sites', 'observations > 0', 'observations >= 0'],
+    ['coverage', 'dispatch', 'ignore failed traces', 'failures == 0', 'failures >= 0'],
+    ['coverage', 'dispatch', 'conflate same-line selectors', 'unique[key[:2]] == 1', 'True'],
+    ['coverage', 'dispatch', 'drop stale evidence', 'issues.add("unmatched or stale dispatch evidence")', 'pass'],
+    ['capture', 'dispatch', 'trust incomplete traces', 'stream.get("complete") is True', 'True'],
+    ['capture', 'dispatch', 'ignore gaps', 'stream.get("gaps") == []', 'True'],
+    ['capture', 'dispatch', 'accept invalid call sites', 'event["signal"] in SIGNALS', 'True'],
+    ['capture', 'dispatch', 'use the other implementation as evidence', 'yield pair[0].get("dispatch")', 'yield pair[1].get("dispatch")'],
+]
