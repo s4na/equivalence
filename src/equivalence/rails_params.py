@@ -40,6 +40,24 @@ def _expand(ctx, items, depth=0):
             ctx.gap("dynamic parameter allowlist", item)
 
 
+def _label(path):
+    # Reserve a single leading @ for HTTP inputs outside the parameter tree.
+    name = ".".join(path)
+    return "@" + name if name.startswith("@") else name
+
+
+def _input(ctx, path, node):
+    nested = ctx.emit("input", _label(path), node)
+    wrapper = ctx.controller.json_wrapper if ctx.controller else None
+    if wrapper and len(path) > 1 and path[0] == wrapper[0] and path[1] in wrapper[1]:
+        # Only JSON body keys are copied, and only when the root is absent.
+        # Preserve both candidate origins, even when the model column is renamed.
+        flat = ctx.emit("input", _label(path[1:]), node)
+        ctx.gap("JSON wrapping depends on content type and missing root", wrapper[2])
+        return ctx.emit("branch", "wrap_parameters", wrapper[2], [nested, flat])
+    return nested
+
+
 def _members(ctx, items, path):
     for item in _expand(ctx, items):
         key = name_of(field(item, "key") if item.type == "pair" else item)
@@ -61,8 +79,7 @@ def _members(ctx, items, path):
                 nested = dict(_members(ctx, members, path + [key]))
                 yield key, ctx.mapping("parameter group", item, nested)
                 continue
-        label = ".".join([*path, key])
-        yield key, ctx.emit("input", label, item, [])
+        yield key, _input(ctx, [*path, key], item)
 
 
 def _lookup(ctx, node, method, source, args, env):
@@ -209,7 +226,7 @@ def parameters(ctx, node, method, source, args, env):
     path = path + keys
     # A required parameter can be consumed directly or used as the prefix
     # for a more specific lookup. Nested lookups emit only the selected path.
-    value = ctx.emit("input", ".".join(path), node, [])
+    value = _input(ctx, path, node)
     if method == "fetch":
         defaults = [*defaults, *(ctx.expr(n, env) for n in args[1:])]
     if method != "[]" or defaults:

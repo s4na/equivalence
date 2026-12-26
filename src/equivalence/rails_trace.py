@@ -30,9 +30,6 @@ _COLLECTION_READERS = {
     "many?",
     "blank?",
     "present?",
-    "to_a",
-    "to_ary",
-    "records",
 }
 
 
@@ -69,6 +66,7 @@ class Trace(Relations):
         self.index = Index(self)
         self.controller = None
         self.stack = {}
+        self.call_arguments = {}
         self.exits = []
         self.assigns = assigns or {}
         self.inferred_assignments = {}
@@ -132,6 +130,7 @@ class Trace(Relations):
             self.gap("recursive or deep call", method)
             return None
         self.stack[method.id] = name
+        self.call_arguments[method.id] = _block_args(method)
         local = _instance(env) if receiver is None else {"self": receiver}
         named = {
             name_of(field(a, "key")): v
@@ -168,6 +167,7 @@ class Trace(Relations):
         if receiver is None:
             self.merge_locals(env, [path.variables for path in exits], method, guards)
         self.stack.pop(method.id)
+        self.call_arguments.pop(method.id)
         if results:
             return self.emit("return", name, method, results)
         return None
@@ -259,6 +259,30 @@ class Trace(Relations):
         if kind == "super" and "self" in env:
             self.gap("inherited getter assumed", node)
             return self.property(env["self"], next(reversed(self.stack.values())), node)
+        if kind == "super" or (
+            kind == "call"
+            and not field(node, "receiver")
+            and text(field(node, "method")) == "super"
+        ):
+            current = next(reversed(self.stack), None)
+            parent = (
+                self.controller.overridden.get(current) if self.controller else None
+            )
+            if parent is None or "self" in env or field(node, "block"):
+                self.gap("unresolved superclass call", node)
+                return self.emit("unknown", "super", node)
+            if kind == "super":
+                args = self.call_arguments[current]
+                if any(
+                    arg.type not in ("identifier", "optional_parameter") for arg in args
+                ):
+                    self.gap("unresolved forwarded arguments", node)
+                    return self.emit("unknown", "super", node)
+                values = [env.get(text(field(arg, "name") or arg)) for arg in args]
+            else:
+                args = _args(node)
+                values = [self.expr(arg, env) for arg in args]
+            return self.invoke(self.stack[current], parent, env, args, values)
         if kind in ("constant", "scope_resolution"):
             name = text(node)
             key = self.emit("constant", name, node, [])
@@ -271,6 +295,27 @@ class Trace(Relations):
         if kind == "call":
             name = text(field(node, "method"))
             receiver = field(node, "receiver")
+            if (
+                ("request" not in env or text(receiver).startswith("self."))
+                and "self" not in env
+                and self.controller
+                and "request" not in self.controller.methods
+                and not _args(node)
+                and not field(node, "block")
+                and (
+                    (
+                        name == "raw_post"
+                        and text(receiver) in ("request", "self.request")
+                    )
+                    or (
+                        name == "read"
+                        and text(receiver) in ("request.body", "self.request.body")
+                    )
+                )
+            ):
+                if name == "read":
+                    self.gap("request stream position unknown", node)
+                return self.emit("input", "@request.body", node)
             if receiver is None and name in ("render", "head", "respond_to"):
                 self.response(name, node, env)
                 return None
@@ -555,6 +600,16 @@ class Trace(Relations):
                 current = self.iteration_source(source, node)
                 return self.emit("transform", name, node, [current])
         if (
+            source in self.many
+            and name in ("to_a", "to_ary", "records")
+            and not args
+            and not block
+        ):
+            relation = self.iteration_source(source, node)
+            result = self.emit("transform", name, node, [relation])
+            self.elements[result] = (self.collection_item(relation, node),)
+            return result
+        if (
             source is not None
             and self.nodes[source]["kind"] == "proxy"
             and name == "owner"
@@ -627,10 +682,29 @@ class Trace(Relations):
                 and name not in self.assigns
                 and self.controller
                 and name not in self.controller.methods
-                and len(args) == 1
+                and args
+                and args[0].type != "pair"
+                and all(
+                    a.type == "pair"
+                    and name_of(field(a, "key")) in ("per_page", "ordered_by")
+                    for a in args[1:]
+                )
                 and self.geared_pagination()
             ):
                 key = self.inferred_assignments[name] = "@page"
+                # Page selection controls membership, not column values.
+                if "current_page_param" not in self.controller.methods:
+                    page = self.emit("input", "page", node)
+                else:
+                    page = self.invoke(
+                        "current_page_param",
+                        self.controller.methods["current_page_param"],
+                        env,
+                        [],
+                        [],
+                    )
+                guard = self.emit("guard", "pagination", node, [page, *values[1:]])
+                values = [values[0], guard]
             elif name in self.assigns:
                 key = self.assigns[name]
             else:
@@ -654,6 +728,8 @@ class Trace(Relations):
                     body = self.invoke(name, decl, env, args, values, source)
                     value = self.emit("scope", name, node, [source, body])
                     self.types[value] = self.types[source]
+                    if body in self.many:
+                        self.many.add(value)
                     return value
                 if kind == "enum" and info.record and not args:
                     column, _ = info.enums[name]
@@ -738,6 +814,10 @@ class Trace(Relations):
         return source
 
     def collection_item(self, value, node):
+        if value in self.many:
+            item = self.emit("binding", "element", node, [value])
+            self.many.discard(item)
+            return item
         if value not in self.elements:
             return value
         guards = self.nodes[value].get("guards", ())

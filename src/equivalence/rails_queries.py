@@ -229,6 +229,16 @@ class Relations(AssociationWrites):
                     and len(through) < 12
                 ):
                     parent = self.property(source, via, node, (*through, key))
+                    # A join's source reflection can name a different class
+                    # from the public association. Keep the SQL gap above.
+                    if key in info.through_sources:
+                        join = self.index.model(info.associations[via])
+                        if join:
+                            sources = set(info.through_sources[key]).intersection(
+                                join.associations
+                            )
+                            if len(sources) == 1:
+                                target = join.associations[sources.pop()]
             changes = self.collection_changes(source, key)
             result = self.emit("association", key, node, [parent, changes])
             self.types[result] = target
@@ -249,6 +259,7 @@ class Relations(AssociationWrites):
                 self.types[result] = target
             if key in info.collections:
                 self.collections[result] = (source, key)
+                self.many.add(result)
             if key in info.belongs_to and parent in self.assigned_objects:
                 self.related_records[result] = self.assigned_objects[parent]
             return result
@@ -381,6 +392,21 @@ class Relations(AssociationWrites):
         info = self.index.model(model)
         receiver = self.relation_base(method, node, receiver, args)
         record = self.origins.get(receiver, receiver)
+        if (
+            method in _ASSIGNMENTS
+            and len(values) == 1
+            and args[0].type != "pair"
+            and values[0] in self.alternatives_by_key
+        ):
+            predicates = {}
+            for name, candidate in self.alternatives_by_key[values[0]].items():
+                column = self.column_name(info, name, node)
+                previous = self.writes.get(
+                    (record, column), self.initializers.get(record, {}).get(column)
+                )
+                if candidate in self.optional_values and previous is not None:
+                    candidate = self.emit("merge", name, node, [previous, candidate])
+                predicates[name] = candidate
         first_save = (
             record in self.initializers
             and (record, _SAVED) not in self.writes
@@ -465,6 +491,16 @@ class Relations(AssociationWrites):
             "update!",
         }:
             self.types[key] = model
+        if (
+            kind == "relation"
+            or method == "load"
+            or (method in ("first", "last", "take") and args and args[0].type != "nil")
+            or (
+                method == "find"
+                and (len(args) > 1 or values and values[0] in self.elements)
+            )
+        ):
+            self.many.add(key)
         if kind == "relation" and method != "unscoped" and record in self.collections:
             self.collections[key] = self.collections[record]
         if kind == "write":

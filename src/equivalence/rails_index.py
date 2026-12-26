@@ -120,6 +120,9 @@ def _matches(action, options):
 class _Members:
     record: bool = False
     methods: dict = factory(default_factory=dict)
+    overridden: dict = factory(default_factory=dict)
+    json_wrapper: tuple | None = None
+    wrap_json: bool | None = True
     private: set = factory(default_factory=set)
     # Named scopes, generated enum scopes and explicit singleton methods
     # share a single Ruby method table. Only the winning definition survives.
@@ -137,6 +140,7 @@ class _Members:
     association_scopes: dict = factory(default_factory=dict)
     association_keys: dict = factory(default_factory=dict)
     through: dict = factory(default_factory=dict)
+    through_sources: dict = factory(default_factory=dict)
     belongs_to: dict = factory(default_factory=dict)
     collections: dict = factory(default_factory=dict)
     extensions: dict = factory(default_factory=dict)
@@ -353,6 +357,13 @@ class Index:
                     if not receiver or text(receiver) == "self":
                         self._model_callback(members, node, method, defaults)
                     continue
+                if (
+                    action
+                    and method == "wrap_parameters"
+                    and text(receiver) in ("", "self")
+                ):
+                    self._wrapper(members, node, defaults)
+                    continue
                 if receiver and method not in _UNTRACED_CALLBACKS:
                     continue
                 raw = children(field(node, "arguments"))
@@ -391,11 +402,66 @@ class Index:
                     )
         members.private.difference_update(own.methods)
         members.private.update(own.private)
+        if action:
+            for name, method in own.methods.items():
+                if name in members.methods:
+                    members.overridden[method.id] = members.methods[name]
         members.methods.update(own.methods)
         members.class_methods.update(own.class_methods)
         if host:
             members.class_methods.update(direct)
         members.constants.update(own.constants)
+
+    def _wrapper(self, members, node, defaults):
+        """Rails inherits the formats, but replaces the name and attribute list."""
+        raw = children(field(node, "arguments"))
+        positional = [n for n in raw if n.type != "pair"]
+        opts = {**defaults, **options(raw)}
+        members.json_wrapper = None
+        if None in defaults:
+            members.wrap_json = None
+            return
+        if len(raw) == 1 and raw[0].type == "false":
+            members.wrap_json = False
+            return
+
+        def names(value):
+            if value is None:
+                return []
+            if value.type in ("array", "symbol_array", "string_array"):
+                return [_name(item) for item in children(value)]
+            return [_name(value)]
+
+        if "format" in opts:
+            value = opts["format"]
+            formats = (
+                children(value)
+                if value and value.type in ("array", "symbol_array", "string_array")
+                else [value]
+            )
+            # The MIME reference is a Symbol. Rails stringifies include
+            # entries, but does not convert strings in the format list.
+            if any(
+                f and f.type in ("simple_symbol", "bare_symbol") and _name(f) == "json"
+                for f in formats
+            ):
+                members.wrap_json = True
+            else:
+                members.wrap_json = False if all(_name(f) for f in formats) else None
+        if members.wrap_json is False:
+            return
+        root = _name(positional[0]) if len(positional) == 1 else None
+        allowed = names(opts.get("include"))
+        if (
+            not members.wrap_json
+            or not root
+            or not allowed
+            or not all(allowed)
+            or opts.keys() - {"include", "format"}
+        ):
+            self.ctx.gap("unresolved parameter wrapping", node)
+            return
+        members.json_wrapper = (root, frozenset(allowed), node)
 
     def _define_class_method(self, target, method, node):
         args = children(field(node, "arguments"))
@@ -494,6 +560,9 @@ class Index:
                         self.ctx.gap("conditional class method declaration", call)
                     elif method in _CALLBACKS:
                         self.ctx.gap("conditional callback declaration", node)
+                    elif method == "wrap_parameters":
+                        self.ctx.gap("conditional parameter wrapping", call)
+                        yield call, private, singleton, {None: None}
                     elif method == "alias_attribute":
                         self.ctx.gap("conditional attribute alias", call)
                     elif method in ("store_accessor", "store"):
@@ -594,7 +663,11 @@ class Index:
                 klass = "ActionText::EncryptedRichText"
             members.reflections[reader] = ("has_one", klass)
             members.aliases[reader] = key
-        elif method == "enum" and len(args) == 2 and not keywords:
+        elif (
+            method == "enum"
+            and len(args) == 2
+            and keywords.keys() <= {"default", "validate"}
+        ):
             values = args[1]
             if (
                 values.type == "call"
@@ -673,8 +746,15 @@ class Index:
                         if item.type == "method"
                     }
                 members.association_keys[key] = owner_key
+                members.through_sources.pop(key, None)
                 if "through" in keywords:
                     members.through[key] = _name(keywords["through"])
+                    if not {"source_type", "class_name"}.intersection(keywords):
+                        members.through_sources[key] = (
+                            (_name(keywords["source"]),)
+                            if "source" in keywords
+                            else (singularize(key), key)
+                        )
                 else:
                     members.through.pop(key, None)
                 if len(args) > 1:
