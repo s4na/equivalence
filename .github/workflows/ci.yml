@@ -148,11 +148,8 @@ jobs:
     steps:
       - *checkout
       - *python
-      - name: Pull service images while installing dependencies
-        run: |
-          docker compose pull --quiet mysql redis opensearch & images=$!
-          python -m pip install '.[services]'
-          wait "$images"
+      - run: python -m pip install '.[services]'
+      # Let each service boot as soon as its own image arrives.
       - run: EQUIV_SERVICE_SUITE=races make services
 
   probes:
@@ -190,25 +187,79 @@ jobs:
       - if: always()
         run: docker compose stop --timeout 2
 
+  images:
+    needs: readmes
+    if: *full
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        stack: [go, rails]
+    steps:
+      - *checkout
+      - name: Build only the demo API and worker images
+        shell: bash
+        env:
+          STACK: ${{ matrix.stack }}
+        run: |
+          services=("$STACK")
+          if [[ "$STACK" == go ]]; then services+=(go-indexer rails-indexer); fi
+          docker compose build "${services[@]}"
+          # The plan also lists dependencies. Export just the selected targets.
+          docker compose build --print "${services[@]}" \
+            | jq -er '.target as $images | .group.default.targets[] | $images[.].tags[]' > "$RUNNER_TEMP/tags-$STACK"
+          mapfile -t tags < "$RUNNER_TEMP/tags-$STACK"
+          docker save "${tags[@]}" | zstd -1 -o "$RUNNER_TEMP/$STACK.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-${{ matrix.stack }}
+          path: ${{ runner.temp }}/${{ matrix.stack }}.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
   store:
     needs: readmes
     if: *full
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     env:
       COMPOSE_FILE: compose.yaml:.github/compose.ci.yaml
     steps:
       - *checkout
       - *python
-      - name: Build both APIs while starting MySQL, Redis and OpenSearch
+      - name: Start MySQL, Redis and OpenSearch alongside the image builds
         run: |
           docker compose up --wait --wait-timeout 150 mysql redis opensearch & services=$!
           docker compose pull web & web=$!
-          docker compose build & build=$!
           python -m pip install .
           wait "$services"
           wait "$web"
-          wait "$build"
+      # Waiting via needs would serialize database startup behind both builds.
+      - name: Wait for both images from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while true; do
+            ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+              --jq '[.artifacts[] | select(.expired == false) | .name] | contains(["store-go","store-rails"])')
+            if [[ "$ready" == true ]]; then break; fi
+            if (( SECONDS >= 120 )); then echo "Missing store images"; exit 1; fi
+            sleep 3
+          done
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: store-*
+          path: ${{ runner.temp }}/images
+      - name: Start both stores with the tested images
+        run: |
+          for stack in go rails; do
+            docker load -i "$RUNNER_TEMP/images/store-$stack/$stack.tar.zst"
+          done
           docker compose up --no-build --wait --wait-timeout 150
       - name: Compare the stores with cold and warm search caches
         run: |
