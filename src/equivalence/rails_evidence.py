@@ -16,7 +16,35 @@ _DIAGNOSTICS = {
 }
 
 
-def complete(evidence, statements, jobs):
+_MAIL = {"process.action_mailer", "deliver.action_mailer"}
+
+
+def _verified_mail(record, traces):
+    """Receiver evidence covers a whole isolated case, never an unrelated effect."""
+    if "delivery" not in record or "delivery" in record.get("issues", {}):
+        return False
+    from .delivery import valid
+
+    receipt = record["delivery"]
+    if not valid(receipt) or receipt["result"] != "match":
+        return False
+    count = 0
+    for trace in traces.values():
+        notices = trace.get("notifications") if isinstance(trace, dict) else None
+        events = notices.get("events") if isinstance(notices, dict) else None
+        if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+            return False
+        names = [e.get("name") for e in events]
+        delivered = names.count("deliver.action_mailer")
+        if names.count("process.action_mailer") != delivered:
+            return False
+        count += delivered
+    return count > 0 and count == sum(
+        s.startswith("smtp:") for s in receipt["received"]
+    )
+
+
+def complete(evidence, statements, jobs, *, mail_verified=False):
     if not isinstance(evidence, dict):
         return False
     if "dispatch" in evidence:
@@ -26,6 +54,29 @@ def complete(evidence, statements, jobs):
             return False
     callbacks = evidence.get("callbacks")
     notifications = evidence.get("notifications")
+    # Discharge only the Action Mailer gap. Keep the original report intact.
+    if (
+        mail_verified
+        and isinstance(notifications, dict)
+        and notifications.get("complete") is False
+        and notifications.get("gaps") == ["external_effect"]
+        and isinstance(notifications.get("events"), list)
+    ):
+        events = notifications["events"]
+        remaining = []
+        for event in events:
+            if (
+                isinstance(event, dict)
+                and isinstance(event.get("name"), str)
+                and event["name"] in _MAIL
+                and event.get("family") == "action_mailer"
+                and event.get("effect") is True
+                and event.get("failed") is False
+            ):
+                continue
+            remaining.append(event)
+        if len(remaining) < len(events):
+            notifications = {"complete": True, "gaps": [], "events": remaining}
     for capture in (callbacks, notifications):
         if (
             not isinstance(capture, dict)
@@ -33,7 +84,7 @@ def complete(evidence, statements, jobs):
             or not isinstance(capture.get("events"), list)
         ):
             return False
-    if notifications.get("gaps") != [] or not notifications["events"]:
+    if notifications.get("gaps") != [] or not evidence["notifications"]["events"]:
         return False
     for event in notifications["events"]:
         if (
@@ -81,6 +132,7 @@ def gaps(record):
     if "request" in record:
         targets["request"] = record
     issues = []
+    mail_verified = _verified_mail(record, traces)
     for name, evidence in traces.items():
         event = targets.get(name)
         mysql = event.get("mysql") if isinstance(event, dict) else None
@@ -92,7 +144,7 @@ def gaps(record):
             for job in events
         )
         if not isinstance(statements, list) or not complete(
-            evidence, len(statements), children
+            evidence, len(statements), children, mail_verified=mail_verified
         ):
             issues.append(f"unverified Rails dispatch or effects at {name}")
     return issues

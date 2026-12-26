@@ -34,7 +34,7 @@ def changes(a, b, path=""):
         yield path
 
 
-EVIDENCE = ("state", "order", "timeline", "jobs", "sources")
+EVIDENCE = ("state", "order", "timeline", "jobs", "sources", "delivery")
 ALL_LAYERS = LAYERS + EVIDENCE + ("races",)
 
 
@@ -464,6 +464,19 @@ def compare_case(left, right, *, required=()):
 
     layers = {}
     for layer in names:
+        if layer == "delivery":
+            from .delivery import compare_receipts
+
+            verdict = compare_receipts(left.get(layer), right.get(layer))
+            for side, capture in (("left", left), ("right", right)):
+                if layer in capture.get("issues", {}):
+                    verdict.setdefault("reasons", []).append(
+                        f"{side}: incomplete delivery"
+                    )
+                    if verdict["result"] == "match":
+                        verdict["result"] = "unknown"
+            layers[layer] = verdict
+            continue
         if layer == "sources":
             layers[layer] = _compare_trials(left, right)
             continue

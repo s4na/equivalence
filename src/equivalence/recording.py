@@ -413,6 +413,37 @@ class _Target:
         return sample
 
 
+def _observe_delivery(sink, *, drain_jobs):
+    """Seal on the final reply, before taking snapshots or waiting for exit."""
+    pending = 1
+
+    def observe(send, message):
+        nonlocal pending
+        reply = send(message)
+        if not isinstance(reply, dict):
+            sink.gap("invalid operation reply")
+            return reply
+        acknowledgement = reply.pop("delivery", None)
+        if (
+            not isinstance(acknowledgement, dict)
+            or acknowledgement.keys() != {"token", "completed"}
+            or acknowledgement.get("completed") is not True
+            or acknowledgement.get("token") != sink.env["EQUIV_DELIVERY_TOKEN"]
+        ):
+            sink.gap("missing operation acknowledgement")
+        children = reply.get("jobs", [])
+        if not isinstance(children, list) or (children and not drain_jobs):
+            sink.gap("unobserved child work")
+        elif drain_jobs:
+            pending += len(children)
+        pending -= 1
+        if pending == 0:
+            sink.seal(acknowledgement)
+        return reply
+
+    return observe
+
+
 def record_cases(
     cases,
     command,
@@ -430,6 +461,7 @@ def record_cases(
     max_trials=16,
     required_paths=(),
     standalone=False,
+    deliveries=None,
 ):
     """Run trusted local drivers serially against isolated synthetic fixtures."""
     require(isinstance(cases, dict) and cases, "expected named cases")
@@ -489,6 +521,16 @@ def record_cases(
     redis, search = ports(redis_port), ports(search_port)
     require(not (set(redis) & set(search) - {None}), "service ports overlap")
     require(not timeline or redis_port or search_port, "timeline needs a service port")
+    if deliveries is not None:
+        from .delivery import validate
+
+        require(
+            isinstance(deliveries, dict) and deliveries.keys() == cases.keys(),
+            "provide delivery expectations for every case",
+        )
+        require(not variants and not clone, "delivery checks need isolated cases")
+        for expected in deliveries.values():
+            validate(expected)
     readers = [mysql_reader(db) for _, db in commands]
     if clone:
         plan_trials(
@@ -496,20 +538,61 @@ def record_cases(
         )
     with ExitStack() as stack:
 
-        def launch(app, reader, r, s):
-            capture = stack.enter_context(service_capture(r, s, timeline=timeline))
+        def launch(app, reader, r, s, *, scope=stack, sink=None):
+            capture = scope.enter_context(service_capture(r, s, timeline=timeline))
             env = os.environ.copy()
-            for key in ("EQUIV_REDIS_URL", "EQUIV_SEARCH_URL", "EQUIV_SQL_EVENTS"):
+            for key in (
+                "EQUIV_REDIS_URL",
+                "EQUIV_SEARCH_URL",
+                "EQUIV_SQL_EVENTS",
+                "EQUIV_HTTP_URL",
+                "EQUIV_SMTP_HOST",
+                "EQUIV_SMTP_PORT",
+                "EQUIV_DELIVERY_TOKEN",
+            ):
                 env.pop(key, None)
             env.update(capture.env)
-            run = stack.enter_context(
+            if sink is not None:
+                env.update(sink.env)
+            run = scope.enter_context(
                 driver(app, env=env, timeout=job_timeout if standalone else 90)
             )
             work = None
             if worker is not None:
                 cmd = app if worker == "-" else shlex.split(worker)
-                work = stack.enter_context(driver(cmd, env=env, timeout=job_timeout))
+                work = scope.enter_context(driver(cmd, env=env, timeout=job_timeout))
+            if sink is not None:
+                # Share the pending count across the foreground and the worker.
+                observed = _observe_delivery(sink, drain_jobs=standalone or bool(work))
+                run = partial(observed, run)
+                if work:
+                    work = partial(observed, work)
             return _Target(run, reader, capture, work, max_jobs)
+
+        if deliveries is not None:
+            from .delivery import receiver
+
+            result = {}
+            for name, spec in cases.items():
+                # Give each case its own token and keep the receiver alive
+                # until both the driver and any worker have exited.
+                with receiver(deliveries[name]) as sink, ExitStack() as scope:
+                    target = launch(
+                        commands[0][0],
+                        readers[0],
+                        redis[0],
+                        search[0],
+                        scope=scope,
+                        sink=sink,
+                    )
+                    row = (
+                        target.batch(spec)
+                        if standalone
+                        else target.measure(spec).record()
+                    )
+                row["delivery"] = sink.report()
+                result[name] = row
+            return result
 
         primary, *others = [
             launch(app, reader, r, s)

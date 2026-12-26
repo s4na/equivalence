@@ -427,6 +427,11 @@ def main(argv=None):
     )
     record.add_argument("--driver", required=True, help="line-oriented test command")
     record.add_argument(
+        "--deliveries",
+        type=Path,
+        help="receive HTTP and SMTP and check the expected list for each case",
+    )
+    record.add_argument(
         "--database", required=True, help="MySQL CLI command with -BNr and a database"
     )
     record.add_argument(
@@ -777,6 +782,11 @@ def main(argv=None):
             cases = read_json(
                 (args.requests or args.batches).read_text(encoding="utf-8")
             )
+            expected = None
+            if args.deliveries:
+                expected = read_json(args.deliveries.read_text(encoding="utf-8"))
+                if not isinstance(expected, dict):
+                    raise Unsupported("expected a delivery map keyed by case")
             records = record_cases(
                 cases,
                 args.driver,
@@ -793,8 +803,15 @@ def main(argv=None):
                 max_trials=args.max_trials,
                 required_paths=args.require_source,
                 standalone=args.batches is not None,
+                deliveries=expected,
             )
             output(args.out, json.dumps(records, indent=2, allow_nan=False) + "\n")
+            if args.deliveries:
+                verdicts = {row["delivery"]["result"] for row in records.values()}
+                if "different" in verdicts:
+                    return 1
+                if "unknown" in verdicts:
+                    return 2
             return 2 if any(row["issues"] for row in records.values()) else 0
         if args.mode == "follow":
             if args.out.exists():
