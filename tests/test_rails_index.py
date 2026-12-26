@@ -166,6 +166,81 @@ class RailsDeclarations(unittest.TestCase):
         self.assertEqual(shelf.class_methods["larger"][1].type, "lambda")
         self.assertEqual(self.ctx.gaps, [])
 
+    def test_associations_follow_the_host_and_honor_absolute_names(self):
+        self.add(
+            "models/zone/rack",
+            """class Zone::Rack < ApplicationRecord
+              include Parts
+              belongs_to :enclosure, class_name: 'Box'
+              belongs_to :outer, class_name: '::Box'
+              has_many :labels
+            end""",
+        )
+        self.add(
+            "models/concerns/parts",
+            """module Parts
+              extend ActiveSupport::Concern
+              included do
+                has_many :sensors
+              end
+            end""",
+        )
+        for name in (
+            "Box",
+            "Zone::Box",
+            "Sensor",
+            "Zone::Sensor",
+            "Zone::Rack::Sensor",
+        ):
+            self.add(
+                "models/" + name.lower().replace("::", "/"),
+                f"class {name} < ApplicationRecord; end",
+            )
+        self.assertEqual(
+            self.index.model("Zone::Rack").associations,
+            {
+                "enclosure": "Zone::Box",
+                "outer": "Box",
+                "sensors": "Zone::Rack::Sensor",
+                "labels": "Label",
+            },
+        )
+
+    def test_scoped_create_preserves_field_paths_on_nested_models(self):
+        self.add(
+            "models/rack", "class Rack < ApplicationRecord; has_many :sensors; end"
+        )
+        self.add(
+            "models/rack/sensor",
+            """class Rack::Sensor < ApplicationRecord
+              scope :online, -> { where(online: true) }
+            end""",
+        )
+        self.add(
+            "controllers/sensors_controller",
+            """class SensorsController < ApplicationController
+              def create
+                rack = Rack.find(params[:rack_id])
+                item = rack.sensors.online.create!(params.expect(sensor: [:name, :unit]))
+                render json: { label: item.name, units: item.unit }
+              end
+            end""",
+        )
+        (self.root / "config").mkdir()
+        (self.root / "config/routes.rb").write_text(
+            "Rails.application.routes.draw { resources :sensors, only: :create }"
+        )
+        report = trace_rails(self.root, "POST /sensors")
+        self.assertIn(
+            ("Rack::Sensor", "create!"),
+            [(q["model"], q["operation"]) for q in report["queries"]],
+        )
+        paths = {out["field"]: out["paths"] for out in report["outputs"]}
+        self.assertIn("sensor.name", paths["/label"])
+        self.assertNotIn("sensor.unit", paths["/label"])
+        self.assertIn("sensor.unit", paths["/units"])
+        self.assertNotIn("sensor.name", paths["/units"])
+
     def test_model_callbacks_keep_their_source_and_lifecycle_event(self):
         self.add(
             "models/base_item",

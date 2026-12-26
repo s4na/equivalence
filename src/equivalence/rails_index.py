@@ -229,7 +229,7 @@ class Index:
         elif not action and name != "ApplicationRecord":
             self.ctx.gap("unresolved model ancestor", reference)
 
-    def _load(self, source, members, action, seen, direct=None):
+    def _load(self, source, members, action, seen, direct=None, host_name=None):
         owner, declaration, namespace = source
         if owner in seen:
             return
@@ -252,6 +252,7 @@ class Index:
         host = direct is None
         if host:
             direct = {}
+            host_name = owner
         own = _Members()
         for node, private, singleton, defaults in self._declarations(
             field(declaration, "body"),
@@ -362,7 +363,7 @@ class Index:
                     for ref in reversed(args):
                         module = self._resolve(ref, owner + "::", action)
                         if module:
-                            self._load(module, members, action, seen, direct)
+                            self._load(module, members, action, seen, direct, host_name)
                 elif method in ("private", "protected", "public"):
                     for arg in args:
                         if arg.type == "method":
@@ -380,7 +381,13 @@ class Index:
                     )
                 elif not action and args:
                     self._model_macro(
-                        members, direct, method, args, keywords, field(node, "block")
+                        members,
+                        direct,
+                        method,
+                        args,
+                        keywords,
+                        field(node, "block"),
+                        host_name,
                     )
         members.private.difference_update(own.methods)
         members.private.update(own.private)
@@ -557,8 +564,24 @@ class Index:
         if defaults or node.parent.type not in ("body_statement", "block_body"):
             members.conditional_callbacks.add(node.id)
 
-    @staticmethod
-    def _model_macro(members, direct, method, args, keywords, block):
+    def _association_target(self, owner, name):
+        # Active Record searches the declaring class, then each enclosing
+        # namespace. Resolve a concern against its host, never the mixin.
+        if name.startswith("::"):
+            return name[2:]
+        if not _CONSTANT.fullmatch(name):
+            return ""
+        while owner:
+            candidate = owner + "::" + name
+            if len(candidate) <= 240:
+                path = _path(candidate)
+                source = self._file(f"app/models/{path}.rb", path)
+                if source and source[0] == candidate:
+                    return candidate
+            owner = owner.rpartition("::")[0]
+        return name
+
+    def _model_macro(self, members, direct, method, args, keywords, block, owner):
         key = _name(args[0])
         if not key:
             return
@@ -610,13 +633,14 @@ class Index:
                 )
                 return
             if "class_name" in keywords:
-                target = _name(keywords["class_name"]).removeprefix("::")
+                target = _name(keywords["class_name"])
             elif "source_type" in keywords:
-                target = _name(keywords["source_type"]).removeprefix("::")
+                target = _name(keywords["source_type"])
             else:
                 target = classify(
                     _name(keywords["source"]) if "source" in keywords else key
                 )
+            target = self._association_target(owner, target)
             if _CONSTANT.fullmatch(target):
                 members.reflections[key] = (method, target)
                 members.associations[key] = target
