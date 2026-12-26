@@ -9,6 +9,7 @@ from .rails_builders import build_record
 from .rails_callbacks import validate
 from .rails_index import Index
 from .rails_params import name_of, options, parameters
+from .rails_presenters import reflected_name, reflection, route_arguments
 from .rails_queries import Relations
 from .rails_routes import resolve_route
 from .rails_views import pointer, render_view
@@ -240,6 +241,10 @@ class Trace(Relations):
             if receiver is None and name in ("render", "head", "respond_to"):
                 self.response(name, node, env)
                 return None
+            if name in ("find", "detect") and field(node, "block"):
+                result = reflection(self, node, env)
+                if result is not None:
+                    return result
             source = self.expr(receiver, env) if receiver else env.get("self")
             if text(field(node, "operator")) == "&.":
                 # The receiver is evaluated once. Keep the possible call and
@@ -508,6 +513,10 @@ class Trace(Relations):
                     return self.read_attribute(source, name, node, env)
                 if name == "presence":
                     return self.record_presence(source, info, node)
+        if info and name == "public_send" and len(values) == 1 and not block:
+            reader = reflected_name(self, values[0])
+            if reader in info.reflections and reader not in info.private:
+                return self.read_attribute(source, reader, node, env)
         if source in self.elements and name in ("push", "append", "<<"):
             return self.append_items(node, source, values)
         if source in self.elements and name == "sort" and not args and not block:
@@ -609,6 +618,8 @@ class Trace(Relations):
             not in ("to_i", "to_s", "strip", "downcase", "upcase", "to_f", "presence")
         ):
             return self.property(source, name, node)
+        if source is None and (name == "url_for" or name.endswith(("_url", "_path"))):
+            values = route_arguments(self, name, values, node, env)
         if name not in (
             "url_for",
             "to_s",

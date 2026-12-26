@@ -129,6 +129,8 @@ class _Members:
     conditional_callbacks: set = factory(default_factory=set)
     aliases: dict = factory(default_factory=dict)
     delegates: dict = factory(default_factory=dict)
+    param_attribute: str = ""
+    reflections: dict = factory(default_factory=dict)
     associations: dict = factory(default_factory=dict)
     unresolved_associations: dict = factory(default_factory=dict)
     association_scopes: dict = factory(default_factory=dict)
@@ -491,7 +493,16 @@ class Index:
         key = _name(args[0])
         if not key:
             return
-        if method == "enum" and len(args) == 2 and not keywords:
+        if method == "to_param":
+            members.param_attribute = key
+        elif method == "has_rich_text":
+            reader = "rich_text_" + key
+            klass = "ActionText::RichText"
+            if text(keywords.get("encrypted")) == "true":
+                klass = "ActionText::EncryptedRichText"
+            members.reflections[reader] = ("has_one", klass)
+            members.aliases[reader] = key
+        elif method == "enum" and len(args) == 2 and not keywords:
             values = args[1]
             if (
                 values.type == "call"
@@ -511,6 +522,7 @@ class Index:
                         members.enums[label] = (key, value)
                         direct[label] = ("enum", value)
         elif method in _ASSOCIATIONS or method == "delegated_type":
+            members.reflections.pop(key, None)
             members.associations.pop(key, None)
             members.unresolved_associations.pop(key, None)
             if method == "delegated_type" or (
@@ -534,6 +546,7 @@ class Index:
                     _name(keywords["source"]) if "source" in keywords else key
                 )
             if _CONSTANT.fullmatch(target):
+                members.reflections[key] = (method, target)
                 members.associations[key] = target
                 if method == "belongs_to":
                     owner_key = (
