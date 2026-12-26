@@ -138,7 +138,15 @@ def _handler(file, node, refs, targets):
     return None
 
 
-def _response_encoder(refs, call):
+def _handler_writer(file, node):
+    params = children(field(node, "parameters"))
+    writer = field(params[0], "name") if params else None
+    if writer is not None:
+        return f"net/http.ResponseWriter:{file}:{writer.start_byte}"
+    return None
+
+
+def _response_encoder(refs, call, expected):
     encoder = field(field(call, "function"), "operand")
     if _lookup(refs, field(encoder, "function")) == "encoding/json.NewEncoder":
         writer = children(field(encoder, "arguments"))[0]
@@ -146,7 +154,7 @@ def _response_encoder(refs, call):
             target = _lookup(refs, writer)
             if target == "io.Discard":
                 return False
-            if target == "net/http.ResponseWriter":
+            if expected and target == expected:
                 return True
     raise Unsupported("unverified Go JSON writer")
 
@@ -200,6 +208,7 @@ def go_candidates(root, pattern):
         result.gaps.append("unresolved Go handler")
         return result
     queue = [first]
+    writer = _handler_writer(*first)
     visited = set()
     while queue:
         file, function = queue.pop()
@@ -218,7 +227,7 @@ def go_candidates(root, pattern):
             args = children(field(call, "arguments"))
             try:
                 if target == "encoding/json.Encode" and len(args) == 1:
-                    if not _response_encoder(links[file], call):
+                    if not _response_encoder(links[file], call, writer):
                         continue
                     for name in _fields(args[0]):
                         result.add(Operation("http", "field", name), site)

@@ -73,6 +73,37 @@ func validPath(s string) bool {
 	return true
 }
 
+// A reassigned parameter or an escaped address cannot establish provenance.
+func (r *resolver) mutableBindings() map[types.Object]bool {
+	changed := make(map[types.Object]bool)
+	mark := func(expr ast.Expr) {
+		if id, ok := ast.Unparen(expr).(*ast.Ident); ok && r.uses[id] != nil {
+			changed[r.uses[id]] = true
+		}
+	}
+	for _, files := range r.packages {
+		for _, file := range files {
+			ast.Inspect(file, func(node ast.Node) bool {
+				switch n := node.(type) {
+				case *ast.AssignStmt:
+					for _, lhs := range n.Lhs {
+						mark(lhs)
+					}
+				case *ast.RangeStmt:
+					mark(n.Key)
+					mark(n.Value)
+				case *ast.UnaryExpr:
+					if n.Op == token.AND {
+						mark(n.X)
+					}
+				}
+				return true
+			})
+		}
+	}
+	return changed
+}
+
 // site identifies the resolved declaration, never a selector spelling.
 // Writer markers distinguish the HTTP boundary from unrelated JSON output.
 func (r *resolver) site(obj types.Object) string {
@@ -100,7 +131,8 @@ func (r *resolver) site(obj types.Object) string {
 		}
 		if t, ok := types.Unalias(obj.Type()).(*types.Named); ok && t.Obj().Pkg() != nil &&
 			t.Obj().Pkg().Path() == "net/http" && t.Obj().Name() == "ResponseWriter" {
-			return "net/http.ResponseWriter"
+			pos := r.files.PositionFor(obj.Pos(), false)
+			return fmt.Sprintf("net/http.ResponseWriter:%s:%d", pos.Filename, pos.Offset)
 		}
 	}
 	return ""
@@ -124,7 +156,9 @@ func main() {
 		_, _ = r.Import(name)
 	}
 	links := map[string]map[int]string{}
+	var changed map[types.Object]bool
 	if in.Sites {
+		changed = r.mutableBindings()
 		// An empty map means a checked file without relevant calls. Leave
 		// unchecked packages absent so a competing handler cannot disappear.
 		for file := range in.Files {
@@ -141,7 +175,7 @@ func main() {
 		var target string
 		if in.Sites {
 			target = r.site(obj)
-			if target == "" {
+			if target == "" || changed[obj] {
 				continue
 			}
 		} else {

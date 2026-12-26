@@ -76,6 +76,33 @@ class GoBoundaries(unittest.TestCase):
         self.assertFalse(status.sites)
         self.assertIn("unverified Go JSON writer", status.gaps[0])
 
+    def test_response_writer_must_be_the_original_handler_parameter(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "go.mod").write_text("module example.invalid/service\n")
+            (root / "routes.go").write_text("""
+                package service
+                import ("net/http"; "net/http/httptest"; "encoding/json")
+                func setup() {
+                    http.HandleFunc("GET /capture", func(w http.ResponseWriter, r *http.Request) {
+                        var sink http.ResponseWriter = httptest.NewRecorder()
+                        json.NewEncoder(sink).Encode(map[string]int{"ignored": 1})
+                        { w := sink; json.NewEncoder(w).Encode(map[string]int{"shadow": 2}) }
+                        json.NewEncoder(w).Encode(map[string]int{"sent": 3})
+                    })
+                    http.HandleFunc("GET /changed", func(w http.ResponseWriter, r *http.Request) {
+                        w = httptest.NewRecorder()
+                        json.NewEncoder(w).Encode(map[string]int{"buffer": 4})
+                    })
+                }
+            """)
+            captured = go_candidates(root, "GET /capture")
+            changed = go_candidates(root, "GET /changed")
+        self.assertEqual(set(captured.sites), {Operation("http", "field", "/sent")})
+        self.assertEqual(len(captured.gaps), 2)
+        self.assertFalse(changed.sites)
+        self.assertIn("unverified Go JSON writer", changed.gaps[0])
+
     def test_unchecked_package_may_contain_another_registration(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
