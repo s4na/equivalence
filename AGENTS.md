@@ -3,11 +3,20 @@
 This repository is open source. Treat every tracked file, commit, branch name,
 issue, pull request, review comment and attachment as public.
 
+See the [development plan](PLAN.md) for priorities and completion criteria.
+The [public project evaluations](PLAN.md#公開プロダクトでの検証) distinguish
+static findings from runtime comparisons.
+See the [intermediate state model](PLAN.md#処理の途中を-lean-でどう表すか)
+for the alternatives tested and the limits of the proposed comparison.
+
 - Keep private project content and personal information out of this repository.
   Never copy application code, internal names, business rules, schemas, real
   routes, tickets, hostnames, URLs, credentials, identifiers, local paths,
   personal names, email addresses or other identifying details from a project
   being analyzed.
+- Only `PLAN.md` may name evaluated public projects and link to
+  the upstream revisions studied. Limit results there to the scope of the
+  evaluation and aggregate counts. All private project details stay private.
 - Write independent, synthetic examples and tests. Use reserved example domains
   when a domain is necessary. Do not publish real input, even after redaction.
 - Keep checkouts, captured requests, database records, screenshots, traces,
