@@ -386,6 +386,11 @@ def main(argv=None):
         type=Path,
         help="reconcile dynamic sites against local execution evidence",
     )
+    deliveries = commands.add_parser(
+        "deliveries", help="compare real HTTP and SMTP deliveries at isolated receivers"
+    )
+    for side in ("left", "right"):
+        deliveries.add_argument("--" + side, required=True, metavar="DRIVER")
     batch_sources = commands.add_parser(
         "batch-inventory",
         help="suggest Rails jobs and Go workers without executing them",
@@ -400,13 +405,13 @@ def main(argv=None):
         "batch-replay",
         help="interrupt, resume and redeliver a batch on two isolated MySQL fixtures",
     )
-    for command in (calendar, recovery):
+    for command in (calendar, recovery, deliveries):
         command.add_argument("--spec", required=True, type=Path)
     for command in (batch_sources, calendar):
         command.add_argument(
             "--batches", type=Path, help="write cases for record --batches"
         )
-    for command in (batch_sources, calendar, recovery):
+    for command in (batch_sources, calendar, recovery, deliveries):
         command.add_argument("--json", required=True, type=Path)
     for side in ("left", "right"):
         recovery.add_argument(
@@ -591,7 +596,12 @@ def main(argv=None):
             return (
                 2 if report["gaps"] or report["truncated"] or not report["files"] else 0
             )
-        if args.mode in ("batch-inventory", "batch-calendar", "batch-replay"):
+        if args.mode in (
+            "batch-inventory",
+            "batch-calendar",
+            "batch-replay",
+            "deliveries",
+        ):
             if os.path.lexists(args.json) or (
                 getattr(args, "batches", None)
                 and (
@@ -623,6 +633,10 @@ def main(argv=None):
                 spec = read_json(args.spec.read_text(encoding="utf-8"))
                 if args.mode == "batch-calendar":
                     report = compare_calendar(spec)
+                elif args.mode == "deliveries":
+                    from .delivery import run_deliveries
+
+                    report = run_deliveries(spec, args.left, args.right)
                 else:
                     report = run_recovery(spec, args.left, args.right)
                 print(report["result"], report.get("reason", ""))

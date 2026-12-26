@@ -1,0 +1,16 @@
+tests = ["test_delivery"]
+mutations = [
+    ['delivery', 'delivery_transport', 'ignore conflicting MIME fields', 'len(fields) > 1 or any(header.defects for header in fields)', 'any(header.defects for header in fields)'],
+    ['delivery', 'delivery', 'discard duplicate recipients', '"to": sorted(recipients)', '"to": sorted(set(recipients))'],
+    ['delivery', 'delivery', 'ignore duplicate receipts', 'Counter(expected), Counter(received)', 'Counter(set(expected)), Counter(set(received))'],
+    ['delivery', 'delivery', 'treat a missing receipt as a match', 'if got == want else', 'if True else'],
+    ['delivery', 'delivery', 'suppress unexpected receipts on incomplete runs', 'if got - want:', 'if complete and got - want:'],
+    ['delivery', 'delivery', 'allow a mismatched completion token', 'acknowledgement["token"] == self.token', 'True'],
+    ['delivery', 'delivery', 'assume the receiver was connected', 'self._gaps.add("missing control")', 'pass'],
+    ['delivery', 'delivery', 'accept traffic before a positive control', 'self._gaps.add("missing initial control")', 'pass'],
+    ['delivery', 'delivery', 'keep recording after completion', 'self._gaps.add("late delivery")', 'pass'],
+    ['delivery', 'delivery', 'trust a forged completion flag', 'bool(gaps) or (report["completed"] and set(controls) == _CHANNELS)', 'True'],
+    ['delivery', 'delivery', 'hide shared contract violations', 'if report["result"] == "different":', 'if False:'],
+    ['delivery', 'delivery_transport', 'ignore HTTP delivery addresses', '"path": self.path,', '"path": "/default",'],
+    ['delivery', 'delivery_transport', 'drop earlier SMTP envelope addresses', 'recipients.append(match[1])', 'recipients[:] = [match[1]]'],
+]
