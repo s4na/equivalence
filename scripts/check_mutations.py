@@ -173,11 +173,18 @@ def check_suite(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suites", nargs="*", help="suite names, default all")
-    names = parser.parse_args().suites
+    parser.add_argument("--shard", type=int, choices=(1, 2), help="CI half to run")
+    args = parser.parse_args()
+    names = args.suites
     suites = {path.stem: path for path in sorted(SUITES.glob("*.toml"))}
     if not suites or set(names) - suites.keys():
         parser.error(f"Available suites: {', '.join(suites)}")
-    return int(not all(check_suite(suites[name]) for name in names or suites))
+    selected = names or list(suites)
+    if args.shard:
+        selected = selected[args.shard - 1 :: 2]
+        if not selected:
+            parser.error("empty mutation shard")
+    return int(not all(check_suite(suites[name]) for name in selected))
 
 
 if __name__ == "__main__":
