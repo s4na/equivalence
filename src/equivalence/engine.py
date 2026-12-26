@@ -43,8 +43,15 @@ def prove(graphs, ranges):
     solver.set(timeout=2500)
     for name, bounds in ranges.items():
         if bounds:
+            if bounds[0] > bounds[1]:
+                return {"result": "unknown", "reason": "empty shared domain"}
             solver.add(z3.Int(name) >= bounds[0], z3.Int(name) <= bounds[1])
     left, right = graphs
+    for graph in graphs:
+        # An absent exit would otherwise drop that input from the product.
+        complete = z3.Or(*(guard for guard, _ in graph.exits))
+        if solver.check(z3.Not(complete)) != z3.unsat:
+            return {"result": "unknown", "reason": "unverified response coverage"}
     solver.add(
         z3.Or(
             *[
