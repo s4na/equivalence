@@ -10,6 +10,7 @@ to local test servers.
 
 | What would you like to check? | Start here |
 | --- | --- |
+| Which calls escaped source analysis | [Check recorded requests](#check-source-predictions-against-recorded-requests) |
 | Which request parameters reach a database call and a JSON field | [Trace a Rails JSON response](#trace-a-rails-json-response) |
 | Which routes to test and which layers are missing | [List route candidates](#list-route-candidates) · [Check coverage](#compare-service-order-and-check-coverage) |
 | How an input affects OpenSearch, MySQL and JSON | [Run the store demo](#run-the-rails-and-go-store-demo) · [Inspect request flows](demo/README.md#compare-request-flows) |
@@ -240,6 +241,75 @@ conditional or cached. These paths do not establish which SQL ran, the
 values returned or equivalence. Use [record](#record-mysql-effects) for
 execution evidence. Keep all reports private and use new output paths.
 
+## Check source predictions against recorded requests
+
+Use the Rails and Go **source directories** and two JSON maps of case IDs to raw
+`mysql` or `http+state` records. The CLI reads these files offline. It requires
+a local Go toolchain and never starts the inspected apps.
+
+```sh
+equiv reconcile --rails rails --go go --endpoint 'GET /gauges/:id' \
+  --left reports/rails.json --right reports/go.json --json reports/review.json
+```
+
+The report keeps the paired runtime comparison in `runtime`. For each app,
+`coverage` groups operations by layer, action and target. It lists source
+locations and zero-based call positions within each service. A read of the same
+table can involve different filters, bind values or call counts. Check the
+runtime paths for those differences. Use `--require redis` to require traffic.
+
+| Group | Interpretation |
+| --- | --- |
+| `both` | A candidate and an observation share an operation. Several sites may qualify. |
+| `source_only` | A candidate was absent in this execution. A branch or lazy query can explain it. |
+| `runtime_only` | A recorded operation has no corresponding candidate. |
+| `unmeasured` | A candidate lacks a usable recording for its layer. |
+
+Rails uses conventional table names unless overridden with `--table Gauge=readings`.
+Go support covers literal `net/http` registrations, typed local calls, literal
+`database/sql` queries and JSON map literals encoded to a verified response writer.
+Indirect service adapters can leave calls in `runtime_only`. A concrete difference
+exits 1. Unexplained observations, missing evidence or unresolved dispatch give
+2 in the absence of a difference. Exit 0 applies only to the compared cases and
+observed layers. Unexecuted branches and unrecorded services remain outside it.
+
+### Change one input or stored value
+
+Run this once per app with your own trusted `capture(request, fixture)` in a
+disposable environment. It must reset the fixture before **each** invocation,
+read it back independently, run the request and return
+`(observed_fixture, record)`. The record can come from `Sample.record()`.
+See the [service test](tests/services/test_catalog.py) for a complete driver.
+
+```python
+from equivalence.interventions import collect
+
+spec = {
+    "request": {"method": "GET", "path": "/gauges/{key}"},
+    "path": {"key": {"type": "integer", "min": 1, "max": 2}},
+}
+initial = {
+    "tables": {"gauges": {"1": {"score": 5}, "2": {"score": 9}}},
+    "redis": {"latest": None},
+    "search": {"first": {"rank": 1}},
+}
+changes = {
+    "/tables/gauges/1/score": [8],
+    "/redis/latest": ["warm"],
+    "/search/first/rank": [3],
+}
+bundle = collect(spec, initial, changes, capture)
+```
+
+Save each bundle as private JSON. Pass both files to the same command with
+`--trials`. The collector repeats the baseline and each single change twice.
+The verifier regenerates the plan and checks the requests, initial data and
+repeatability. Each side's `trials` entry lists affected JSON pointers by layer.
+`measured_edges` and `query_edges` compare Rails request inputs with response
+fields and changed SQL positions. A candidate at a changed position cannot
+identify which binding caused the change. An unchanged trial only describes
+these values. The callback determines the scope and fidelity of the evidence.
+
 ## What the result covers
 
 ```mermaid
@@ -453,6 +523,12 @@ The CLI runs without Lean. The checks cover
 - [Scoring](proofs/Scoring.lean) for arbitrary labeled lists. The six
   outcomes partition the rows, the denominators count the intended
   populations and masking predictions as unknown cannot increase recall.
+- [Delayed cache fills](proofs/CacheSchedule.lean) for one reader, one commit
+  and one or more invalidations. A stale fill survives exactly when a cold
+  reader samples before commit and fills after the last deletion. Z3 generates
+  32 cold and warm schedules with zero or one retry. Lean checks all three
+  final slot observations per schedule. Run the independent model with
+  `quint test proofs/CacheSchedules.qnt --backend=typescript` (Quint 0.35.1).
 
 The proofs assume correct observations. Parsing, driver behavior, scheduling
 and whole applications remain outside the model.

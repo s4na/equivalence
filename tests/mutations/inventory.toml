@@ -1,6 +1,14 @@
-# Perturb one declaration rule at a time on synthetic route sets.
-tests = ["test_inventory", "test_rails_routes"]
+# Perturb one route or generated lookup rule at a time on synthetic apps.
+tests = ["test_inventory", "test_rails_routes", "test_source_conventions"]
 mutations = [
+    ['scope', 'inventory', 'ignore positional paths', 'path = "/" + "/".join(parts)', 'path = "/" + parts[0]'],
+    ['scope', 'inventory', 'accept conflicting scope paths', 'require(not nodes, "conflicting scope paths")', 'pass'],
+    ['scope', 'rails_routes', 'ignore options after positional paths', '_scope_args(args)[1] if kind == "scope"', '[] if kind == "scope"'],
+    ['finder', 'rails_queries', 'ignore attribute aliases', 'self.column_name(info, key, node) for key in match[1].split("_and_")', 'key for key in match[1].split("_and_")'],
+    ['finder', 'rails_queries', 'lose the prior relation', 'receiver in self.many', 'False'],
+    ['finder', 'rails_queries', 'trust duplicate filters', 'or len(set(columns)) != len(columns)', 'or False'],
+    ['finder', 'rails_queries', 'ignore custom predicates', 'if finder in info.class_methods:', 'if False:'],
+    ['finder', 'rails_queries', 'treat raw SQL as an attribute lookup', '("find_by_sql", "find_by_token_for", "find_by_token_for!")', '("find_by_token_for", "find_by_token_for!")'],
     ['go', 'inventory', 'ignore a later loop exit', 'for stmt in body:', 'for stmt in body[:body.index(statement) + 1]:'],
     ['go', 'inventory', 'ignore field receivers', 'while receiver is not None and receiver.type == "selector_expression":', 'while False:'],
     ['go', 'inventory', 'accept a computed receiver', 'receiver.type == "identifier"', 'True'],

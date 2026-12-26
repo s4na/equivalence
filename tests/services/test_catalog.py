@@ -23,7 +23,10 @@ from clients import LOCAL, Clients, mysql
 
 from equivalence.flows import compare_case
 from equivalence.graphs import SERVICES, Capture, graphs
-from equivalence.recording import record_cases
+from equivalence.interventions import collect
+from equivalence.reconcile import reconcile
+from equivalence.recording import Sample, record_cases
+from equivalence.schedule import assess, orders
 
 APPS = Path(__file__).resolve().parents[1] / "apps"
 CASES = {
@@ -208,6 +211,63 @@ class ServiceTest(unittest.TestCase):
 
 
 class Races(ServiceTest):
+    def test_late_refill_after_commit(self):
+        # Enforce each solver order with separate writer and observer
+        # connections. Redis DEL is idempotent, even on the retry.
+        services = self.services
+        cache = services.cache
+        key = "schedule:version"
+        with (
+            mysql(services.mysql_port, services.key) as reader,
+            reader.cursor() as observer,
+            services.db.cursor() as writer,
+        ):
+
+            def current():
+                observer.execute("SELECT revision FROM revisions")
+                return observer.fetchone()[0]
+
+            writer.execute("CREATE TABLE revisions (revision INT)")
+            writer.execute("INSERT INTO revisions VALUES (17)")
+            for retry in (False, True):
+                for events in orders(retry=retry):
+                    for warm in (False, True):
+                        with self.subTest(events=events, warm=warm):
+                            writer.execute("UPDATE revisions SET revision = 17")
+                            before = current()
+                            cache.delete(key)
+                            if warm:
+                                cache.set(key, before)
+                            pending = None
+                            for event in events:
+                                if event == "commit":
+                                    services.db.begin()
+                                    writer.execute("UPDATE revisions SET revision = 29")
+                                    services.db.commit()
+                                elif event == "read":
+                                    if cache.get(key) is None:
+                                        pending = current()
+                                elif event == "fill":
+                                    if pending is not None:
+                                        cache.set(key, pending)
+                                else:
+                                    cache.delete(key)
+                            raw = cache.get(key)
+                            cached = int(raw) if raw is not None else None
+                            after = current()
+                            self.assertEqual((before, after), (17, 29))
+                            result = assess(
+                                events,
+                                warm=warm,
+                                retry=retry,
+                                before=before,
+                                after=after,
+                                cached=cached,
+                            )
+                            self.assertEqual(
+                                result, "violation" if cached == before else "match"
+                            )
+
     def test_concurrent_service_updates(self):
         services = self.services
         services.http("PUT", "/totals", {"settings": {"number_of_replicas": 0}})
@@ -340,6 +400,124 @@ class Races(ServiceTest):
 
 
 class Catalog(ServiceTest):
+    def test_controlled_inputs_and_service_values(self):
+        services = self.services
+        colors = ("red", "blue", "invalid")
+        document = "/catalog/_doc/1"
+        spec = {
+            "request": {"method": "GET", "path": "/catalog/{tone}"},
+            "path": {"tone": {"type": "enum", "values": ["red", "blue"]}},
+        }
+        changes = {
+            "/tables/inventory/1/title": ["wheel"],
+            "/tables/inventory/3/title": ["wheel"],
+            "/search/first/rank": [0],
+            "/redis/red": ['["cached"]'],
+        }
+
+        def rows():
+            with services.db.cursor() as cur:
+                cur.execute("SELECT id,title,enabled FROM inventory")
+                return {
+                    "inventory": {
+                        str(i): {"title": title, "enabled": enabled}
+                        for i, title, enabled in cur.fetchall()
+                    }
+                }
+
+        def read():
+            cached = services.cache.mget(["catalog:" + color for color in colors])
+            return {
+                "tables": rows(),
+                "search": {"first": services.http("GET", document)["_source"]},
+                "redis": {
+                    key: value.decode() if value is not None else None
+                    for key, value in zip(colors, cached, strict=True)
+                },
+            }
+
+        def restore(fixture):
+            services.cache.flushdb()
+            for key, value in fixture["redis"].items():
+                if value is not None:
+                    services.cache.set("catalog:" + key, value)
+            with services.db.cursor() as cur:
+                for key, row in fixture["tables"]["inventory"].items():
+                    cur.execute(
+                        "UPDATE inventory SET title=%s WHERE id=%s", (row["title"], key)
+                    )
+            if services.http("GET", document)["_source"] != fixture["search"]["first"]:
+                services.http(
+                    "PUT", document + "?refresh=true", fixture["search"]["first"]
+                )
+
+        def capture(request, fixture):
+            restore(fixture)
+            before = read()
+            graph = trace(proc, services, request["path"])
+            status, body = graph["nodes"][-1]["value"]
+            raw = {
+                "http": {"status": status, "body": body},
+                "sql": [],
+                "redis": {"calls": []},
+                "search": {"calls": []},
+            }
+            for node in graph["nodes"]:
+                kind = node["kind"]
+                if kind not in SERVICES:
+                    continue
+                call = node["value"]
+                args = call["operation"]
+                if kind == "mysql":
+                    raw["sql"].append(
+                        {"sql": args[0].replace("%s", "?"), "args": args[1:]}
+                    )
+                elif kind == "cache":
+                    raw["redis"]["calls"].append(
+                        {"command": args[0], "args": args[1:], "result": call["result"]}
+                    )
+                elif kind == "search":
+                    raw["search"]["calls"].append(
+                        {
+                            "method": "POST",
+                            "path": "/catalog/_search",
+                            "body": args,
+                            "result": call["result"],
+                        }
+                    )
+            return before, Sample(request, raw, before["tables"], rows()).record()
+
+        services.cache.flushdb()
+        initial = read()
+        self.addCleanup(restore, initial)
+        bundles = []
+        for root in (APPS / "rails", APPS / "go"):
+            with app(root) as proc:
+                bundles.append(collect(spec, initial, changes, capture))
+        result = reconcile(
+            APPS / "rails", APPS / "go", "GET /catalog/:color", *bundles, trials=True
+        )
+        self.assertEqual(len(result["observations"]), 8)
+        for row in result["observations"]:
+            if bundles[0]["samples"][row["case"]][0]["record"]["request"][
+                "path"
+            ].endswith("%20"):
+                self.assertEqual(row.get("reason"), "unresolved concrete request")
+                self.assertEqual(row["result"], "unknown")
+                continue
+            self.assertEqual(row.get("runtime", {}).get("result"), "match", row)
+            self.assertEqual(row["result"], "unknown")  # indirect service adapters
+            for trial in row["trials"]:
+                if trial["source"] in ("baseline", "/tables/inventory/3/title"):
+                    self.assertFalse(trial.get("influence"))
+                else:
+                    self.assertIn("http", trial["influence"], trial)
+        for side in ("rails", "go"):
+            observed = result["observations"][0][side]["coverage"]["runtime_only"]
+            self.assertTrue(
+                {"redis", "search", "mysql"} <= {event["layer"] for event in observed}
+            )
+
     @classmethod
     def setUpClass(cls):
         cls.reference = cls.run_app(APPS / "rails")

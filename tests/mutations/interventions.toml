@@ -1,0 +1,16 @@
+tests = ["test_interventions"]
+mutations = [
+    ['evidence', 'interventions', 'trust repeated malformed calls', 'boundaries.validate_calls(first)', 'pass'],
+    ['scope', 'generate', 'allow multi-field requests', 'singles_only and len(cases) == singles', 'False'],
+    ['scope', 'interventions', 'let repeated values consume trials', 'key not in seen', 'True'],
+    ['scope', 'interventions', 'ignore combined fixture and request limit', 'len(requests) + len(variants) + len(values) <= limit', 'True'],
+    ['evidence', 'interventions', 'let a later capture overwrite earlier evidence', 'deepcopy({"before": before, "record": record})', '{"before": before, "record": record}'],
+    ['evidence', 'interventions', 'ignore repeated instability', 'repeat["result"] == "match"', 'repeat["result"] != "unknown"'],
+    ['evidence', 'interventions', 'admit a second fixture change', 'observation_key(sample.get("before")) == observation_key(fixture)', 'True'],
+    ['evidence', 'interventions', 'ignore a wrong request', 'observation_key(row.get("request")) == observation_key(request)', 'True'],
+    ['evidence', 'interventions', 'ignore a wrong digest', 'row.get("initial") == digest', 'True'],
+    ['evidence', 'interventions', 'admit incompatible projections', 'schema == other_schema', 'True'],
+    ['effects', 'interventions', 'pass through an unrelated column', 'if observation_key(v) != observation_key(before[k])', 'if True'],
+    ['effects', 'interventions', 'trust contradictory job effects', 'observation_key(current) == observation_key(final)', 'True'],
+    ['effects', 'interventions', 'accept a conflicting row before the write', 'observation_key(rows[table].get(key)) == observation_key(before)', 'True'],
+]

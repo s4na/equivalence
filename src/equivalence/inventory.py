@@ -249,7 +249,8 @@ def _scopes(call, wrappers, on=None):
             require(_options(args[1:], _OPTIONS | {"module"}), "unsupported namespace")
         else:
             require(
-                kind == "scope" and _options(args, _OPTIONS | {"module", "path"}),
+                kind == "scope"
+                and _options(_scope_args(args)[1], _OPTIONS | {"module", "path"}),
                 "unsupported scope",
             )
             if _scope_path(args):
@@ -259,16 +260,31 @@ def _scopes(call, wrappers, on=None):
     raise Unsupported("outside a route block")
 
 
+def _scope_args(args):
+    """Rails joins leading positional paths and keeps options separate."""
+    first = next((i for i, arg in enumerate(args) if arg.type == "pair"), len(args))
+    return args[:first], args[first:]
+
+
 def _scope_path(args):
+    positional, options = _scope_args(args)
     nodes = [
         field(a, "value")
-        for a in args
+        for a in options
         if text(field(a, "key")).removeprefix(":") == "path"
     ]
-    if not nodes:
+    if positional:
+        require(not nodes, "conflicting scope paths")
+        parts = [
+            _symbol(arg) if arg.type == "simple_symbol" else literal(arg).strip("/")
+            for arg in positional
+        ]
+        path = "/" + "/".join(parts)
+    elif nodes:
+        require(len(nodes) == 1, "ambiguous scope path")
+        path = "/" + literal(nodes[0]).strip("/")
+    else:
         return ""
-    require(len(nodes) == 1, "ambiguous scope path")
-    path = "/" + literal(nodes[0]).strip("/")
     _, slots = route_key("GET", path, "ruby")
     require(
         path != "/"

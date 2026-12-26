@@ -107,7 +107,7 @@ def _variations(domains):
                 yield dict(zip(pair, values, strict=True))
 
 
-def generate(spec):
+def generate(spec, *, singles_only=False):
     """Emit baseline, one-field and two-field cases, preserving driver options."""
     require(
         isinstance(spec, dict)
@@ -158,6 +158,6 @@ def generate(spec):
     for index, variation in enumerate(_variations(domains)):
         label = " + ".join(f"{part}.{key}" for part, key in variation) or "baseline"
         cases[f"{index:04} {label}"] = _render(request, baseline | variation)
-        if len(cases) == limit:
+        if len(cases) == limit or (singles_only and len(cases) == singles):
             break
     return cases

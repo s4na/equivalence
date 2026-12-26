@@ -17,6 +17,7 @@ from equivalence.contract_result import aggregate
 from equivalence.model import Term, binary
 from equivalence.publication import verdict
 from equivalence.races import controls
+from equivalence.schedule import assess, orders
 
 RESULT = z3.Int("unbounded_result")
 X, Y = z3.Ints("x y")
@@ -260,6 +261,28 @@ def publication_cases():
             )
 
 
+def schedule_cases():
+    # Compare an ordered Python replay to the independent timestamp criterion.
+    results = {"match": "accepted", "violation": "violation", "unknown": "unknown"}
+    slots = {None: "empty", 2: "old", 3: "current"}
+    for retry in (False, True):
+        for events in orders(retry=retry):
+            last = "retry" if retry else "invalidate"
+            times = " ".join(
+                str(events.index(e))
+                for e in ("read", "fill", "commit", "invalidate", last)
+            )
+            for warm, (cached, slot) in product((False, True), slots.items()):
+                result = assess(
+                    events, warm=warm, retry=retry, before=2, after=3, cached=cached
+                )
+                yield (
+                    f"example : CacheSchedule.assess "
+                    f"(CacheSchedule.finalSlot {str(warm).lower()} {times}) "
+                    f"(some .{slot}) = .{results[result]} := by decide"
+                )
+
+
 def contract_cases():
     # Include an unrecognized outcome and every ordering through three checks.
     outcomes = ("match", "unknown", "violation", "unsupported")
@@ -286,6 +309,7 @@ def main():
             "JointOutcome.lean",
             "Scoring.lean",
             "Publication.lean",
+            "CacheSchedule.lean",
             "Contracts.lean",
         )
     ]
@@ -296,6 +320,7 @@ def main():
     orders = list(control_cases())
     scores = list(scoring_cases())
     publications = list(publication_cases())
+    schedules = list(schedule_cases())
     contracts = list(contract_cases())
     groups = (
         operations,
@@ -305,15 +330,18 @@ def main():
         orders,
         scores,
         publications,
+        schedules,
         contracts,
     )
-    if tuple(map(len, groups)) != (11, 16, 16, 24, 2, 9, 93, 85):
+    if tuple(map(len, groups)) != (11, 16, 16, 24, 2, 9, 93, 96, 85):
         raise ValueError("Incomplete set of Lean obligations")
     cases = operations + division + wrapping + bounds
     subprocess.run(
         ["lean", "-DwarningAsError=true", "--stdin"],
         cwd=ROOT,
-        input="\n".join([*proofs, *cases, *orders, *scores, *publications, *contracts]),
+        input="\n".join(
+            [*proofs, *cases, *orders, *scores, *publications, *schedules, *contracts]
+        ),
         encoding="utf-8",
         check=True,
     )
@@ -321,7 +349,8 @@ def main():
         f"Lean verified {len(cases)} arithmetic and predicate cases, "
         f"{len(orders)} serial control tables, the joint outcome criterion, "
         f"scoring invariants, {len(scores)} scoring checks, "
-        f"{len(publications)} publication checks and {len(contracts)} contract checks."
+        f"{len(publications)} publication checks, {len(schedules)} cache schedule checks "
+        f"and {len(contracts)} contract checks."
     )
 
 

@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from .model import Unsupported
 
 
-def resolve(root, sources):
+def resolve(root, sources, *, sites=False):
     mod = root / "go.mod"
     if not sources or not mod.is_file() or mod.is_symlink():
         return "", {}
@@ -41,7 +41,7 @@ def resolve(root, sources):
                 ["go", "run", "main.go"],
                 cwd=tmp,
                 env=env,
-                input=json.dumps({"module": module, "files": sources}),
+                input=json.dumps({"module": module, "files": sources, "sites": sites}),
                 capture_output=True,
                 text=True,
                 check=True,

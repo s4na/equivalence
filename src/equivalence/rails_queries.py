@@ -1,5 +1,7 @@
 """Keep Active Record receivers, predicate values and mutations separate."""
 
+import re
+
 from .discovery import children, field, text
 from .rails_association_writes import AssociationWrites
 from .rails_builders import arguments, projected, store_members
@@ -139,8 +141,56 @@ class Relations(AssociationWrites):
     def record_receiver(self, source):
         origin = self.nodes[self.origins.get(source, source)]
         return origin["kind"] == "record" or (
-            origin["kind"] == "query" and origin["label"] in _RECORDS
+            origin["kind"] == "query"
+            and origin.get("finder", origin["label"]) in _RECORDS
         )
+
+    def dynamic_finder(self, method, node, receiver, args, values):
+        """Follow a generated attribute lookup while leaving the schema open."""
+        match = re.fullmatch(r"find_by_([_a-zA-Z]\w*)(!?)", method, re.ASCII)
+        if (
+            not match
+            or method in ("find_by_sql", "find_by_token_for", "find_by_token_for!")
+            or field(node, "block")
+            or any(
+                arg.type
+                in ("pair", "splat_argument", "hash_splat_argument", "block_argument")
+                for arg in args
+            )
+        ):
+            return None
+        origin = self.nodes[self.origins.get(receiver, receiver)]
+        if origin["kind"] != "constant" and not (
+            receiver in self.many
+            and (
+                origin["kind"] in ("association", "scope")
+                or origin["kind"] == "query"
+                and origin["label"] in _RELATION
+            )
+        ):
+            return None
+        finder = "find_by" + match[2]
+        info = self.index.model(self.types[receiver])
+        if finder in info.class_methods:
+            return None
+        columns = [self.column_name(info, key, node) for key in match[1].split("_and_")]
+        if (
+            not all(columns)
+            or len(columns) != len(args)
+            or len(set(columns)) != len(columns)
+        ):
+            return None
+        self.gap("unverified dynamic finder columns", node)
+        result = self.operation(finder, node, receiver, args, values)
+        self.nodes[result].update(label=method, finder=finder)
+        self.queries[-1].update(
+            operation=method,
+            arguments={
+                key: self.argument(value)
+                for key, value in zip(columns, values, strict=True)
+            },
+        )
+        return result
 
     def check_callbacks(self, model, method, handled=()):
         info = self.index.model(model)
@@ -374,6 +424,8 @@ class Relations(AssociationWrites):
     def operation(self, method, node, receiver, args, values):
         """Recognize operations on a model or relation, not arbitrary Ruby calls."""
         model = self.types.get(receiver)
+        if model and method.startswith("find_by_"):
+            return self.dynamic_finder(method, node, receiver, args, values)
         if not model or method not in _RELATION | _READS | _WRITES:
             return None
         if (

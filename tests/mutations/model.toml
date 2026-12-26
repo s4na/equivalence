@@ -1,6 +1,13 @@
 # Independent counterexamples for signed division, remainders and overflow.
-tests = ["test_lean_model"]
+tests = ["test_lean_model", "test_schedule"]
 mutations = [
+    ['cache', 'schedule', 'allow invalidation before commit', 'index["commit"] < index["invalidate"]', 'True'],
+    ['cache', 'schedule', 'enumerate retries before the first deletion', 'index["invalidate"] < index["retry"]', 'True'],
+    ['cache', 'schedule', 'assume a warm read is always a miss', 'slot = before if warm else None', 'slot = None'],
+    ['cache', 'schedule', 'drop old zero versions', 'if pending is not None:', 'if pending:'],
+    ['cache', 'schedule', 'trust incomplete invalidation trials', 'if e in writer] != writer', 'if e in writer] == []'],
+    ['cache', 'schedule', 'allow false to represent an integer version', 'type(v) is not int', 'not isinstance(v, int)'],
+    ['cache', 'schedule', 'ignore independent observations', 'if cached != slot:', 'if False:'],
     ['division', 'model', 'round Ruby quotients toward zero', 'if ruby:', 'if False:'],
     ['division', 'model', 'ignore the sign of negative Ruby divisors', '(-x) / (-divisor)', 'x / (-divisor)'],
     ['division', 'model', 'retain the sign in the Go magnitude', 'z3.Abs(x) / abs(divisor)', 'x / abs(divisor)'],
