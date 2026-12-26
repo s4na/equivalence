@@ -8,6 +8,9 @@
 - [Compare standalone batches](#compare-standalone-batches)
 - [Check concurrent jobs](#check-concurrent-jobs)
 
+See [batch discovery, schedules and replay](batches.md) for interrupted work
+and [Rails observations](rails.md) for callbacks, Sidekiq and Solid Queue.
+
 Start with the [recording setup](record.md), then choose which work to compare.
 
 ## Include background jobs

@@ -52,6 +52,12 @@ to 2.x because its encoder uses an option removed in 3.x.
 The separate [store demo](../demo/README.md) exercises MySQL, Redis and
 OpenSearch on Ruby 4.0 and Rails 8.1.
 
+Each pairing checks Rails callback dispatch and Active Support notifications.
+CI separately runs the [queue and component checks](rails.md) on Ruby 4.0
+and Rails 8.1. The `recovery` shard of the [MySQL probes](../tests/probes/check.py)
+checks [batch resumption](batches.md) with different page sizes, a missing
+partial page, repeated work and a write that bypasses an after-commit callback.
+
 ## Proofs
 
 With Lean 4.22.0 on PATH (see [lean-toolchain](../lean-toolchain)), run
@@ -75,6 +81,9 @@ The CLI runs without Lean. The checks cover
 - [Scoring](../proofs/Scoring.lean) for arbitrary labeled lists. The six
   outcomes partition the rows, the denominators count the intended
   populations and masking predictions as unknown cannot increase recall.
+- [Batch recovery](../proofs/Recovery.lean) for faithful lists of committed keys.
+  Each expected key occurs once across interruption and resumption. No other
+  key occurs and replay adds nothing. CI checks the Python rule on 136 examples.
 - [Delayed cache fills](../proofs/CacheSchedule.lean) for one reader, one commit
   and one or more invalidations. A stale fill survives exactly when a cold
   reader samples before commit and fills after the last deletion. Z3 generates

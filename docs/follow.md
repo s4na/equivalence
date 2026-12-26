@@ -7,6 +7,10 @@
 - [Trace search results into a rendered response](#trace-search-results-into-a-rendered-response)
 - [Distinguish Redis calls from cache events](#distinguish-redis-calls-from-cache-events)
 
+Check the [Rails callbacks and notifications](rails.md) in the execution
+details. A gap there can leave the overall result `unknown` even when the
+HTTP responses match. An observed HTTP difference still counts.
+
 `equiv follow` ships its own probes. Supply two checkouts and one or more
 GET paths. No graph files, server processes or function mapping are needed
 as inputs. Install each application's test dependencies first. For the

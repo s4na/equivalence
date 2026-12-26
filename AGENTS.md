@@ -57,6 +57,10 @@ for the alternatives tested and the limits of the proposed comparison.
   [upstream support lists](docs/development.md#ruby-and-rails-compatibility).
   Keep the CI matrix, setup action, locked test bundles, `make ruby-compat`
   and both guides in sync. Verify each pairing before changing support claims.
+- Check [Rails guide topics](https://guides.rubyonrails.org/) and notification
+  names when updating Rails support. Keep feature prompts, runtime probes,
+  fixtures and the [Rails guide](docs/rails.md) aligned. A missing source
+  signal cannot rule out a feature enabled by a gem or configuration.
 
 ## Keep CI runs focused
 
