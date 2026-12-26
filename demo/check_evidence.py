@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from check import Store, expect, store_port
-from check_flow import capture, request, review_trial
+from check_flow import both_stores, request, review_trial, trace_store
 from check_updates import prices
 from store_flow import normalize
 
@@ -20,8 +20,12 @@ MUTATIONS = [
 
 
 def compare_effects(spec, status, state, *flags):
-    rails = capture("rails", [spec], [*MUTATIONS, *flags])[0].record(normalize)
-    go = capture("go", [spec])[0].record(normalize)
+    def record(service):
+        command = [*MUTATIONS, *flags] if service == "rails" else None
+        with trace_store(service, command) as capture:
+            return capture(spec).record(normalize)
+
+    rails, go = both_stores(record)
     row = compare_case(rails, go)
     expect(row["result"], "different", spec["path"])
     expect(rails["http"]["status"], status, spec["path"])
@@ -91,10 +95,13 @@ def lost_favorite():
 
 
 def review_count():
-    go = review_trial("go")
-    healthy = review_trial("rails")
+    def trial(service, command=None):
+        with trace_store(service, command) as capture:
+            return review_trial(service, capture)
+
+    healthy, go = both_stores(trial)
     expect(compare_case(healthy, go)["result"], "match", "healthy source control")
-    wrong = review_trial("rails", MUTATIONS)
+    wrong = trial("rails", MUTATIONS)
     row = compare_case(wrong, go)
     expect(row["result"], "different", "wrong count source")
     for key, expected in (
