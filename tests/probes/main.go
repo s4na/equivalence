@@ -50,6 +50,33 @@ func activate(ctx context.Context, db *sql.DB, group int) {
 	}
 }
 
+func checkpoint(input *bufio.Scanner, output *json.Encoder, token, id string) string {
+	check(output.Encode(map[string]string{"token": token, "id": id, "checkpoint": "read"}))
+	if !input.Scan() {
+		log.Fatal("missing resume")
+	}
+	var ack map[string]string
+	check(json.Unmarshal(input.Bytes(), &ack))
+	if len(ack) != 3 || ack["token"] == "" || ack["token"] == token || ack["id"] != id || ack["resume"] != "read" {
+		log.Fatal("unexpected resume")
+	}
+	return ack["token"]
+}
+
+func increment(ctx context.Context, db *sql.DB, id int, afterRead func()) {
+	var total int
+	check(db.QueryRowContext(ctx, "SELECT total FROM counters WHERE id = ?", id).Scan(&total))
+	afterRead()
+	if os.Getenv("STALE_WRITE") == "1" {
+		// Both workers overwrite the same value if their reads overlapped.
+		_, err := db.ExecContext(ctx, "UPDATE counters SET total = ? WHERE id = ?", total+1, id)
+		check(err)
+		return
+	}
+	_, err := db.ExecContext(ctx, "UPDATE counters SET total = total + 1 WHERE id = ?", id)
+	check(err)
+}
+
 func routes(db *sql.DB, enqueue func(Job)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /counts/{group}", func(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +164,11 @@ func main() {
 				"token": spec.Token, "id": job.ID, "status": "completed", "jobs": []Job{},
 			}
 			switch job.Kind {
+			case "increment":
+				increment(ctx, db, job.Args["id"], func() {
+					reply["token"] = checkpoint(input, output, spec.Token, job.ID)
+				})
+				reply["result"] = job.Args["id"]
 			case "activate":
 				activate(ctx, db, group)
 				if os.Getenv("SKIP_CHECK") != "1" {

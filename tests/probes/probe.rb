@@ -33,14 +33,39 @@ module Probe
     end
   end
 
-  def self.perform(job)
-    group = Integer(job.dig('args', 'group'))
+  def self.activate_and_enqueue(group)
+    activate(group)
+    { jobs: [{ id: SecureRandom.uuid, kind: 'count-active', args: { group: } }] }
+  end
+
+  def self.checkpoint(token, id)
+    puts JSON.generate(token:, id:, checkpoint: 'read')
+    ack = JSON.parse($stdin.readline)
+    resume = ack.delete('token')
+    raise 'unexpected resume' unless resume.present? && resume != token && ack == { 'id' => id, 'resume' => 'read' }
+
+    resume
+  end
+
+  def self.increment(job, token)
+    id = Integer(job.dig('args', 'id'))
+    ActiveRecord::Base.with_connection do |db|
+      raise 'missing counter' unless db.select_value("SELECT total FROM counters WHERE id = #{id}")
+
+      token = checkpoint(token, job.fetch('id'))
+      db.execute("UPDATE counters SET total = total + 1 WHERE id = #{id}")
+    end
+    { jobs: [], result: id, token: }
+  end
+
+  def self.perform(job, token)
     case job.fetch('kind')
+    when 'increment'
+      increment(job, token)
     when 'activate'
-      activate(group)
-      { jobs: [{ id: SecureRandom.uuid, kind: 'count-active', args: { group: } }] }
+      activate_and_enqueue(Integer(job.dig('args', 'group')))
     when 'count-active'
-      { jobs: [], result: count_active(group) }
+      { jobs: [], result: count_active(Integer(job.dig('args', 'group'))) }
     else
       raise 'unknown job'
     end
@@ -101,8 +126,8 @@ $stdout.sync = true
 $stdin.each_line do |line|
   spec = JSON.parse(line)
   if (job = spec['job'])
-    reply, sql = Equivalence::SQLTrace.capture { Probe.perform(job) }
-    puts JSON.generate(reply.merge(token: spec.fetch('token'), id: job.fetch('id'), status: 'completed', sql:))
+    reply, sql = Equivalence::SQLTrace.capture { Probe.perform(job, spec.fetch('token')) }
+    puts JSON.generate({ token: spec.fetch('token'), id: job.fetch('id'), status: 'completed', sql: }.merge(reply))
     next
   end
 

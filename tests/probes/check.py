@@ -67,6 +67,7 @@ def database(directory):
         admin(
             f"GRANT SELECT ON {name}.* TO '{name}'@'%';"
             f"GRANT UPDATE(active) ON {name}.visits TO '{name}'@'%';"
+            f"GRANT UPDATE(total) ON {name}.counters TO '{name}'@'%';"
         )
 
         # Keep the client password out of argv and the host environment.
@@ -265,6 +266,60 @@ def check_standalone(directory, batch, reset, queued):
             expect(layers["jobs"]["paths"], ["/events/1"])
 
 
+def check_races(directory, name, cli):
+    job = {"kind": "increment", "args": {"id": 2}}
+    cases = directory / "races.json"
+    cases.write_text(json.dumps({"inc": {"jobs": [job, job], "checkpoints": ["read"]}}))
+    reset = shlex.join([*cli, "-e", "UPDATE counters SET total = 0 WHERE id = 2"])
+
+    def capture(service, flag=None):
+        path = directory / f"races-{service}-{flag}.json"
+        run = subprocess.run(
+            [
+                "equiv",
+                "races",
+                "--cases",
+                cases,
+                "--driver",
+                app(directory, name, service, flag),
+                "--database",
+                shlex.join(cli),
+                "--reset",
+                reset,
+                "--out",
+                path,
+            ],
+            check=False,
+        )
+        expect(run.returncode, 1 if flag else 0)
+        row = json.loads(path.read_text())["inc"]
+        expect(row["result"], "conflict" if flag else "consistent")
+        for mode in ("serial", "parallel"):
+            expect(bool(row[mode]), True)
+            for trial in row[mode]:
+                change = trial["state"]["counters"]["[2]"]
+                expect(change["before"]["total"], 0)
+                expect(
+                    change["after"]["total"], 1 if mode == "parallel" and flag else 2
+                )
+        return path
+
+    # Both jobs read before either writes. Only the non-atomic update loses a write.
+    left = capture("rails")
+    for flag in (None, "STALE_WRITE"):
+        right = capture("go", flag)
+        run = subprocess.run(
+            ["equiv", "flows", "--left", left, "--right", right], check=False
+        )
+        expect(run.returncode, 1 if flag else 0)
+    expect(
+        subprocess.check_output(
+            cli, input="SELECT total FROM counters WHERE id = 2;", text=True
+        ).strip(),
+        "0",
+    )
+
+
 def check(directory, base, variant):
     name, cli = base
     changed, changed_cli = variant
@@ -395,6 +450,7 @@ def check(directory, base, variant):
             ).split(),
             ["1", "0"],
         )
+    check_races(directory, name, cli)
 
 
 if __name__ == "__main__":
