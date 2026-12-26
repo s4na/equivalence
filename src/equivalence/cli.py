@@ -15,6 +15,7 @@ from .follow import follow
 from .generate import generate
 from .graphs import graphs
 from .inventory import inventory
+from .parallel import run_cases
 from .rails_report import source_html, source_report
 from .recording import read_json, record_cases
 from .runtime import load_observations, observations, pixels, replay
@@ -134,19 +135,25 @@ def flow_details(rows, pair):
         ):
             if names:
                 parts.append(f"<p>{title} · {escape(', '.join(names))}</p>")
-        parts.append(show(a.get("batch", a.get("request"))))
+        parts.append(show(a.get("scenario", a.get("batch", a.get("request")))))
         if "variation" in row:
             parts.append("<b>Changes from the baseline in each application</b>")
             parts.append(show(row["variation"]))
         if "reason" in row:
-            parts.append(escape(row["reason"]) + show(b.get("batch", b.get("request"))))
+            parts.append(
+                escape(row["reason"])
+                + show(b.get("scenario", b.get("batch", b.get("request"))))
+            )
         for key, layer in row["layers"].items():
             status = layer["result"]
             opened = "" if status == "match" else " open"
             parts.append(
                 f'<details{opened}><summary class="{status}">{escape(key)} · {status}</summary>'
             )
-            if key == "timeline" and status != "unknown":
+            if key == "races":
+                for title, record in (("Left", a), ("Right", b)):
+                    parts.append(f"<b>{title}</b>" + show(record))
+            elif key == "timeline" and status != "unknown":
                 for title, record in (("Left", a), ("Right", b)):
                     parts.append(f"<b>{title}</b>" + show(_sequence(record)))
             elif status == "match":
@@ -346,6 +353,28 @@ def main(argv=None):
         help="HTTP JSON pointer that must respond to at least one trial",
     )
     record.add_argument("--out", type=Path, required=True)
+    races = commands.add_parser(
+        "races",
+        help="test concurrent jobs against serial controls in a disposable MySQL fixture",
+    )
+    races.add_argument(
+        "--cases", type=Path, required=True, help="named job groups and checkpoints"
+    )
+    races.add_argument(
+        "--driver", required=True, help="trusted checkpoint-aware job command"
+    )
+    races.add_argument(
+        "--database", required=True, help="MySQL CLI command with -BNr and a database"
+    )
+    races.add_argument(
+        "--reset",
+        required=True,
+        help="trusted fixture reset command run before each trial and after testing",
+    )
+    races.add_argument(
+        "--job-timeout", type=int, default=90, help="seconds per driver reply or reset"
+    )
+    races.add_argument("--out", type=Path, required=True)
     for mode in ("compare", "traces", "pixels", "graphs", "flows"):
         cmd = commands.add_parser(mode)
         for side in ("left", "right"):
@@ -438,6 +467,21 @@ def main(argv=None):
             cases = generate(read_json(args.spec.read_text(encoding="utf-8")))
             output(args.out, json.dumps(cases, indent=2, allow_nan=False) + "\n")
             return 0
+        if args.mode == "races":
+            if os.path.lexists(args.out):
+                raise Unsupported("choose a new output file")
+            records = run_cases(
+                read_json(args.cases.read_text(encoding="utf-8")),
+                args.driver,
+                args.database,
+                args.reset,
+                timeout=args.job_timeout,
+            )
+            output(args.out, json.dumps(records, indent=2, allow_nan=False) + "\n")
+            for name, row in records.items():
+                results.append(row["result"])
+                print(name, row["result"], row["issues"].get("races", ""))
+            return 1 if "conflict" in results else 2 if "unknown" in results else 0
         if args.mode == "record":
             if os.path.lexists(args.out):
                 raise Unsupported("choose a new output file")

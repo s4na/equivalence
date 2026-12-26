@@ -12,6 +12,7 @@ from functools import partial
 from queue import Empty, Queue
 from secrets import token_hex
 from threading import Thread
+from time import monotonic
 
 from . import batches
 from .fixtures import explore, plan_trials
@@ -233,10 +234,29 @@ def driver(command, *, env=None, timeout=90):
         reader.start()
 
         def dispatch(request):
-            proc.stdin.write((json.dumps(request, allow_nan=False) + "\n").encode())
-            proc.stdin.flush()
+            payload = (json.dumps(request, allow_nan=False) + "\n").encode()
+            deadline = monotonic() + timeout
+            errors = []
+
+            def write():
+                try:
+                    proc.stdin.write(payload)
+                    proc.stdin.flush()
+                except OSError as exc:
+                    errors.append(exc)
+
+            # A stalled worker can fill the pipe before it reads a large job.
+            writer = Thread(target=write, daemon=True)
+            writer.start()
+            writer.join(timeout)
+            if writer.is_alive():
+                proc.kill()
+                writer.join(timeout=5)
+                raise TimeoutError("test driver did not read its input")
+            if errors:
+                raise errors[0]
             try:
-                line = replies.get(timeout=timeout)
+                line = replies.get(timeout=max(0, deadline - monotonic()))
             except Empty:
                 raise TimeoutError("test driver did not flush a reply") from None
             if line is None:
