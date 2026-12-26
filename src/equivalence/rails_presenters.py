@@ -4,6 +4,22 @@ from .discovery import children, field, text
 from .rails_params import name_of
 
 
+def record_identity(ctx, item, info, reader, node, env):
+    """Direct identity calls and generated links use the same key projection."""
+    key = ctx.read_attribute(item, "id", node, env)
+    if reader == "to_key":
+        result = ctx.emit("transform", reader, node, [key])
+        ctx.elements[result] = (key,)
+        return result
+    if info.param_attribute:
+        if info.param_attribute == reader:
+            ctx.gap("recursive route key", node)
+            return key
+        suffix = ctx.read_attribute(item, info.param_attribute, node, env)
+        return ctx.emit("transform", reader, node, [key, suffix])
+    return key
+
+
 def route_arguments(ctx, name, values, node, env):
     """A route segment uses to_param, not every value written on create."""
     result = []
@@ -23,14 +39,8 @@ def route_arguments(ctx, name, values, node, env):
             info = ctx.index.model(ctx.types[item])
             if not info or not info.record:
                 result.append(item)
-            elif "to_param" in info.methods or "to_param" in info.delegates:
-                result.append(ctx.read_attribute(item, "to_param", node, env))
             else:
-                result.append(ctx.read_attribute(item, "id", node, env))
-                if info.param_attribute:
-                    result.append(
-                        ctx.read_attribute(item, info.param_attribute, node, env)
-                    )
+                result.append(ctx.read_attribute(item, "to_param", node, env))
     return result
 
 

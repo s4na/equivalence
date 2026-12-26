@@ -9,7 +9,12 @@ from .rails_builders import build_record
 from .rails_callbacks import validate
 from .rails_index import Index
 from .rails_params import name_of, options, parameters
-from .rails_presenters import reflected_name, reflection, route_arguments
+from .rails_presenters import (
+    record_identity,
+    reflected_name,
+    reflection,
+    route_arguments,
+)
 from .rails_queries import Relations
 from .rails_routes import resolve_route
 from .rails_search import search_operation
@@ -483,6 +488,8 @@ class Trace(Relations):
                     return self.emit("return", key, decl, [result])
                 finally:
                     del self.stack[decl.id]
+            if info and info.record and key in ("to_key", "to_param"):
+                return record_identity(self, source, info, key, node, env)
         return self.property(source, key, node)
 
     def record_presence(self, source, info, node):
@@ -561,7 +568,7 @@ class Trace(Relations):
             if name in info.methods:
                 return self.invoke(name, info.methods[name], env, args, values, source)
             if not args and not block:
-                if name in info.delegates:
+                if name in info.delegates or name in ("to_key", "to_param"):
                     return self.read_attribute(source, name, node, env)
                 if name == "presence":
                     return self.record_presence(source, info, node)
@@ -671,7 +678,11 @@ class Trace(Relations):
                 return query
             if info and name in info.methods:
                 return self.invoke(name, info.methods[name], env, args, values, source)
-            if info and name in info.delegates and not args:
+            if (
+                info
+                and not args
+                and (name in info.delegates or name in ("to_key", "to_param"))
+            ):
                 return self.read_attribute(source, name, node, env)
             if info and info.record and name == "valid?" and not args:
                 return validate(self, info, source, node)

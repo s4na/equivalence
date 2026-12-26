@@ -148,6 +148,38 @@ class BuilderFields(unittest.TestCase):
                 self.assertEqual(where["arguments"]["extra"]["inputs"], ["bias"])
                 self.assertIn(where["node"], report["outputs"][0]["paths"]["scale"])
 
+    def test_identity_readers_use_the_key_and_only_to_param_adds_a_suffix(self):
+        for model, key, expected in (
+            ("", "id", ["key"]),
+            ("self.primary_key = :code\nto_param :name", "code", ["key", "label"]),
+            ("def to_param; name; end", "id", ["label"]),
+        ):
+            with self.subTest(model=model):
+                report = self.report(
+                    f"""
+                      option = Setting.new({key}: params[:key], name: params[:label],
+                                           tint: params[:unrelated])
+                      list = Reading.where(code: option.to_param, keys: option.to_key)
+                      render json: {{ total: list.count }}
+                    """,
+                    model,
+                )
+                query = report["queries"][0]
+                self.assertEqual(query["arguments"]["code"]["inputs"], expected)
+                self.assertEqual(query["arguments"]["keys"]["inputs"], ["key"])
+                self.assertIn(query["node"], report["outputs"][0]["paths"]["key"])
+
+    def test_unresolved_constructed_reader_cannot_complete_the_trace(self):
+        report = self.report("""
+            option = Setting.new(unit: params[:scale])
+            list = Reading.where(code: option.computed_value)
+            render json: { total: list.count }
+        """)
+        self.assertEqual(report["result"], "unknown")
+        self.assertTrue(
+            any("computed_value" in gap["reason"] for gap in report["gaps"])
+        )
+
     def test_lookup_keys_are_not_assigned_to_every_filter_value(self):
         report = self.report(
             """

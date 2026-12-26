@@ -124,6 +124,10 @@ def projected(ctx, record, column, node, alternatives=()):
             selectors.append(key)
     if not built:
         return None
+    if not sources:
+        # An unassigned field may be a generated or inherited reader.
+        # Missing evidence cannot establish that it is independent.
+        ctx.gap("unresolved constructed attribute: " + column, node)
     if selectors:
         ctx.gap("stored or constructed attribute", node)
         guards.append(ctx.emit("guard", "record lookup", node, selectors))
