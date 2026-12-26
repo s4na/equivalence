@@ -138,7 +138,7 @@ class Candidates:
     def __init__(self, report):
         self.facts = defaultdict(set)
         self.observed = set()
-        self.missing = set()
+        self.missing = {tuple(key) for key in report["unresolved"]}
         self.files = set(report["files"])
         if "jobs" in report.get("incomplete_folders", ()):
             self.missing.add(("jobs",))
@@ -176,14 +176,6 @@ class Candidates:
         for site in report["enqueues"]:
             location = (site["file"], site["line"])
             self.facts["enqueues"].update((location, (*location, site["target"])))
-        for gap in report["gaps"]:
-            if "job" in gap:
-                self.missing.add(("jobs", gap["job"]))
-            if "batch" in gap:
-                self.missing.add(("batches", gap["batch"]))
-                self.missing.add(("batches",))
-            if gap["reason"] == "unresolved enqueue target":
-                self.missing.add(("enqueues", gap["file"], gap["line"]))
         for batch in report["batches"]:
             name = batch["name"]
             self.facts["batches"].add((batch["target"],))

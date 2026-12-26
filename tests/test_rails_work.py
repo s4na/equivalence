@@ -64,6 +64,10 @@ class RailsWork(unittest.TestCase):
         self.assertEqual([j["target"] for j in report["jobs"]], ["Press"])
         self.assertEqual(report["jobs"][0]["calls"], [])
         self.assertCountEqual(
+            report["unresolved"],
+            [("jobs", "Abstract"), ("jobs", "Screen"), ("calls", "Press")],
+        )
+        self.assertCountEqual(
             [g["reason"] for g in report["gaps"]],
             ["dynamic job method", "reopened job class", "dynamic job call"],
         )

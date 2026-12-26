@@ -1,6 +1,8 @@
 # Scope, target and location mistakes in the static Rails work inventory.
 tests = ["test_rails_work"]
 mutations = [
+    ['job', 'rails_work', 'lose ambiguous jobs', 'if "job" in scope:', 'if False:'],
+    ['job', 'rails_work', 'lose dynamic calls', 'if "calls" in scope:', 'if False:'],
     ['job', 'rails_work', 'trust every class with a perform method', 'name not in bases or len(methods) != 1', 'len(methods) != 1'],
     ['job', 'rails_work', 'miss inherited jobs', 'item[0] in bases', 'item[0] == "ActiveJob::Base"'],
     ['job', 'rails_work', 'attribute nested methods to perform', '("method", "singleton_method", "class", "module")', '("singleton_method", "class", "module")'],

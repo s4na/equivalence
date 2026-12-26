@@ -58,11 +58,39 @@ def observations():
             },
             {"name": "daily", "line": 8, "target": "OtherJob", "conditional": False},
         ],
-        "gaps": [{"file": FILE, "line": 20, "reason": "unresolved enqueue target"}],
+        "unresolved": [["enqueues", FILE, 20]],
     }
 
 
 class SourceAudit(unittest.TestCase):
+    def test_diagnostic_limit_does_not_truncate_uncertainty(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        controller = root / FILE
+        controller.parent.mkdir(parents=True)
+        controller.write_text("factory.perform_later\n" * 257 + "Pack.perform_later\n")
+        job = root / JOB
+        job.parent.mkdir(parents=True)
+        job.write_text("class Pack < ApplicationJob; def perform; end; end")
+        config = root / "config"
+        config.mkdir()
+        (config / "recurring.yml").write_text(
+            "production:\n  invalid: {class: Pack}\n  ok: {class: Pack, schedule: daily}\n"
+        )
+        report = rails_work(root)
+        report.update(endpoints={}, statuses={})
+        self.assertEqual(len(report["gaps"]), 256)
+        labels = [
+            label("enqueues", FILE, 256),
+            label("enqueues", FILE, 257, expected=False),
+            label("enqueues", FILE, 257, "Pack"),
+            label("enqueues", FILE, 258, "Pack"),
+            label("batches", "invalid", 2, "Pack", False),
+        ]
+        summary = source_accuracy(report, labels)["overall"]
+        self.assertEqual(summary["unknown_positive"], 3)
+        self.assertEqual(summary["unknown_negative"], 1)
+        self.assertEqual(summary["tp"], 1)
+
     def test_skipped_job_sources_cannot_earn_negative_credit(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         jobs = root / "app/jobs"
@@ -165,11 +193,11 @@ class SourceAudit(unittest.TestCase):
 
     def test_uncertainty_is_scoped_to_the_unresolved_candidate(self):
         data = observations()
-        data["gaps"].extend(
+        data["unresolved"].extend(
             [
-                {"reason": "unresolved enqueue target", "file": FILE, "line": 8},
-                {"reason": "reopened job class", "job": "DraftJob"},
-                {"reason": "unresolved task", "batch": "extra"},
+                ["enqueues", FILE, 8],
+                ["jobs", "DraftJob"],
+                ["batches", "extra"],
             ]
         )
         labels = [

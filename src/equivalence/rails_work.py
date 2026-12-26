@@ -16,6 +16,27 @@ _CONSTANT = re.compile(r"(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*", re.ASCII)
 _RECURRING = "config/recurring.yml"
 
 
+class _WorkEvidence(Evidence):
+    """Retain unresolved fact keys even after the diagnostic budget runs out."""
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.unresolved = set()
+
+    def gap(self, reason, node=None, *, enqueue=False, **scope):
+        if enqueue:
+            site = self.location(node)
+            self.unresolved.add(("enqueues", site["file"], site["line"]))
+        if "job" in scope:
+            self.unresolved.add(("jobs", scope["job"]))
+        if "calls" in scope:
+            self.unresolved.add(("calls", scope["calls"]))
+        if "batch" in scope:
+            self.unresolved.add(("batches", scope["batch"]))
+            self.unresolved.add(("batches",))
+        super().gap(reason, node, **scope)
+
+
 def _sources(ctx, prism_sources, incomplete):
     app = ctx.root / "app"
     require(app.is_dir() and not app.is_symlink(), "expected Rails application sources")
@@ -84,7 +105,7 @@ def _constant(raw, site, known):
     return raw
 
 
-def _calls(ctx, method):
+def _calls(ctx, method, job):
     pending = [field(method, "body")]
     while pending:
         node = pending.pop()
@@ -95,7 +116,7 @@ def _calls(ctx, method):
             if selector:
                 yield {"method": text(selector), **ctx.location(selector)}
             else:
-                ctx.gap("dynamic job call", node)
+                ctx.gap("dynamic job call", node, calls=job)
         pending.extend(reversed(children(node)))
 
 
@@ -151,7 +172,7 @@ def _jobs(ctx, sources, names):
             "target": name,
             "column": method.start_point.column,
             **ctx.location(method),
-            "calls": list(_calls(ctx, method)),
+            "calls": list(_calls(ctx, method, name)),
         }
 
 
@@ -198,7 +219,7 @@ def _enqueues(ctx, sources, names, jobs):
                 continue
             targets = [_constant(text(r), call, names) for r in receivers]
             if not targets or any(target not in jobs for target in targets):
-                ctx.gap("unresolved enqueue target", call)
+                ctx.gap("unresolved enqueue target", call, enqueue=True)
             for target in targets:
                 if target in jobs:
                     yield {"target": target, **ctx.location(call)}
@@ -367,18 +388,21 @@ def rails_work(root, environment="production", *, prism_sources=None):
         isinstance(environment, str) and re.fullmatch(r"[A-Za-z_][\w-]*", environment),
         "expected a named Rails environment",
     )
-    ctx = Evidence(root)
+    ctx = _WorkEvidence(root)
     # Completeness must not depend on the size cap for diagnostic messages.
     incomplete = set()
     sources = list(_sources(ctx, prism_sources, incomplete))
     names = {owner for _, source in sources for owner, _, _ in _definitions(source)}
     jobs = {job["target"]: job for job in _jobs(ctx, sources, names)}
+    enqueues = list(_enqueues(ctx, sources, names, jobs))
+    batches = list(_batches(ctx, environment, jobs))
     return {
         "environment": environment,
         "files": sorted(ctx.files.values()),
         "incomplete_folders": sorted(incomplete),
         "jobs": list(jobs.values()),
-        "enqueues": list(_enqueues(ctx, sources, names, jobs)),
-        "batches": list(_batches(ctx, environment, jobs)),
+        "enqueues": enqueues,
+        "batches": batches,
+        "unresolved": sorted(ctx.unresolved),
         "gaps": ctx.gaps,
     }
