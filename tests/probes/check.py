@@ -18,6 +18,28 @@ GET = {"method": "GET", "path": "/counts/7"}
 POST = {"method": "POST", "path": "/counts/7"}
 PUT = {"method": "PUT", "path": "/counts/7"}
 
+# Labels describe observable differences, independently of either capture.
+# A queued job keeps its SQL inside jobs. A standalone batch also exposes
+# those statements and transaction boundaries in mysql and order.
+REQUEST = ("http", "mysql", "order", "state")
+SCENARIOS = {
+    "read": (REQUEST, {"OFFSET_COUNT": ("http",), "EXTRA_LOCK": ("mysql", "order")}),
+    "source": ((*REQUEST, "sources"), {"WRONG_SOURCE": ("sources",)}),
+    "save": (REQUEST, {"ROLLBACK": ("mysql", "order", "state")}),
+    "queue": (
+        (*REQUEST, "jobs"),
+        {"ROLLBACK": ("jobs", "state"), "SKIP_CHECK": ("jobs",), "SINGLETON_IN": ()},
+    ),
+    "batch": (
+        ("jobs", "mysql", "order", "state"),
+        {
+            "ROLLBACK": ("jobs", "mysql", "order", "state"),
+            "SKIP_CHECK": ("jobs", "mysql"),
+            "SINGLETON_IN": (),
+        },
+    ),
+}
+
 
 def build(directory):
     subprocess.run(
@@ -113,6 +135,33 @@ def verify(left, right, *differences):
     expect({layer: row["result"] for layer, row in result["layers"].items()}, expected)
 
 
+def score(directory, left, right, labels, *, exit_code=1):
+    directory.mkdir()
+    for key, data in (("rails", left), ("go", right), ("labels", labels)):
+        (directory / f"{key}.json").write_text(json.dumps(data))
+    report = directory / "report.json"
+    run = subprocess.run(
+        [
+            "equiv",
+            "flows",
+            "--left",
+            directory / "rails.json",
+            "--right",
+            directory / "go.json",
+            "--expected",
+            directory / "labels.json",
+            "--json",
+            report,
+        ],
+        check=False,
+    )
+    expect(run.returncode, exit_code)
+    result = json.loads(report.read_text())
+    if exit_code == 1:
+        expect(result["accuracy"]["mistakes"], [])
+    return result
+
+
 def check_generated(directory, batch):
     spec, cases = directory / "inputs.json", directory / "generated.json"
     active = {"type": "integer", "min": 0, "max": 1, "value": 1}
@@ -128,6 +177,14 @@ def check_generated(directory, batch):
         )
     )
     subprocess.run(["equiv", "generate", "--spec", spec, "--out", cases], check=True)
+    # Only repeated filters select a different value in the faulty driver.
+    labels = {
+        name: {
+            "http": "match",
+            "mysql": "different" if "&" in request["path"] else "match",
+        }
+        for name, request in json.loads(cases.read_text()).items()
+    }
     left, right = batch("rails", cases), batch("go", cases)
     report = directory / "variations.json"
     subprocess.run(
@@ -179,60 +236,83 @@ def check_generated(directory, batch):
     expect(by_query[""]["mysql"], by_query["active=1"]["mysql"])
     expect(by_query["active=0&active=1"]["mysql"], by_query["active=1"]["mysql"])
     expect(by_query["active=1&active=0"]["mysql"], by_query["active=0"]["mysql"])
-    # Label the injected fault from the input alone, including the negatives.
-    labels = {
-        name: {
-            "http": "match",
-            "mysql": "different" if "&" in request["path"] else "match",
-        }
-        for name, request in json.loads(cases.read_text()).items()
-    }
     for name, row in records.items():
         if labels[name]["mysql"] == "different":
             verify(row, wrong[name], "mysql")
         else:
             verify(row, wrong[name])
-    expected = directory / "labels.json"
-    expected.write_text(json.dumps(labels))
-    scored = directory / "scored.json"
-    run = subprocess.run(
-        [
-            "equiv",
-            "flows",
-            "--left",
-            left,
-            "--right",
-            candidate,
-            "--expected",
-            expected,
-            "--json",
-            scored,
-        ],
-        check=False,
-    )
-    expect(run.returncode, 1)
-    score = json.loads(scored.read_text())["accuracy"]
-    expect(score["mistakes"], [])
-    expect(score["overall"]["tp"], 2)
-    expect(score["overall"]["tn"], 30)
-    expect(score["overall"]["unknown_rate"]["denominator"], 32)
+    result = score(directory / "generated", records, wrong, labels)
+    overall = result["accuracy"]["overall"]
+    expect(overall["tp"], 2)
+    expect(overall["tn"], 30)
+    expect(overall["unknown_rate"]["denominator"], 32)
 
 
-def check_standalone(directory, batch, reset, queued):
+def check_mutations(directory, batch, reset, record, write):
     spec = {"kind": "activate", "args": {"group": 7}}
     cases = directory / "batches.json"
     cases.write_text(json.dumps({"activate": spec}))
 
-    def capture(service, flag=None):
+    def capture(service, scenario, flag=None):
+        if scenario == "read":
+            return record(service, GET, flag)
+        if scenario == "source":
+            return record(service, GET, flag, vary=True)
+        if scenario == "save":
+            return write(service, flag)
+        if scenario == "queue":
+            return write(service, flag, method=POST)
+        expect(scenario, "batch")
+        # Rails runs the child in a separate process. Go uses the root driver.
         path = batch(service, cases, flag, standalone=True, worker=service == "rails")
         reset()
         row = json.loads(path.read_text())["activate"]
         expect(row["batch"], spec)
         expect("http" in row or "request" in row, False)
-        return path, row
+        return row
 
-    # Rails runs the child in a separate process. Go uses the root driver.
-    left, baseline = capture("rails")
+    labels = {}
+    for name, (layers, edits) in SCENARIOS.items():
+        labels[name] = dict.fromkeys(layers, "match")
+        for flag, changed in edits.items():
+            for service in ("rails", "go"):
+                labels[f"{name}-{service}-{flag}"] = {
+                    layer: "different" if layer in changed else "match"
+                    for layer in layers
+                }
+
+    left, right = {}, {}
+    for name, (_, edits) in SCENARIOS.items():
+        left[name], right[name] = capture("rails", name), capture("go", name)
+        for flag in edits:
+            # Keep exactly one side unchanged for each isolated edit.
+            a, b = f"{name}-rails-{flag}", f"{name}-go-{flag}"
+            left[a], right[a] = capture("rails", name, flag), right[name]
+            left[b], right[b] = left[name], capture("go", name, flag)
+
+    result = score(directory / "edits", left, right, labels)
+    overall = result["accuracy"]["overall"]
+    expect(overall["tp"], 32)
+    expect(overall["tn"], 78)
+    expect(overall["unknown_rate"]["denominator"], 110)
+    rows = {row["case"]: row for row in result["observations"]}
+    for case, expected in labels.items():
+        expected_result = "different" if "different" in expected.values() else "match"
+        expect(rows[case]["result"], expected_result)
+
+    # Independently check representative ground truth, including child effects.
+    read, saved, queued = left["read"], left["save"], left["queue"]
+    expect(read["http"], {"status": 200, "body": {"count": 1}})
+    expect(len(read["mysql"]["statements"]), 2)
+    (trial,) = left["source"]["sources"].values()
+    expect(trial["source"], "visits.active")
+    expect(trial["paths"], ["/body/count"])
+    expect(saved["http"], {"status": 200, "body": {"saved": True}})
+    expect(saved["state"]["visits"]["[2]"]["after"]["active"], 1)
+    expect(queued["http"]["status"], 202)
+    expect(queued["jobs"]["foreground"], {})
+    expect(queued["jobs"]["events"][0]["state"], saved["state"])
+    baseline = left["batch"]
     expect(baseline["jobs"], queued["jobs"])
     expect(baseline["state"], queued["state"])
     root, child = baseline["jobs"]["events"]
@@ -241,29 +321,31 @@ def check_standalone(directory, batch, reset, queued):
     expect(root["state"], baseline["state"])
     expect(child["state"], {})
     expect(child["result"], 2)
+    for service, records in (("rails", left), ("go", right)):
+        expect(records[f"read-{service}-OFFSET_COUNT"]["http"]["body"], {"count": 2})
+        events = records[f"read-{service}-EXTRA_LOCK"]["order"]["events"]
+        expect([e["kind"] for e in events], ["begin", "lock", "commit"])
+        expect(records[f"save-{service}-ROLLBACK"]["state"], {})
+        rollback = f"batch-{service}-ROLLBACK"
+        expect(records[rollback]["state"], {})
+        expect("/events/1/result" in rows[rollback]["layers"]["jobs"]["paths"], True)
+        skip = rows[f"batch-{service}-SKIP_CHECK"]["layers"]
+        expect(skip["jobs"]["paths"], ["/events/1"])
 
-    for flag in (None, "ROLLBACK", "SKIP_CHECK"):
-        right, candidate = capture("go", flag)
-        report = directory / f"batch-{flag}.json"
-        run = subprocess.run(
-            ["equiv", "flows", "--left", left, "--right", right, "--json", report],
-            check=False,
-        )
-        expect(run.returncode, 1 if flag else 0)
-        (row,) = json.loads(report.read_text())["observations"]
-        expect(row["result"], "different" if flag else "match")
-        layers = row["layers"]
-        expect(layers["jobs"]["result"], "different" if flag else "match")
-        if flag == "ROLLBACK":
-            expect(candidate["state"], {})
-            expect(layers["state"]["result"], "different")
-            expect(layers["order"]["result"], "different")
-            expect("/events/1/result" in layers["jobs"]["paths"], True)
-        elif flag == "SKIP_CHECK":
-            # Final rows agree, but the verification query never ran.
-            expect(layers["state"]["result"], "match")
-            expect(layers["mysql"]["result"], "different")
-            expect(layers["jobs"]["paths"], ["/events/1"])
+    # A separate incomplete report must retain both labels in the denominator.
+    missing = score(
+        directory / "missing",
+        {"queue": queued},
+        {"queue": {k: v for k, v in right["queue"].items() if k != "jobs"}},
+        {"queue": {"jobs": "match"}, "read-rails-OFFSET_COUNT": {"http": "different"}},
+        exit_code=2,
+    )
+    gaps = missing["accuracy"]["overall"]
+    expect(gaps["unknown_positive"], 1)
+    expect(gaps["unknown_negative"], 1)
+    expect(gaps["unknown_rate"]["value"], 1.0)
+    expect(gaps["recall"]["value"], 0.0)
+    expect(gaps["false_positive_rate"]["value"], None)
 
 
 def check_races(directory, name, cli):
@@ -397,40 +479,7 @@ def check(directory, base, variant):
         return saved
 
     check_generated(directory, batch)
-    read = record("rails", GET)
-    other = record("go", GET)
-    expect(read["http"], {"status": 200, "body": {"count": 1}})
-    sources = record("rails", GET, vary=True)
-    same_sources = record("go", GET, vary=True)
-    saved, same_saved = write("rails"), write("go")
-    expect(len(read["mysql"]["statements"]), 2)
-    (trial,) = sources["sources"].values()
-    expect(trial["source"], "visits.active")
-    expect(trial["paths"], ["/body/count"])
-    expect(saved["http"], {"status": 200, "body": {"saved": True}})
-    expect(saved["state"]["visits"]["[2]"]["after"]["active"], 1)
-    verify(read, other)
-    verify(sources, same_sources)
-    verify(saved, same_saved)
-
-    wrong = record("go", GET, "WRONG_SOURCE", vary=True)
-    verify(sources, wrong, "sources")
-    locked = record("go", GET, "EXTRA_LOCK")
-    events = [e["kind"] for e in locked["order"]["events"]]
-    expect(events, ["begin", "lock", "commit"])
-    verify(read, locked, "mysql", "order")
-    rolled_back = write("go", "ROLLBACK")
-    expect(rolled_back["state"], {})
-    verify(saved, rolled_back, "mysql", "order", "state")
-
-    # The HTTP request only enqueues. A separate worker performs the write.
-    queued = write("rails", method=POST)
-    expect(queued["http"]["status"], 202)
-    expect(queued["jobs"]["foreground"], {})
-    expect(queued["jobs"]["events"][0]["state"], saved["state"])
-    verify(queued, write("go", method=POST))
-    verify(queued, write("go", "ROLLBACK", method=POST), "jobs", "state")
-    check_standalone(directory, batch, reset, queued)
+    check_mutations(directory, batch, reset, record, write)
 
     # Start with an unchanged clone. The recorder selects and restores cells.
     subprocess.run(
