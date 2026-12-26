@@ -1,0 +1,11 @@
+tests = ["test_batch_calendar"]
+mutations = [
+    ['window', 'batch_calendar', 'include the exclusive endpoint', 'start <= t < end]', 'start <= t <= end]'],
+    ['window', 'batch_calendar', 'ignore local dates past midnight UTC', 'while date <= end.date() + timedelta(days=1):', 'while date < end.date():'],
+    ['calendar', 'batch_calendar', 'treat every month as 31 days', 'monthrange(date.year, date.month)[1]', '31'],
+    ['calendar', 'batch_calendar', 'silently skip missing local times', 'require("gap" in spec,', 'require(True,'],
+    ['calendar', 'batch_calendar', 'ignore repeated local times', 'if spec["fold"] != "both":', 'if False:'],
+    ['comparison', 'batch_calendar', 'compare only run counts', 'if left == right else', 'if len(left) == len(right) else'],
+    ['comparison', 'batch_calendar', 'accept a vacuous match', 'require(left or right,', 'require(True,'],
+    ['execution', 'batch_calendar', 'omit one-sided runs', 'sorted(left | right)', 'sorted(left & right)'],
+]
