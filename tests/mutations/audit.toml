@@ -1,0 +1,27 @@
+# Cross-check source labels, association resolution and uncertainty accounting.
+tests = ["test_rails_index", "test_rails_audit", "test_accuracy"]
+mutations = [
+    ['model', 'rails_index', 'ignore local models', 'while owner:', 'while False:'],
+    ['model', 'rails_index', 'skip enclosing namespaces', 'owner = owner.rpartition("::")[0]', 'owner = ""'],
+    ['model', 'rails_index', 'resolve concerns relative to the module', 'action, seen, direct, host_name)', 'action, seen, direct, module[0])'],
+    ['model', 'rails_index', 'treat absolute names as relative', 'target = _name(keywords["class_name"])', 'target = _name(keywords["class_name"]).removeprefix("::")'],
+    ['endpoint', 'rails_audit', 'count guards as data', 'if node["kind"] == "input":', 'if True:'],
+    ['endpoint', 'rails_audit', 'ignore query evidence', 'for q in row["queries"]:', 'for q in ():'],
+    ['endpoint', 'rails_audit', 'ignore response paths', 'for out in row["outputs"]:', 'for out in ():'],
+    ['endpoint', 'rails_audit', 'substitute guard inputs for dependencies', 'for key in out["paths"]:', 'for key in out["guard_inputs"]:'],
+    ['endpoint', 'rails_audit', 'count missing endpoints as scanned', 'if ("endpoint", first) not in self.observed:', 'if False:'],
+    ['status', 'rails_audit', 'merge ambiguous actions', 'if scope in self.observed:', 'if False:'],
+    ['status', 'rails_audit', 'count dynamic status as resolved', 'if call["status"] is None:', 'if False:'],
+    ['work', 'rails_audit', 'drop job calls', 'for call in job["calls"]:', 'for call in ():'],
+    ['work', 'rails_audit', 'drop enqueue locations', 'for site in report["enqueues"]:', 'for site in ():'],
+    ['work', 'rails_audit', 'drop tasks', 'for batch in report["batches"]:', 'for batch in ():'],
+    ['work', 'rails_audit', 'drop definitions', 'if "definition" in batch:', 'if False:'],
+    ['work', 'rails_audit', 'lose ambiguous jobs', 'if "job" in gap:', 'if False:'],
+    ['work', 'rails_audit', 'lose unresolved tasks', 'if "batch" in gap:', 'if False:'],
+    ['label', 'rails_audit', 'accept integer labels', 'and type(label["expected"]) is bool', 'and True'],
+    ['label', 'rails_audit', 'allow double counting', '(group, fact) not in seen', 'True'],
+    ['label', 'rails_audit', 'omit mistakes', 'if actual is not expected:', 'if False:'],
+    ['score', 'rails_audit', 'double weight aggregate', 'overall[pair] += 1', 'overall[pair] += 2'],
+    ['score', 'accuracy', 'inflate recall on missing evidence', 'tp + fn + positive', 'tp + fn'],
+    ['score', 'accuracy', 'credit unscanned negatives', '_rate(fp, fp + tn)', '_rate(fp, fp + tn + negative)'],
+]

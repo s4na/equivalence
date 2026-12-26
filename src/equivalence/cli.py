@@ -17,6 +17,7 @@ from .graphs import graphs
 from .inventory import inventory
 from .parallel import run_cases
 from .races import service_view
+from .rails_audit import audit_rails, source_accuracy
 from .rails_report import source_html, source_report
 from .recording import read_json, record_cases
 from .runtime import load_observations, observations, pixels, replay
@@ -189,10 +190,10 @@ th{background:#eef3f8}pre{white-space:pre-wrap;overflow-wrap:anywhere}.different
         body += "</table>"
     if "accuracy" in report:
         score = report["accuracy"]
-        body += "<h2>Labeled observations</h2><table><tr><th>Layer<th>Precision<th>Recall<th>Unknown"
+        body += "<h2>Labeled observations</h2><table><tr><th>Layer<th>Precision<th>Recall<th>False positive rate<th>Unknown"
         for name, stats in [("Overall", score["overall"]), *score["layers"].items()]:
             body += "<tr><td>" + escape(name)
-            for key in ("precision", "recall", "unknown_rate"):
+            for key in ("precision", "recall", "false_positive_rate", "unknown_rate"):
                 rate = stats[key]
                 body += (
                     f"<td>{rate['numerator']}/{rate['denominator']}"
@@ -271,6 +272,16 @@ def main(argv=None):
     )
     for name in ("left", "right", "json"):
         candidates.add_argument("--" + name, type=Path, required=True)
+    audit = commands.add_parser(
+        "audit-rails",
+        help="inventory jobs, recurring tasks and controller responses without booting Rails",
+    )
+    audit.add_argument("--root", type=Path, required=True)
+    audit.add_argument("--json", type=Path, required=True)
+    audit.add_argument("--environment", default="production")
+    audit.add_argument("--endpoint", action="append", default=[])
+    audit.add_argument("--transparent-block", action="append", default=[])
+    audit.add_argument("--expected", type=Path, help="independent source fact labels")
     trace = commands.add_parser(
         "trace-rails",
         help="follow Rails JSON source paths without executing the application",
@@ -442,6 +453,41 @@ def main(argv=None):
     try:
         results = []
         flow_pair = None
+        if args.mode == "audit-rails":
+            report = audit_rails(
+                args.root, args.endpoint, args.transparent_block, args.environment
+            )
+            incomplete = bool(report["gaps"]) or any(
+                row["result"] == "unknown" for row in report["endpoints"].values()
+            )
+            code = 2 if incomplete else 0
+            if args.expected:
+                labels = read_json(args.expected.read_text(encoding="utf-8"))
+                score = report["accuracy"] = source_accuracy(report, labels)
+                overall = score["overall"]
+                if overall["fp"] or overall["fn"]:
+                    code = 1
+                elif score["mistakes"]:
+                    code = 2
+                print("Labeled candidates", json.dumps(overall, sort_keys=True))
+            output(args.json, json.dumps(report, indent=2) + "\n")
+            print(report["scope"])
+            print(
+                json.dumps(
+                    {
+                        key: len(report[key])
+                        for key in (
+                            "endpoints",
+                            "statuses",
+                            "jobs",
+                            "enqueues",
+                            "batches",
+                            "gaps",
+                        )
+                    }
+                )
+            )
+            return code
         if args.mode == "trace-rails":
             report = source_report(
                 args.root, args.endpoint, args.transparent_block, args.assigns
