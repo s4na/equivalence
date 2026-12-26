@@ -25,7 +25,10 @@ can suggest a pair. Review the evidence before running anything.
 Exit 2 means there are gaps, ambiguous or unpaired entries, no pairs or
 no cases for a requested `--batches` file. Exit 0 means discovery finished.
 Only unique pairs with a registered worker key get a template.
-Anonymous enqueues can be candidates. They have no runnable template.
+For an anonymous enqueue, the queue name alone is insufficient. A function
+assigned to a Go field can supply evidence if its sole statement enqueues
+the closure and the field matches both the Rails job and its direct call.
+These candidates have no runnable template.
 Fill in the arguments and check that both drivers handle each key before
 using the file with [record --batches](jobs.md#compare-standalone-batches).
 

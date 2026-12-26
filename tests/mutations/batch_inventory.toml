@@ -1,6 +1,8 @@
 # Keep batch suggestions conservative when either side has missing or ambiguous evidence.
 tests = ["test_batch_inventory"]
 mutations = [
+    ['pairing', 'batch_inventory', 'assume every enqueue belongs to the surrounding hook', 'expected == "statement_list" and len(children(node)) != 1', 'False'],
+    ['pairing', 'batch_inventory', 'pair a hook without checking the job action', 'methods & _names(entry)', '_names(entry)'],
     ['pairing', 'batch_inventory', 'treat uncorroborated queue keys as operations', 'if key in {_path(site["method"]), _path(site.get("receiver", ""))}:', 'if True:'],
     ['pairing', 'batch_inventory', 'accept shared Go handlers', ' or incoming[j] != 1', ''],
     ['pairing', 'batch_inventory', 'ignore an unresolved duplicate registration', ' or duplicate:', ':'],

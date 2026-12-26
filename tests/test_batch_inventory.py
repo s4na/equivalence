@@ -408,6 +408,43 @@ class BatchInventory(unittest.TestCase):
             report["pairs"], [{"left": 0, "right": 0, "evidence": ["operations"]}]
         )
 
+    def test_assigned_hook_needs_one_enqueue_and_a_matching_job_action(self):
+        self.write(
+            "app/jobs/ledger.rb",
+            """
+          class RefreshLedgerJob < ApplicationJob
+            def perform; service.refresh_ledger!; end
+          end
+          class ReviewLedgerJob < ApplicationJob
+            def perform; service.summarize; end
+          end
+          class FastJob < ApplicationJob
+            def perform; service.save; end
+          end
+        """,
+        )
+        self.write(
+            "main.go",
+            """package main
+          func configure(){
+            store.RefreshLedger = func(){ q.Enqueue("fast", func(){ data.Apply() }) }
+            store.ReviewLedger = func(){ q.Enqueue("low", func(){ data.Count() }) }
+            other.RefreshLedger = func(){
+              q.Enqueue("slow", func(){ data.Check() })
+              q.Enqueue("fast", func(){ data.Check() })
+            }
+          }
+        """,
+        )
+        report = self.scan()
+        self.assertEqual(
+            report["pairs"],
+            [{"left": 0, "right": 0, "evidence": ["hook+call:refresh_ledger"]}],
+        )
+        self.assertEqual(report["left_only"], [1, 2])
+        self.assertEqual(report["right_only"], [1, 2, 3])
+        self.assertEqual(report["batches"], {})
+
     def test_enqueued_closures_are_not_standalone_and_http_paths_are_excluded(self):
         self.write(
             "app/jobs/work.rb",

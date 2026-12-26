@@ -437,6 +437,27 @@ def _http_pattern(node):
     )
 
 
+def _assigned_hook(call):
+    """A field assigned a function whose only statement enqueues this closure."""
+    node = call
+    for expected in ("expression_statement", "statement_list", "block", "func_literal"):
+        node = node.parent
+        if not node or node.type != expected:
+            return None
+        if expected == "statement_list" and len(children(node)) != 1:
+            return None
+    values = node.parent
+    if not values or values.type != "expression_list" or children(values) != [node]:
+        return None
+    assignment = values.parent
+    if not assignment or assignment.type != "assignment_statement":
+        return None
+    targets = children(field(assignment, "left"))
+    if len(targets) == 1 and targets[0].type == "selector_expression":
+        return text(field(targets[0], "field"))
+    return None
+
+
 def _go(ctx, keys):
     module = None
     mod = ctx.root / "go.mod"
@@ -536,6 +557,8 @@ def _go(ctx, keys):
             kind = "enqueue"
         entry = _entry(ctx, node, kind, name, field(node, "body"))
         entry["registration"] = dict(ctx.location(call), method=method, value=key)
+        if kind == "enqueue" and (hook := _assigned_hook(call)):
+            entry["registration"]["hook"] = hook
         yield entry
 
     for (_, name), nodes in functions.items():
@@ -570,12 +593,15 @@ def _go(ctx, keys):
 
 
 def _names(entry):
+    if entry["kind"] == "enqueue":
+        # Neither the queue label nor a synthetic source location is a job ID.
+        return set()
     target = entry["target"]
     values = [target]
     owner, _, _method = target.rpartition(".")
     if owner and entry["kind"] == "worker":
         values.append(owner)
-    if entry["kind"] in {"registration", "enqueue"}:
+    if entry["kind"] == "registration":
         values.append(entry["registration"]["value"])
     values.extend(
         task["name"] for task in entry.get("schedules", []) if not task["conditional"]
@@ -637,11 +663,14 @@ def _candidates(left, right):
     operations = defaultdict(set)
     calls = defaultdict(set)
     queues = defaultdict(set)
+    hooks = defaultdict(set)
     for i, row in enumerate(right):
         for name in _names(row):
             names[name].add(i)
         methods = _calls(row)
         if row["kind"] == "enqueue":
+            if hook := row["registration"].get("hook"):
+                hooks[_path(hook)].add(i)
             key = _path(row["registration"]["value"])
             for site in row["calls"]:
                 if key in {_path(site["method"]), _path(site.get("receiver", ""))}:
@@ -664,6 +693,9 @@ def _candidates(left, right):
         # with its direct action, or a shared multi-word operation on both sides.
         methods = _calls(entry)
         direct = {_path(call["method"].rstrip("!?")) for call in entry["calls"]}
+        for hook in sorted(methods & _names(entry)):
+            for j in hooks.get(hook, ()):
+                matches[j].append("hook+call:" + hook)
         for token in sorted(set(_path(entry["target"]).replace("/", "_").split("_"))):
             targets = {
                 j
