@@ -30,7 +30,7 @@ services:
 	python -m unittest discover -s tests/services -v
 
 mutations:
-	python scripts/check_mutations.py rails batch races model
+	python scripts/check_mutations.py rails batch races model services
 
 lean:
 	python scripts/check_lean.py
