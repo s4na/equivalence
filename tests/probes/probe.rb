@@ -27,6 +27,25 @@ module Probe
     end
   end
 
+  def self.count_active(group)
+    ActiveRecord::Base.with_connection do |db|
+      db.select_value("SELECT COUNT(*) FROM visits WHERE group_id = #{group} AND active = 1")
+    end
+  end
+
+  def self.perform(job)
+    group = Integer(job.dig('args', 'group'))
+    case job.fetch('kind')
+    when 'activate'
+      activate(group)
+      { jobs: [{ id: SecureRandom.uuid, kind: 'count-active', args: { group: } }] }
+    when 'count-active'
+      { jobs: [], result: count_active(group) }
+    else
+      raise 'unknown job'
+    end
+  end
+
   # Compare visits with the requested active state.
   class CountsController < ActionController::API
     def show
@@ -82,10 +101,8 @@ $stdout.sync = true
 $stdin.each_line do |line|
   spec = JSON.parse(line)
   if (job = spec['job'])
-    raise 'unknown job' unless job.fetch('kind') == 'activate'
-
-    _, sql = Equivalence::SQLTrace.capture { Probe.activate(Integer(job.dig('args', 'group'))) }
-    puts JSON.generate({ token: spec.fetch('token'), id: job.fetch('id'), status: 'completed', sql:, jobs: [] })
+    reply, sql = Equivalence::SQLTrace.capture { Probe.perform(job) }
+    puts JSON.generate(reply.merge(token: spec.fetch('token'), id: job.fetch('id'), status: 'completed', sql:))
     next
   end
 

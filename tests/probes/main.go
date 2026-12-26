@@ -31,6 +31,13 @@ type Job struct {
 	Args map[string]int `json:"args"`
 }
 
+func newJob(kind string, group int) Job {
+	var id [12]byte
+	_, err := rand.Read(id[:])
+	check(err)
+	return Job{hex.EncodeToString(id[:]), kind, map[string]int{"group": group}}
+}
+
 func activate(ctx context.Context, db *sql.DB, group int) {
 	tx, err := db.BeginTx(ctx, nil)
 	check(err)
@@ -94,10 +101,7 @@ func routes(db *sql.DB, enqueue func(Job)) http.Handler {
 	mux.HandleFunc("POST /counts/{group}", func(w http.ResponseWriter, r *http.Request) {
 		group, err := strconv.Atoi(r.PathValue("group"))
 		check(err)
-		var id [12]byte
-		_, err = rand.Read(id[:])
-		check(err)
-		enqueue(Job{hex.EncodeToString(id[:]), "activate", map[string]int{"group": group}})
+		enqueue(newJob("activate", group))
 		w.WriteHeader(http.StatusAccepted)
 		check(json.NewEncoder(w).Encode(map[string]bool{"queued": true}))
 	})
@@ -127,15 +131,26 @@ func main() {
 		}
 		check(json.Unmarshal(input.Bytes(), &spec))
 		if job := spec.Job; job != nil {
-			if job.Kind != "activate" {
+			ctx, trace := sqltrace.Capture(context.Background())
+			group := job.Args["group"]
+			reply := map[string]any{
+				"token": spec.Token, "id": job.ID, "status": "completed", "jobs": []Job{},
+			}
+			switch job.Kind {
+			case "activate":
+				activate(ctx, db, group)
+				if os.Getenv("SKIP_CHECK") != "1" {
+					reply["jobs"] = []Job{newJob("count-active", group)}
+				}
+			case "count-active":
+				var count int
+				check(db.QueryRowContext(ctx, "SELECT COUNT(*) FROM visits WHERE active = 1 AND group_id = ?", group).Scan(&count))
+				reply["result"] = count
+			default:
 				log.Fatal("unknown job")
 			}
-			ctx, trace := sqltrace.Capture(context.Background())
-			activate(ctx, db, job.Args["group"])
-			check(output.Encode(map[string]any{
-				"token": spec.Token, "id": job.ID, "status": "completed",
-				"sql": trace.Statements(), "jobs": []Job{},
-			}))
+			reply["sql"] = trace.Statements()
+			check(output.Encode(reply))
 			continue
 		}
 		jobs = []Job{}
