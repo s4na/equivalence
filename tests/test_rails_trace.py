@@ -285,6 +285,23 @@ class SourceTrace(unittest.TestCase):
         lock.symlink_to("target")
         self.assertEqual(response()["queries"], [])
 
+    def test_partial_response_reads_saved_record_through_a_local(self):
+        self.controller("""
+          def create
+            sample = Sample.new(rate: params[:speed], size: params[:length])
+            if sample.save
+              render partial: "meter", locals: { unit: sample }, status: :created
+            else
+              head :unprocessable_entity
+            end
+          end
+        """)
+        self.add("app/views/samples/_meter.json.jbuilder", "json.velocity unit.rate")
+        report = trace_rails(self.root, "POST /samples")
+        reading = outputs(report)["/velocity"]
+        self.assertEqual(reading["inputs"], ["speed"])
+        self.assertIn(report["queries"][0]["node"], reading["paths"]["speed"])
+
     def test_nested_fields_do_not_bypass_parent_exclusions(self):
         self.controller("""
           def update

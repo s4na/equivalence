@@ -66,6 +66,18 @@ class ModelDefaults(unittest.TestCase):
                 )
                 self.assertEqual(report["outputs"][0]["inputs"], expected)
 
+    def test_first_save_of_a_built_record_applies_insert_callbacks(self):
+        report = self.trace(
+            "before_create { self.amount ||= low }",
+            "create",
+            "item = Meter.new(low: params[:start], mode: params[:mode]); item.save!",
+        )
+        (write,) = report["queries"]
+        self.assertEqual(write["operation"], "save!")
+        self.assertEqual(write["arguments"]["amount"]["inputs"], ["start"])
+        self.assertEqual(report["outputs"][0]["inputs"], ["start"])
+        self.assertIn(write["node"], report["outputs"][0]["paths"]["start"])
+
     def test_before_save_replaces_column_before_update(self):
         report = self.trace(
             "before_save :convert\ndef convert; self.amount = raw.to_i; end",

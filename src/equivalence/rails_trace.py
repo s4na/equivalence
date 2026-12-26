@@ -13,7 +13,7 @@ from .rails_presenters import reflected_name, reflection, route_arguments
 from .rails_queries import Relations
 from .rails_routes import resolve_route
 from .rails_search import search_operation
-from .rails_views import pointer, render_view
+from .rails_views import pointer, render_partial, render_view
 
 
 def _args(node):
@@ -826,6 +826,9 @@ class Trace(Relations):
             return
         if "json" in opts:
             self.json_value(opts["json"], env, "")
+            return
+        if "partial" in opts:
+            render_partial(self, node, env, opts)
             return
         target = (
             opts.get("template") or opts.get("action") or (args[0] if args else None)

@@ -18,6 +18,16 @@ def render_view(ctx, template, env, prefix=""):
     _View(ctx).render(template, env.copy(), prefix)
 
 
+def render_partial(ctx, node, env, options):
+    """Use the same local variable rules as a partial reached from Jbuilder."""
+    bindings = {
+        k: v
+        for k, v in options.items()
+        if k in ("partial", "locals", "as", "object", "collection")
+    }
+    _View(ctx).partial(node, env, "", [], bindings, "collection" in bindings)
+
+
 class _View:
     def __init__(self, ctx):
         self.ctx = ctx
@@ -192,7 +202,9 @@ class _View:
             return
         directory, _, name = path.rpartition("/")
         if not directory:
-            directory = self.stack[-1].rpartition("/")[0]
+            directory = (
+                self.stack[-1].rpartition("/")[0] if self.stack else self.ctx.path
+            )
         template = (directory + "/" if directory else "") + "_" + name
         local = {k: v for k, v in env.items() if k.startswith("@")}
         options.pop("cached", None)

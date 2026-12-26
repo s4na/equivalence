@@ -350,20 +350,33 @@ class Relations(AssociationWrites):
             return None
         predicates = arguments(self, args, values)
         info = self.index.model(model)
-        handled = prepare_write(self, info, method, node, receiver, predicates)
-        if handled:
-            values = list(predicates.values())
-        self.check_callbacks(model, method, handled)
         receiver = self.relation_base(method, node, receiver, args)
         record = self.origins.get(receiver, receiver)
+        first_save = (
+            method in ("save", "save!")
+            and not args
+            and record in self.initializers
+            and not any(origin == record for origin, _ in self.writes)
+        )
+        if first_save:
+            predicates = self.initializers[record].copy()
+        lifecycle = "create" if first_save else method
+        handled = prepare_write(self, info, lifecycle, node, receiver, predicates)
+        if handled or first_save:
+            values = list(predicates.values())
+        self.check_callbacks(model, lifecycle, handled)
         if record in self.collections and method in _READS:
             receiver = self.refresh_collection(receiver, record, node)
         selection = self.created.get(record, receiver)
+        if first_save:
+            # The constructor already contains all attributes. Use its
+            # original receiver to select the row independently of them.
+            selection = self.nodes[record]["parents"][0]
         key = self.emit(
             "query",
             method,
             node,
-            [selection if method == "reload" else receiver, *values],
+            [selection if method == "reload" or first_save else receiver, *values],
         )
         if method == "reload":
             # reload returns self. Preserve the latest possible write to
@@ -403,6 +416,8 @@ class Relations(AssociationWrites):
             }
         )
         if method not in _SCALARS and method not in _DIRECT_WRITES | {
+            "save",
+            "save!",
             "update",
             "update!",
         }:
@@ -417,7 +432,7 @@ class Relations(AssociationWrites):
             # A relation-wide write does not refresh already loaded objects.
             # Preserve possible values on that relation without claiming a reload.
             self.gap("unverified record state after " + method, node)
-        if method in _ASSIGNMENTS:
+        if method in _ASSIGNMENTS or first_save:
             if method in ("create", "create!"):
                 record = key
                 self.created[key] = selection
