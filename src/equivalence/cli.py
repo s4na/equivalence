@@ -10,6 +10,9 @@ from pathlib import Path
 
 from . import Unsupported, compare
 from .accuracy import accuracy
+from .batch_calendar import compare_calendar
+from .batch_inventory import inventory_batches
+from .batch_recovery import run_recovery
 from .flows import ALL_LAYERS, flows, timeline_calls
 from .follow import follow
 from .generate import generate
@@ -19,6 +22,7 @@ from .parallel import run_cases
 from .races import service_view
 from .rails_audit import audit_rails, source_accuracy
 from .rails_report import source_html, source_report
+from .rails_surface import rails_surface
 from .reconcile import reconcile
 from .recording import read_json, record_cases
 from .runtime import load_observations, observations, pixels, replay
@@ -165,6 +169,12 @@ def flow_details(rows, pair):
             if names:
                 parts.append(f"<p>{title} · {escape(', '.join(names))}</p>")
         parts.append(show(a.get("scenario", a.get("batch", a.get("request")))))
+        if "rails" in row:
+            parts.append(
+                "<details><summary>Rails callbacks and notifications</summary>"
+                + show(row["rails"])
+                + "</details>"
+            )
         if "publication" in row:
             parts.append("<b>Publication contract</b>" + show(row["publication"]))
         if "contract" in row:
@@ -366,6 +376,37 @@ def main(argv=None):
     )
     generation.add_argument("--spec", type=Path, required=True)
     generation.add_argument("--out", type=Path, required=True)
+    surface = commands.add_parser(
+        "rails-surface", help="find Rails features that need separate runtime checks"
+    )
+    surface.add_argument("--root", required=True, type=Path)
+    surface.add_argument("--json", required=True, type=Path)
+    batch_sources = commands.add_parser(
+        "batch-inventory",
+        help="suggest Rails jobs and Go workers without executing them",
+    )
+    batch_sources.add_argument("--left", required=True, type=Path, help="Rails root")
+    batch_sources.add_argument("--right", required=True, type=Path, help="Go root")
+    batch_sources.add_argument("--environment", default="production")
+    calendar = commands.add_parser(
+        "batch-calendar", help="compare scheduled instants in a bounded UTC window"
+    )
+    recovery = commands.add_parser(
+        "batch-replay",
+        help="interrupt, resume and redeliver a batch on two isolated MySQL fixtures",
+    )
+    for command in (calendar, recovery):
+        command.add_argument("--spec", required=True, type=Path)
+    for command in (batch_sources, calendar):
+        command.add_argument(
+            "--batches", type=Path, help="write cases for record --batches"
+        )
+    for command in (batch_sources, calendar, recovery):
+        command.add_argument("--json", required=True, type=Path)
+    for side in ("left", "right"):
+        recovery.add_argument(
+            "--" + side, required=True, nargs=2, metavar=("DRIVER", "DATABASE")
+        )
     record = commands.add_parser(
         "record", help="run a trusted test driver against an isolated MySQL fixture"
     )
@@ -526,6 +567,61 @@ def main(argv=None):
     try:
         results = []
         flow_pair = None
+        if args.mode == "rails-surface":
+            report = rails_surface(args.root)
+            output(args.json, json.dumps(report, indent=2) + "\n")
+            print(
+                len(report["surfaces"]), "feature groups,", len(report["gaps"]), "gaps"
+            )
+            return (
+                2 if report["gaps"] or report["truncated"] or not report["files"] else 0
+            )
+        if args.mode in ("batch-inventory", "batch-calendar", "batch-replay"):
+            if os.path.lexists(args.json) or (
+                getattr(args, "batches", None)
+                and (
+                    os.path.lexists(args.batches)
+                    or args.batches.resolve() == args.json.resolve()
+                )
+            ):
+                raise Unsupported("choose separate new output files")
+            if args.mode == "batch-inventory":
+                report = inventory_batches(
+                    args.left, args.right, environment=args.environment
+                )
+                incomplete = (
+                    not report["pairs"]
+                    or report["ambiguous"]
+                    or report["left_only"]
+                    or report["right_only"]
+                    or report["left"]["gaps"]
+                    or report["right"]["gaps"]
+                )
+                print(
+                    len(report["pairs"]),
+                    "candidate pairs,",
+                    len(report["ambiguous"]),
+                    "ambiguous",
+                )
+                code = 2 if incomplete else 0
+            else:
+                spec = read_json(args.spec.read_text(encoding="utf-8"))
+                if args.mode == "batch-calendar":
+                    report = compare_calendar(spec)
+                else:
+                    report = run_recovery(spec, args.left, args.right)
+                print(report["result"], report.get("reason", ""))
+                code = {"match": 0, "different": 1, "unknown": 2}[report["result"]]
+            output(args.json, json.dumps(report, indent=2, allow_nan=False) + "\n")
+            if getattr(args, "batches", None):
+                if not report["batches"]:
+                    print("No batch cases available")
+                    return 2
+                output(
+                    args.batches,
+                    json.dumps(report["batches"], indent=2, allow_nan=False) + "\n",
+                )
+            return code
         if args.mode == "audit-rails":
             report = audit_rails(
                 args.root, args.endpoint, args.transparent_block, args.environment

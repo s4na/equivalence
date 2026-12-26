@@ -1,0 +1,11 @@
+tests = ["test_batch_recovery"]
+mutations = [
+    ['recovery', 'batch_recovery', 'erase duplicates', 'Counter(interrupted + resumed) == Counter(expected)', 'set(interrupted + resumed) == set(expected)'],
+    ['recovery', 'batch_recovery', 'allow a second delivery', 'and not replayed', 'and True'],
+    ['recovery', 'batch_recovery', 'allow repeated expectations', 'and len(set(expected)) == len(expected)', 'and True'],
+    ['recovery', 'batch_recovery', 'accept the wrong cut', 'len(ids) != spec["stop_after"]', 'False'],
+    ['recovery', 'batch_recovery', 'accept a completed interruption', 'first["status"] != "failed"', 'False'],
+    ['recovery', 'batch_recovery', 'ignore changes on replay', 'state or len(events) != 1', 'len(events) != 1'],
+    ['recovery', 'batch_recovery', 'ignore hidden attempts', 'event["attempts"] != 1', 'False'],
+    ['recovery', 'batch_recovery', 'ignore final row values', 'not _satisfied(current[spec["table"]].get(_index(key)), spec["set"])', 'False'],
+]
