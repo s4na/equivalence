@@ -18,6 +18,7 @@ import (
 type snapshot struct {
 	Module string
 	Files  map[string]string
+	Sites  bool
 }
 
 type resolver struct {
@@ -72,6 +73,39 @@ func validPath(s string) bool {
 	return true
 }
 
+// site identifies the resolved declaration, never a selector spelling.
+// Writer markers distinguish the HTTP boundary from unrelated JSON output.
+func (r *resolver) site(obj types.Object) string {
+	if obj.Pkg() == nil {
+		return ""
+	}
+	pkg := obj.Pkg().Path()
+	target := pkg + "." + obj.Name()
+	switch obj := obj.(type) {
+	case *types.Func:
+		if _, local := r.packages[pkg]; local {
+			decl := r.files.PositionFor(obj.Pos(), false)
+			return fmt.Sprintf("%s:%d", decl.Filename, decl.Offset)
+		}
+		if pkg == "database/sql" || pkg == "encoding/json" || pkg == "net/http" {
+			return target
+		}
+	case *types.TypeName:
+		if target == "net/http.HandlerFunc" {
+			return target
+		}
+	case *types.Var:
+		if target == "io.Discard" {
+			return target
+		}
+		if t, ok := types.Unalias(obj.Type()).(*types.Named); ok && t.Obj().Pkg() != nil &&
+			t.Obj().Pkg().Path() == "net/http" && t.Obj().Name() == "ResponseWriter" {
+			return "net/http.ResponseWriter"
+		}
+	}
+	return ""
+}
+
 func main() {
 	var in snapshot
 	if json.NewDecoder(os.Stdin).Decode(&in) != nil {
@@ -90,22 +124,40 @@ func main() {
 		_, _ = r.Import(name)
 	}
 	links := map[string]map[int]string{}
+	if in.Sites {
+		// An empty map means a checked file without relevant calls. Leave
+		// unchecked packages absent so a competing handler cannot disappear.
+		for file := range in.Files {
+			if r.checked[path.Join(in.Module, path.Dir(file))] != nil {
+				links[file] = map[int]string{}
+			}
+		}
+	}
 	for id, obj := range r.uses {
-		fn, ok := obj.(*types.Func)
-		if !ok || fn.Pkg() == nil || fn.Type().(*types.Signature).Recv() != nil {
-			continue
-		}
-		if _, local := r.packages[fn.Pkg().Path()]; !local {
-			continue
-		}
 		pos := r.files.PositionFor(id.Pos(), false)
 		if r.checked[path.Join(in.Module, path.Dir(pos.Filename))] == nil {
 			continue
 		}
+		var target string
+		if in.Sites {
+			target = r.site(obj)
+			if target == "" {
+				continue
+			}
+		} else {
+			fn, ok := obj.(*types.Func)
+			if !ok || fn.Pkg() == nil || fn.Type().(*types.Signature).Recv() != nil {
+				continue
+			}
+			if _, local := r.packages[fn.Pkg().Path()]; !local {
+				continue
+			}
+			target = fn.Pkg().Path() + "." + fn.Name()
+		}
 		if links[pos.Filename] == nil {
 			links[pos.Filename] = map[int]string{}
 		}
-		links[pos.Filename][pos.Offset] = fn.Pkg().Path() + "." + fn.Name()
+		links[pos.Filename][pos.Offset] = target
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(links); err != nil {
 		os.Exit(1)
