@@ -256,6 +256,35 @@ class SourceTrace(unittest.TestCase):
         self.assertEqual(outputs(traced)["/*/tag"]["inputs"], ["label"])
         self.assertEqual(traced["assumed_assignments"], {"paginate": "@batch"})
 
+    def test_pagination_requires_a_locked_library_and_respects_local_methods(self):
+        helper = "set_page_and_extract_portion_from"
+        action = f"def index; {helper} Sample.where(zone: params[:area]); end"
+        self.controller(action)
+        self.add(
+            "app/views/samples/index.json.jbuilder", "json.array! @page.records, :zone"
+        )
+
+        def response():
+            return outputs(trace_rails(self.root, "/samples"))["/*/zone"]
+
+        self.assertEqual(response()["queries"], [])
+        lock = self.add(
+            "Gemfile.lock", "GEM\n  specs:\n    geared_pagination (1.0.0)\n"
+        )
+        report = trace_rails(self.root, "/samples")
+        self.assertEqual(report["result"], "unknown")
+        self.assertEqual(report["assumed_assignments"], {helper: "@page"})
+        self.assertIn("area", outputs(report)["/*/zone"]["paths"])
+        self.controller(
+            action
+            + f"\ndef {helper}(rows); @page = Sample.where(kind: params[:other]); end"
+        )
+        self.assertEqual(response()["inputs"], ["other"])
+        self.controller(action)
+        lock.rename(self.root / "target")
+        lock.symlink_to("target")
+        self.assertEqual(response()["queries"], [])
+
     def test_nested_fields_do_not_bypass_parent_exclusions(self):
         self.controller("""
           def update

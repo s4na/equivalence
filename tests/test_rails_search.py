@@ -76,6 +76,7 @@ class SearchTrace(unittest.TestCase):
         output = result["outputs"][0]
         where, _, search, filters, native = result["queries"]
         self.assertIn(where["node"], output["paths"]["part"])
+        self.assertIn("search_paths", output)
         self.assertIn(search["node"], output["search_paths"]["part"])
         self.assertIn(native["node"], output["search_paths"]["part"])
         self.assertIn(filters["node"], output["paths"]["register"])

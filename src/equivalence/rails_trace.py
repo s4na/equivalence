@@ -51,10 +51,22 @@ class Trace(Relations):
         self.stack = {}
         self.exits = []
         self.assigns = assigns or {}
+        self.inferred_assignments = {}
         # None means every path already responded. Otherwise these guards
         # control whether Rails reaches the implicit view.
         self.implicit = ()
         self.steps = 0
+
+    def geared_pagination(self):
+        """Check for the library without loading Bundler or evaluating a Gemfile."""
+        lock = self.root / "Gemfile.lock"
+        if lock.is_symlink() or not lock.is_file():
+            return False
+        with lock.open("rb") as stream:
+            data = stream.read(1024 * 1024)
+        return bool(
+            re.search(rb"(?m)^    geared_pagination \([0-9][^\r\n)]*\)\r?$", data)
+        )
 
     def constant(self, path):
         if "::" in path:
@@ -575,8 +587,22 @@ class Trace(Relations):
                     return source
             return self.emit("unknown", name, node, [source, *values])
         if field(node, "receiver") is None and source is None:
-            if name in self.assigns:
+            # The library stores the relation behind @page.records. Like an
+            # explicit assignment, this cannot establish which rows were paged.
+            if (
+                name == "set_page_and_extract_portion_from"
+                and name not in self.assigns
+                and self.controller
+                and name not in self.controller.methods
+                and len(args) == 1
+                and self.geared_pagination()
+            ):
+                key = self.inferred_assignments[name] = "@page"
+            elif name in self.assigns:
                 key = self.assigns[name]
+            else:
+                key = None
+            if key:
                 self.gap("assumed helper assignment: " + name, node)
                 env[key] = self.emit("binding", key, node, values)
                 return env[key]
@@ -866,5 +892,5 @@ def trace_rails(root, endpoint, *, wrappers=(), assigns=None):
     return {
         **result,
         "assumed_transparent": sorted(set(wrappers)),
-        "assumed_assignments": assigns or {},
+        "assumed_assignments": trace.assigns | trace.inferred_assignments,
     }
