@@ -257,8 +257,22 @@ class Index:
             module_body=not host and declaration.type == "module",
         ):
             if node.type == "assignment":
-                if field(node, "left").type == "constant":
-                    own.constants[text(field(node, "left"))] = field(node, "right")
+                left = field(node, "left")
+                if left.type == "constant":
+                    own.constants[text(left)] = field(node, "right")
+                elif (
+                    not action
+                    and not singleton
+                    and text(field(left, "receiver")) == "self"
+                    and text(field(left, "method")) == "primary_key"
+                ):
+                    # The generated id reader and writer use this column.
+                    primary = _name(field(node, "right"))
+                    members.aliases.pop("id", None)
+                    if not primary:
+                        self.ctx.gap("unresolved primary key", node)
+                    elif primary != "id":
+                        members.aliases["id"] = primary
             elif node.type == "alias":
                 self.ctx.gap("unresolved method alias", node)
             elif node.type == "method":
@@ -467,6 +481,13 @@ class Index:
                         self.ctx.gap("conditional callback declaration", node)
                     elif method == "alias_attribute":
                         self.ctx.gap("conditional attribute alias", call)
+                    elif (
+                        method == "primary_key"
+                        and text(field(call, "receiver")) == "self"
+                        and call.parent.type == "assignment"
+                        and field(call.parent, "left") == call
+                    ):
+                        self.ctx.gap("conditional primary key", call)
                     elif method == "delegate":
                         self.ctx.gap("conditional method delegation", call)
                     elif method in _MIXINS:

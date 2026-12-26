@@ -37,6 +37,37 @@ class RecordPresenters(unittest.TestCase):
         self.assertEqual(fields["/canonical"]["inputs"], ["code"])
         self.assertIn(report["queries"][0]["node"], fields["/href"]["paths"]["code"])
 
+    def test_default_id_and_route_use_the_declared_primary_key(self):
+        for declaration in (":code", '"code"'):
+            with self.subTest(declaration=declaration):
+                report, fields = self.trace(
+                    """
+                    item = Exhibit.create!(code: params[:key], title: params[:title])
+                    render json: { href: exhibit_path(item), number: item.id }
+                    """,
+                    f"self.primary_key = {declaration}",
+                )
+                for name in ("/href", "/number"):
+                    self.assertEqual(fields[name]["inputs"], ["key"])
+                    self.assertIn(
+                        report["queries"][0]["node"], fields[name]["paths"]["key"]
+                    )
+
+    def test_unresolved_primary_keys_leave_a_gap(self):
+        for declaration in ("choose_key", "[:part, :code]", ":code if enabled?"):
+            with self.subTest(declaration=declaration):
+                report, _ = self.trace(
+                    """
+                    item = Exhibit.create!(code: params[:key])
+                    render json: { href: exhibit_path(item) }
+                    """,
+                    f"self.primary_key = {declaration}",
+                )
+                self.assertEqual(report["result"], "unknown")
+                self.assertTrue(
+                    any("primary key" in gap["reason"] for gap in report["gaps"])
+                )
+
     def test_to_param_macro_keeps_both_the_id_and_the_suffix(self):
         _, fields = self.trace(
             """
