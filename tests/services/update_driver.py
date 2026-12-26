@@ -7,7 +7,7 @@ import sys
 from urllib.parse import urlsplit
 
 import redis
-from test_catalog import Clients, mysql
+from clients import Clients, mysql
 
 
 def marker(index):

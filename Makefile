@@ -1,6 +1,8 @@
-.PHONY: lint lint-readmes test integration services mutations lean
+.PHONY: lint lint-readmes lint-code test integration services mutations lean
 
-lint: lint-readmes
+lint: lint-readmes lint-code
+
+lint-code:
 	ruff check src tests scripts demo/*.py demo/setup
 	ruff format --check src tests scripts demo/*.py demo/setup
 	bundle exec rubocop --no-server examples/ruby examples/rails tests/probes/probe.rb tests/apps/rails src/equivalence/inspect_rails.rb src/equivalence/native \

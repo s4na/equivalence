@@ -1,8 +1,6 @@
 FROM ruby:4.0.9-slim AS base
 WORKDIR /app
 ENV BUNDLE_FROZEN=true RAILS_ENV=production
-RUN apt-get update && apt-get install -y --no-install-recommends libmariadb3 \
-    && rm -rf /var/lib/apt/lists/*
 
 FROM base AS gems
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -11,6 +9,8 @@ COPY Gemfile Gemfile.lock ./
 RUN bundle install --jobs 4
 
 FROM base
+RUN apt-get update && apt-get install -y --no-install-recommends libmariadb3 \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=gems /usr/local/bundle /usr/local/bundle
 COPY Gemfile Gemfile.lock config.ru trace.rb ./
 COPY --from=probes active_record.rb /src/equivalence/native/mysql/

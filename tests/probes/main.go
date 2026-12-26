@@ -182,7 +182,11 @@ func main() {
 	password, err := os.ReadFile(os.Getenv("DB_PASSWORD_FILE"))
 	check(err)
 	cfg := mysql.NewConfig()
-	cfg.Net, cfg.Addr = "tcp", os.Getenv("DB_HOST")+":3306"
+	port := os.Getenv("DB_PORT")
+	if port == "" {
+		port = "3306"
+	}
+	cfg.Net, cfg.Addr = "tcp", os.Getenv("DB_HOST")+":"+port
 	cfg.User, cfg.Passwd = os.Getenv("DB_USER"), strings.TrimSpace(string(password))
 	cfg.DBName = os.Getenv("DB_NAME")
 	connector, err := mysql.NewConnector(cfg)

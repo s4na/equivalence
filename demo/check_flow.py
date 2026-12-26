@@ -5,6 +5,9 @@ import json
 import re
 import subprocess
 import time
+from base64 import b64decode, b64encode
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -15,7 +18,8 @@ from store_flow import measure_changes, normalize
 
 from equivalence.cli import output, report_html
 from equivalence.flows import flows
-from equivalence.recording import driver, mysql_reader, observe, with_sources
+from equivalence.recording import driver, observe, with_sources
+from equivalence.state import MySQLSnapshot
 
 
 def request(path, member=3, method="GET", data=None):
@@ -90,29 +94,48 @@ def scenarios():
     ]
 
 
-def mysql_command(service):
+def both_stores(check):
+    # The stores have separate schemas, Redis databases and search indices.
+    # Wait for both workers before any caller starts restoring fixtures.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        return list(pool.map(check, ("rails", "go")))
+
+
+# Keep one Compose stream open, but run a fresh client for each SQL snapshot.
+# A base64 string is one JSON line, even for multiline SQL and tabular output.
+SNAPSHOTS = r"""
+export MYSQL_PWD=$(cat "$MYSQL_ROOT_PASSWORD_FILE")
+while IFS='"' read -r _ query _; do
+    rows=$(printf '%s' "$query" | base64 -d | mysql -uroot -BNr "$1" | base64 -w0)
+    printf '"%s"\n' "$rows"
+done
+"""
+
+
+def mysql_command(service, script, *options):
     return [
         "docker",
         "compose",
         "exec",
         "-T",
         "mysql",
-        "sh",
+        "bash",
+        *options,
         "-c",
-        'MYSQL_PWD=$(cat "$MYSQL_ROOT_PASSWORD_FILE") exec mysql -uroot -BNr "$1"',
+        script,
         "mysql",
         "store_" + service,
     ]
 
 
-def capture(service, requests, command=None):
+@contextmanager
+def trace_store(service, command=None):
     if command is None:
         command = (
             ["bundle", "exec", "ruby", "trace.rb"]
             if service == "rails"
             else ["store", "-trace"]
         )
-    snapshot = mysql_reader(mysql_command(service))
     launch = [
         "docker",
         "compose",
@@ -137,33 +160,40 @@ def capture(service, requests, command=None):
                 raise TimeoutError("pending price publication")
             time.sleep(0.2)
 
-    with driver(launch) as dispatch:
-        return [
-            observe(
-                spec,
-                dispatch,
-                published_snapshot if spec["path"].startswith("/prices") else snapshot,
-            )
-            for spec in requests
-        ]
+    def query(sql):
+        response = send(b64encode(sql.encode()).decode())
+        rows = b64decode(response, validate=True).decode()
+        return [line.split("\t") for line in rows.splitlines()]
+
+    def capture(spec):
+        reader = published_snapshot if spec["path"].startswith("/prices") else snapshot
+        return observe(spec, dispatch, reader)
+
+    reader = mysql_command(service, SNAPSHOTS, "-eo", "pipefail")
+    with driver(launch) as dispatch, driver(reader, timeout=30) as send:
+        snapshot = MySQLSnapshot(query)
+        yield capture
 
 
-def review_trial(service, command=None):
-    specs = [request("/products/4")] * 2
-    baseline, repeat = capture(service, specs, command)
+def review_trial(service, capture):
+    spec = request("/products/4")
+    baseline, repeat = capture(spec), capture(spec)
     expect(baseline.raw["http"]["body"]["review_count"], 1, "seeded count")
 
     def execute(sql):
-        subprocess.run(
-            mysql_command(service), input=sql, text=True, check=True, timeout=30
+        # Keep cleanup independent in case either trace driver fails.
+        command = mysql_command(
+            service,
+            'MYSQL_PWD=$(cat "$MYSQL_ROOT_PASSWORD_FILE") exec mysql -uroot -BNr "$1"',
         )
+        subprocess.run(command, input=sql, text=True, check=True, timeout=30)
 
     # A conflicting ID must fail the INSERT before we enter the cleanup block.
     execute(
         "INSERT INTO reviews (id, product_id, rating, body) VALUES (10004, 4, 5, 'Source trial');"
     )
     try:
-        trial = capture(service, specs, command)
+        trial = (capture(spec), capture(spec))
     finally:
         execute(
             "DELETE FROM reviews WHERE id=10004 AND product_id=4 AND body='Source trial';"
@@ -172,9 +202,12 @@ def review_trial(service, command=None):
 
 
 def run(requests, directory, rails_command=None, *, trials=False):
-    pair = []
-    for service in ("rails", "go"):
-        rows = capture(service, requests, rails_command if service == "rails" else None)
+    def record_store(service):
+        command = rails_command if service == "rails" else None
+        with trace_store(service, command) as capture:
+            rows = [capture(spec) for spec in requests]
+            if trials:
+                review = review_trial(service, capture)
         records = {}
         for index, (spec, row) in enumerate(zip(requests, rows, strict=True), 1):
             name = f"{index:03} {spec['method']} {spec['path']}"
@@ -183,16 +216,16 @@ def run(requests, directory, rails_command=None, *, trials=False):
             base, *others = list(records.values())[: 1 + len(TRIALS)]
             for key, trial in zip(TRIALS, others, strict=True):
                 measure_changes(base, trial, key)
-            records[f"{len(rows) + 1:03} GET /products/4 (review count)"] = (
-                review_trial(service)
-            )
-        pair.append(records)
+            records[f"{len(rows) + 1:03} GET /products/4 (review count)"] = review
         if directory:
             output(
                 directory / f"{service}.raw.json",
                 json.dumps([row.raw for row in rows], indent=2),
             )
             output(directory / f"{service}.json", json.dumps(records, indent=2))
+        return records
+
+    pair = both_stores(record_store)
     report = flows(*pair)
     if directory:
         output(directory / "report.json", json.dumps(report, indent=2))

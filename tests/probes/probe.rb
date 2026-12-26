@@ -162,6 +162,7 @@ end
 
 ActiveRecord::Base.establish_connection(
   adapter: 'mysql2', prepared_statements: true, host: ENV.fetch('DB_HOST'), database: ENV.fetch('DB_NAME'),
+  port: Integer(ENV.fetch('DB_PORT', '3306')),
   username: ENV.fetch('DB_USER'), password: File.read(ENV.fetch('DB_PASSWORD_FILE')).strip
 )
 $stdout.sync = true

@@ -2,12 +2,12 @@
 
 import json
 import os
+import socket
 import sys
 from contextlib import ExitStack
 from urllib.parse import urlsplit
 
-import redis
-from test_catalog import LOCAL, Clients, mysql
+from clients import LOCAL, Clients, mysql
 
 
 def conditional_increment(clients, document):
@@ -97,10 +97,15 @@ def increment(clients, modes):
 if __name__ == "__main__":
     if sys.argv[1] == "reset":
         if sys.argv[2] != "-":
-            with redis.Redis(
-                host=LOCAL, port=int(sys.argv[2]), socket_timeout=5
-            ) as cache:
-                cache.set("tally", 0)
+            # Resets are separate processes, outside the recorded jobs. Send
+            # this one fixed command without importing the full Redis client.
+            with (
+                socket.create_connection((LOCAL, int(sys.argv[2])), timeout=5) as cache,
+                cache.makefile("rb") as reply,
+            ):
+                cache.sendall(b"SET tally 0\r\n")
+                if reply.readline(6) != b"+OK\r\n":
+                    raise ValueError("Redis did not reset the tally")
         if sys.argv[3] != "-":
             Clients(None, None, int(sys.argv[3])).http(
                 "PUT", "/totals/_doc/1", {"total": 0}
@@ -113,6 +118,8 @@ if __name__ == "__main__":
                     mysql(int(sys.argv[2]), os.environ["CATALOG_PASSWORD"])
                 )
             if url := os.environ.get("EQUIV_REDIS_URL"):
+                import redis
+
                 cache = stack.enter_context(
                     redis.Redis.from_url(url, protocol=2, socket_timeout=5)
                 )

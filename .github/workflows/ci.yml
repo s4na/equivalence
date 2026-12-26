@@ -2,68 +2,96 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+    # README pairing runs independently, including on mixed code and doc PRs.
+    paths-ignore:
+      - AGENTS.md
+      - PLAN.md
+      - README.md
+      - README.ja.md
+      - demo/README.md
+      - demo/README.ja.md
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  readmes:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # The PR checkout is the proposed merge. Compare it to its base so the
-      # decision covers the entire PR, including updates in separate commits.
-      - name: Check English and Japanese READMEs together
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 scripts/check_readmes.py --base "$BASE"
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
+jobs:
   verify:
+    if: &ready github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26'
           cache: false
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - &ruby
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '4.0'
-      - name: Install package and test tools
+      - name: Install test and lint tools
         run: |
+          bundle install & gems=$!
           python -m pip install '.[visual,services]' ruff==0.17.8
-          bundle install
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-      - run: make lint
+          archive=actionlint_1.7.12_linux_amd64.tar.gz
+          curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          wait "$gems"
+      - if: github.event_name == 'workflow_dispatch'
+        run: make lint-readmes
+      - run: make lint-code
       - run: make test
-      - name: Detect input, Rails, publication, batch, concurrency, service and arithmetic mutations
-        run: make mutations
+
+  integration:
+    if: *ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - *python
+      - *go
+      - *ruby
+      - run: |
+          bundle install & gems=$!
+          python -m pip install '.[visual,services]'
+          wait "$gems"
       - run: bundle exec make integration
-      - name: Exercise real services including concurrent Redis and OpenSearch updates
-        run: bundle exec make services
+
+  mutations:
+    if: *ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - *python
+      - *ruby
+      - run: python -m pip install '.[visual,services]'
+      - run: make mutations
 
   lean:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    if: *ready
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
+      - *checkout
+      - *python
       - run: python -m pip install .
       - name: Verify arithmetic, predicates, publication order, joint outcomes and accuracy scoring
         run: |
@@ -74,18 +102,141 @@ jobs:
           tar --zstd -xf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" --exclude='*.a' --exclude='*.ilean' --exclude='src'
           PATH="$RUNNER_TEMP/lean-4.22.0-linux/bin:$PATH" make lean
 
-  store:
+  catalog:
+    if: *ready
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - *python
+      - *go
+      - *ruby
+      - name: Pull service images while installing dependencies
+        run: |
+          docker compose pull --quiet mysql redis opensearch & images=$!
+          bundle install & gems=$!
+          python -m pip install '.[services]'
+          wait "$images"
+          wait "$gems"
+      - run: EQUIV_SERVICE_SUITE=catalog bundle exec make services
+
+  service-races:
+    if: *ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - *python
+      - run: python -m pip install '.[services]'
+      # Let each service boot as soon as its own image arrives.
+      - run: EQUIV_SERVICE_SUITE=races make services
+
+  probes:
+    if: *ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [requests, mutations, races]
+    env:
+      COMPOSE_FILE: compose.yaml:.github/compose.ci.yaml
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - *checkout
+      - *python
+      - *go
+      - *ruby
+      - name: Start MySQL while installing the recorder and the demo Rails bundle
+        run: |
+          docker compose up --wait --wait-timeout 150 mysql & db=$!
+          python -m pip install . & package=$!
+          if ! command -v mysql_config; then
+            sudo apt-get update -qq
+            sudo apt-get install -y libmysqlclient-dev
+          fi
+          BUNDLE_FROZEN=true BUNDLE_GEMFILE=demo/rails/Gemfile bundle install --jobs 4
+          wait "$package"
+          wait "$db"
+      - name: Compare real Rails and Go traces
+        run: |
+          binding=$(docker compose port mysql 3306)
+          DB_PORT="${binding##*:}" python tests/probes/check.py --host-drivers --shard "$SHARD"
+      - if: always()
+        run: docker compose stop --timeout 2
+
+  images:
+    if: *ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        stack: [go, rails]
+    steps:
+      - *checkout
+      - name: Build only the demo API and worker images
+        shell: bash
+        env:
+          STACK: ${{ matrix.stack }}
+        run: |
+          services=("$STACK")
+          if [[ "$STACK" == go ]]; then services+=(go-indexer rails-indexer); fi
+          docker compose build "${services[@]}"
+          # The plan also lists dependencies. Export just the selected targets.
+          docker compose build --print "${services[@]}" \
+            | jq -er '.target as $images | .group.default.targets[] | $images[.].tags[]' > "$RUNNER_TEMP/tags-$STACK"
+          mapfile -t tags < "$RUNNER_TEMP/tags-$STACK"
+          docker save "${tags[@]}" | zstd -1 -o "$RUNNER_TEMP/$STACK.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+          name: store-${{ matrix.stack }}
+          path: ${{ runner.temp }}/${{ matrix.stack }}.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  store:
+    if: *ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    env:
+      COMPOSE_FILE: compose.yaml:.github/compose.ci.yaml
+    steps:
+      - *checkout
+      - *python
+      - name: Start MySQL, Redis and OpenSearch alongside the image builds
+        run: |
+          docker compose up --wait --wait-timeout 150 mysql redis opensearch & services=$!
+          docker compose pull web & web=$!
+          python -m pip install .
+          wait "$services"
+          wait "$web"
+      # Waiting via needs would serialize database startup behind both builds.
+      - name: Wait for both images from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while true; do
+            ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+              --jq '[.artifacts[] | select(.expired == false) | .name] | contains(["store-go","store-rails"])')
+            if [[ "$ready" == true ]]; then break; fi
+            if (( SECONDS >= 120 )); then echo "Missing store images"; exit 1; fi
+            sleep 3
+          done
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          python-version: '3.11'
-      - run: python -m pip install .
-      - run: docker compose up --build --wait --wait-timeout 240
+          pattern: store-*
+          path: ${{ runner.temp }}/images
+      - name: Start both stores with the tested images
+        run: |
+          for stack in go rails; do
+            docker load -i "$RUNNER_TEMP/images/store-$stack/$stack.tar.zst"
+          done
+          docker compose up --no-build --wait --wait-timeout 150
       - name: Compare the stores with cold and warm search caches
         run: |
           python demo/check.py --initial-cache MISS --out reports/cold
@@ -101,9 +252,7 @@ jobs:
           python demo/check_flow.py --mutations --out reports/flows
           equiv flows --left reports/flows/rails.json --right reports/flows/go.json
           python demo/check_evidence.py
-      - name: Score Rails and Go changes across requests, batches and concurrent jobs
-        run: python tests/probes/check.py
       - name: Check price publication and detect known implementation differences
         run: python demo/check_updates.py
       - if: always()
-        run: docker compose stop
+        run: docker compose stop --timeout 2
