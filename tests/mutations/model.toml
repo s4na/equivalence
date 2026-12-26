@@ -1,0 +1,13 @@
+# Independent counterexamples for signed division, remainders and overflow.
+tests = ["test_lean_model"]
+mutations = [
+    ['division', 'model', 'round Ruby quotients toward zero', 'if ruby:', 'if False:'],
+    ['division', 'model', 'ignore the sign of negative Ruby divisors', '(-x) / (-divisor)', 'x / (-divisor)'],
+    ['division', 'model', 'retain the sign in the Go magnitude', 'z3.Abs(x) / abs(divisor)', 'x / abs(divisor)'],
+    ['division', 'model', 'reverse the Go quotient sign', 'magnitude, -magnitude', '-magnitude, magnitude'],
+    ['division', 'model', 'allow division by zero', 'b.bounds[0] == b.bounds[1] != 0', 'b.bounds[0] == b.bounds[1]'],
+    ['remainder', 'model', 'add the quotient product', 'x - q * divisor', 'x + q * divisor'],
+    ['overflow', 'model', 'skip wrapping the minimum divided by minus one', 'if limit > hi:', 'if False:'],
+    ['overflow', 'model', 'miss the first value above the upper limit', 'bounds[1] > hi:', 'bounds[1] > hi + 1:'],
+    ['overflow', 'model', 'miss the first value below the lower limit', 'bounds[0] < lo or', 'bounds[0] < lo - 1 or'],
+]
