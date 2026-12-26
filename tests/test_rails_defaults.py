@@ -78,6 +78,41 @@ class ModelDefaults(unittest.TestCase):
         self.assertEqual(report["outputs"][0]["inputs"], ["start"])
         self.assertIn(write["node"], report["outputs"][0]["paths"]["start"])
 
+    def test_first_save_validates_the_current_attributes_after_valid(self):
+        report = self.trace(
+            """
+            before_validation { self.low = raw }
+            before_validation { self.raw = high }
+            before_create { self.amount = low }
+            """,
+            "create",
+            """item = Meter.new(raw: params[:initial], high: params[:next])
+               item.valid?
+               item.save!
+               item.save!""",
+        )
+        insert, repeat = report["queries"]
+        self.assertEqual(insert["arguments"]["amount"]["inputs"], ["next"])
+        self.assertNotIn("amount", repeat["arguments"])
+        result = report["outputs"][0]
+        self.assertEqual(result["inputs"], ["next"])
+        self.assertIn(insert["node"], result["paths"]["next"])
+
+    def test_alternative_first_saves_do_not_share_persistence(self):
+        report = self.trace(
+            "before_create { self.amount = raw }",
+            "create",
+            """item = Meter.new(raw: params[:start])
+               if params[:flag]
+                 item.save!
+               else
+                 item.save!
+               end""",
+        )
+        self.assertEqual(len(report["queries"]), 2)
+        for write in report["queries"]:
+            self.assertEqual(write["arguments"]["amount"]["inputs"], ["start"])
+
     def test_before_save_replaces_column_before_update(self):
         report = self.trace(
             "before_save :convert\ndef convert; self.amount = raw.to_i; end",

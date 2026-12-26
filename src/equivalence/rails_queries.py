@@ -7,6 +7,8 @@ from .rails_callbacks import prepare_write
 from .rails_index import classify, singularize
 from .rails_params import name_of
 
+# Branch-local persistence state, separate from staged columns and @associations.
+_SAVED = "@@saved"
 _RELATION = {
     "where",
     "not",
@@ -298,6 +300,8 @@ class Relations(AssociationWrites):
             values = [state.get(key) for state in states]
             if len(set(values)) == 1:
                 self.writes[key] = values[0]
+            elif column == _SAVED and None in values:
+                self.gap("record saved on only some paths", node)
             else:
                 if None in values and not column.startswith("@"):
                     values.append(self.property(record, column, node))
@@ -356,10 +360,17 @@ class Relations(AssociationWrites):
             method in ("save", "save!")
             and not args
             and record in self.initializers
-            and not any(origin == record for origin, _ in self.writes)
+            and (record, _SAVED) not in self.writes
         )
         if first_save:
             predicates = self.initializers[record].copy()
+            # A previous valid? can change the attributes that validation
+            # sees when Rails runs it again for the insert.
+            predicates.update(
+                (column, value)
+                for (origin, column), value in self.writes.items()
+                if origin == record and not column.startswith("@")
+            )
         lifecycle = "create" if first_save else method
         handled = prepare_write(self, info, lifecycle, node, receiver, predicates)
         if handled or first_save:
@@ -426,6 +437,13 @@ class Relations(AssociationWrites):
             self.collections[key] = self.collections[record]
         if kind == "write":
             self.capture_collection_write(record, key, method, model, values, node)
+            if record in self.initializers and method in (
+                "save",
+                "save!",
+                "update",
+                "update!",
+            ):
+                self.writes[record, _SAVED] = key
         if kind == "write" and record in self.ambiguous_origins:
             self.gap("ambiguous record origin for write", node)
         if kind == "write" and (method == "update_all" or method not in _ASSIGNMENTS):
