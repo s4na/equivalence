@@ -31,6 +31,29 @@ for the alternatives tested and the limits of the proposed comparison.
 - Test with synthetic inputs using the commands in README.md. Report unsupported
   behavior as unknown. Never count missing evidence as an equivalence proof.
 
+## Maintain the guides
+
+- Keep the root READMEs near 40 lines. Explain the purpose
+  in everyday language a ten-year-old could follow, then give one copyable
+  example, the expected result and links to the next task. Keep the demo
+  READMEs focused on starting, trying and stopping the store.
+- Put detailed instructions, options, assumptions and limitations in the
+  relevant [English guide](docs/README.md) and [Japanese guide](docs/README.ja.md).
+  Document each procedure once. Link each README to its guide index and
+  list each guide in the matching language. Update incoming links when
+  a page or heading moves.
+- When you change commands, output, supported behavior, dependencies or test
+  procedures, update the affected guides in the same PR. Check both languages
+  for equivalent meaning, prerequisites, exit codes and safety notes. Re-run
+  changed examples on synthetic data and check their output.
+- Pair each English Markdown file in `docs/` with a sibling `.ja.md` file.
+  Update or remove both together. Link the translations both ways and keep
+  shell, Python and JSON examples identical. The same rules apply to the
+  root and demo README pairs. Use inline relative links and ATX headings.
+- Run `make lint-readmes BASE=origin/main` before publishing. It checks paired
+  edits, links, headings and examples offline. Review translations and
+  instructions by hand as well.
+
 ## Keep CI runs focused
 
 - Run the relevant checks locally first. When local verification is sufficient,
