@@ -20,8 +20,9 @@ module Probe
 
   def self.update_visits(db, group)
     filter = ENV['SINGLETON_IN'] == '1' ? 'IN (?)' : '= ?'
+    active = ENV['WRONG_VALUE'] == '1' ? 0 : 1
     bind = ActiveRecord::Relation::QueryAttribute.new('group_id', group.to_s, ActiveRecord::Type::Integer.new)
-    db.exec_update("UPDATE visits SET active = 1 WHERE group_id #{filter}", 'Update', [bind])
+    db.exec_update("UPDATE visits SET active = #{active} WHERE group_id #{filter}", 'Update', [bind])
   end
 
   def self.activate(group)
@@ -114,9 +115,12 @@ module Probe
 
     def create
       group = Integer(params.fetch(:group), 10)
-      job = { id: SecureRandom.uuid, kind: 'activate', args: { group: } }
-      request.env.fetch('probe.jobs') << job
-      request.env.fetch('probe.trace').enqueue(job.fetch(:id))
+      unless (1..9).cover?(group)
+        enqueue('count-active', group) if ENV['ENQUEUE_ON_REJECTION'] == '1'
+        return render json: { error: 'group' }, status: 422
+      end
+
+      enqueue('activate', group)
       render json: { queued: true }, status: :accepted
     end
 
@@ -127,6 +131,12 @@ module Probe
     end
 
     private
+
+    def enqueue(kind, group)
+      job = { id: SecureRandom.uuid, kind:, args: { group: } }
+      request.env.fetch('probe.jobs') << job
+      request.env.fetch('probe.trace').enqueue(job.fetch(:id))
+    end
 
     # Run both queries to keep SQL identical when changing the response source.
     def selected_count(group, active)

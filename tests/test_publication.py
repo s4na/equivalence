@@ -137,6 +137,13 @@ class Publication(unittest.TestCase):
         self.assertEqual(check(row), "unknown")
 
     def test_contract_does_not_require_a_comparable_peer(self):
+        broken = {**capture(), "request": {"unrelated": 0}}
+        self.assertEqual(check(broken), "unknown")
+        pair = {"x": broken}
+        row = flows(pair, pair, contracts={"x": {"publish_after_commit": "@request"}})[
+            "observations"
+        ][0]
+        self.assertEqual(row["contract"]["result"], "unknown")
         other = {**capture(), "initial": "b" * 64}
         for peer, result in [({}, "unknown"), ({"x": other}, "match")]:
             report = flows({"x": capture(2)}, peer, publish_after_commit="@request")
