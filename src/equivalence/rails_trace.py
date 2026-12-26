@@ -6,6 +6,7 @@ from typing import NamedTuple
 from .discovery import children, field, text
 from .model import Unsupported, require
 from .rails_builders import build_record
+from .rails_callbacks import validate
 from .rails_index import Index
 from .rails_params import name_of, options, parameters
 from .rails_queries import Relations
@@ -588,6 +589,8 @@ class Trace(Relations):
                 return self.invoke(name, info.methods[name], env, args, values, source)
             if info and name in info.delegates and not args:
                 return self.read_attribute(source, name, node, env)
+            if info and info.record and name == "valid?" and not args:
+                return validate(self, info, source, node)
             if info and info.record and name == "presence" and not args:
                 # Associations and elements of a relation can supply typed
                 # receivers even without an explicit record lookup.

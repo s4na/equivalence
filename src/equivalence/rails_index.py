@@ -126,6 +126,7 @@ class _Members:
     class_methods: dict = factory(default_factory=dict)
     callbacks: list = factory(default_factory=list)
     model_callbacks: list = factory(default_factory=list)
+    conditional_callbacks: set = factory(default_factory=set)
     aliases: dict = factory(default_factory=dict)
     delegates: dict = factory(default_factory=dict)
     associations: dict = factory(default_factory=dict)
@@ -482,6 +483,8 @@ class Index:
             if on in ("create", "update", "destroy"):
                 event = on
         members.model_callbacks.append((event, node))
+        if defaults or node.parent.type not in ("body_statement", "block_body"):
+            members.conditional_callbacks.add(node.id)
 
     @staticmethod
     def _model_macro(members, direct, method, args, keywords):

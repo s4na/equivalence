@@ -465,7 +465,7 @@ class SourceTrace(unittest.TestCase):
             "app/models/sample.rb",
             """
           class Sample < ApplicationRecord
-            before_save :normalize
+            before_save :normalize, if: :enabled?
             def normalize
               self.value = units
             end

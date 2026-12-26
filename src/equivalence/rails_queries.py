@@ -2,6 +2,7 @@
 
 from .discovery import children, field, text
 from .rails_builders import arguments, projected
+from .rails_callbacks import prepare_write
 from .rails_graph import Evidence
 from .rails_index import classify
 from .rails_params import name_of
@@ -135,7 +136,7 @@ class Relations(Evidence):
             origin["kind"] == "query" and origin["label"] in _RECORDS
         )
 
-    def check_callbacks(self, model, method):
+    def check_callbacks(self, model, method, handled=()):
         info = self.index.model(model)
         if not info or not info.model_callbacks:
             return
@@ -144,6 +145,8 @@ class Relations(Evidence):
         else:
             events = _CALLBACK_EVENTS.get(method.removesuffix("!"), set())
         for event, node in info.model_callbacks:
+            if node.id in handled:
+                continue
             callback = text(field(node, "method"))
             touch_commit = (
                 method == "touch"
@@ -327,7 +330,12 @@ class Relations(Evidence):
         model = self.types.get(receiver)
         if not model or method not in _RELATION | _READS | _WRITES:
             return None
-        self.check_callbacks(model, method)
+        predicates = arguments(self, args, values)
+        info = self.index.model(model)
+        handled = prepare_write(self, info, method, node, receiver, predicates)
+        if handled:
+            values = list(predicates.values())
+        self.check_callbacks(model, method, handled)
         receiver = self.relation_base(method, node, receiver, args)
         record = self.origins.get(receiver, receiver)
         selection = self.created.get(record, receiver)
@@ -346,7 +354,6 @@ class Relations(Evidence):
                     self.writes[record, column] = self.emit(
                         "attribute", column, node, [key, previous]
                     )
-        predicates = arguments(self, args, values)
         if method == "update_column":
             column = name_of(args[0]) if args else None
             if column and len(args) == 2:

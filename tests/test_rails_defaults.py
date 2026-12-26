@@ -1,0 +1,106 @@
+"""Trace column defaults and validation on model instances."""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from equivalence import trace_rails
+
+
+class ModelDefaults(unittest.TestCase):
+    def trace(self, model, action, statement, reader="amount"):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for path, value in {
+            "config/routes.rb": "Rails.application.routes.draw { resources :meters }",
+            "app/models/meter.rb": f"class Meter < ApplicationRecord\n{model}\nend",
+            "app/controllers/meters_controller.rb": f"""
+              class MetersController < ApplicationController
+                def {action}
+                  {statement}
+                  render json: {{ result: item.{reader} }}
+                end
+              end
+            """,
+        }.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(value)
+        endpoint = "POST /meters" if action == "create" else "PATCH /meters/2"
+        return trace_rails(root, endpoint)
+
+    def test_conditional_default_is_part_of_the_insert_and_the_response(self):
+        report = self.trace(
+            "before_create { self.amount ||= low || high }",
+            "create",
+            "item = Meter.create!(params.permit(:low, :high, :amount, :unit))",
+        )
+        (write,) = report["queries"]
+        expected = ["amount", "high", "low"]
+        self.assertEqual(write["arguments"]["amount"]["inputs"], expected)
+        self.assertEqual(write["arguments"]["unit"]["inputs"], ["unit"])
+        output = report["outputs"][0]
+        self.assertEqual(output["inputs"], expected)
+        for key in expected:
+            self.assertIn(write["node"], output["paths"][key])
+
+    def test_named_defaults_follow_lifecycle_and_skip_direct_writes(self):
+        model = """
+          before_create :initialize_cost
+          before_update :reprice
+          def initialize_cost
+            self.amount ||= low
+          end
+          def reprice
+            self.amount ||= high
+          end
+        """
+        report = self.trace(
+            model, "create", "item = Meter.create!(low: params[:x], high: params[:y])"
+        )
+        self.assertEqual(report["outputs"][0]["inputs"], ["x"])
+        for method, expected in (("update!", ["id", "y"]), ("update_columns", ["id"])):
+            with self.subTest(method=method):
+                report = self.trace(
+                    model,
+                    "update",
+                    f"item = Meter.find(params[:id]); item.{method}(low: params[:x], high: params[:y])",
+                )
+                self.assertEqual(report["outputs"][0]["inputs"], expected)
+
+    def test_before_save_replaces_column_before_update(self):
+        report = self.trace(
+            "before_save :convert\ndef convert; self.amount = raw.to_i; end",
+            "update",
+            "item = Meter.find(params[:id]); item.update!(amount: params[:old], raw: params[:new])",
+        )
+        self.assertEqual(report["outputs"][0]["inputs"], ["id", "new"])
+        self.assertEqual(
+            report["queries"][-1]["arguments"]["amount"]["inputs"], ["new"]
+        )
+
+    def test_known_truthy_attribute_skips_default(self):
+        report = self.trace(
+            "before_create { self.amount ||= low }",
+            "create",
+            "item = Meter.create!(amount: 0, low: params[:unused])",
+        )
+        self.assertEqual(report["outputs"][0]["inputs"], [])
+
+    def test_validation_changes_the_field_before_a_lookup(self):
+        report = self.trace(
+            "before_validation { self.amount = raw.to_i }",
+            "create",
+            """probe = Meter.new(raw: params[:readout], offset: params[:bias])
+               probe.valid?
+               item = Meter.find_by!(amount: probe.amount)""",
+        )
+        self.assertEqual(report["queries"][0]["inputs"], ["readout"])
+
+    def test_guarded_registration_is_not_an_unconditional_default(self):
+        for predicate in (" if enabled?", ", if: :enabled?"):
+            report = self.trace(
+                f"before_create :reprice{predicate}\ndef reprice; self.amount = low; end",
+                "create",
+                "item = Meter.create!(amount: params[:original], low: params[:x])",
+            )
+            self.assertEqual(report["result"], "unknown")
+            self.assertIn("original", report["outputs"][0]["inputs"])
