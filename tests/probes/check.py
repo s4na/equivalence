@@ -217,6 +217,54 @@ def check_generated(directory, batch):
     expect(score["overall"]["unknown_rate"]["denominator"], 32)
 
 
+def check_standalone(directory, batch, reset, queued):
+    spec = {"kind": "activate", "args": {"group": 7}}
+    cases = directory / "batches.json"
+    cases.write_text(json.dumps({"activate": spec}))
+
+    def capture(service, flag=None):
+        path = batch(service, cases, flag, standalone=True, worker=service == "rails")
+        reset()
+        row = json.loads(path.read_text())["activate"]
+        expect(row["batch"], spec)
+        expect("http" in row or "request" in row, False)
+        return path, row
+
+    # Rails runs the child in a separate process. Go uses the root driver.
+    left, baseline = capture("rails")
+    expect(baseline["jobs"], queued["jobs"])
+    expect(baseline["state"], queued["state"])
+    root, child = baseline["jobs"]["events"]
+    expect([root["parent"], child["parent"]], [None, 0])
+    expect([root["kind"], child["kind"]], ["activate", "count-active"])
+    expect(root["state"], baseline["state"])
+    expect(child["state"], {})
+    expect(child["result"], 2)
+
+    for flag in (None, "ROLLBACK", "SKIP_CHECK"):
+        right, candidate = capture("go", flag)
+        report = directory / f"batch-{flag}.json"
+        run = subprocess.run(
+            ["equiv", "flows", "--left", left, "--right", right, "--json", report],
+            check=False,
+        )
+        expect(run.returncode, 1 if flag else 0)
+        (row,) = json.loads(report.read_text())["observations"]
+        expect(row["result"], "different" if flag else "match")
+        layers = row["layers"]
+        expect(layers["jobs"]["result"], "different" if flag else "match")
+        if flag == "ROLLBACK":
+            expect(candidate["state"], {})
+            expect(layers["state"]["result"], "different")
+            expect(layers["order"]["result"], "different")
+            expect("/events/1/result" in layers["jobs"]["paths"], True)
+        elif flag == "SKIP_CHECK":
+            # Final rows agree, but the verification query never ran.
+            expect(layers["state"]["result"], "match")
+            expect(layers["mysql"]["result"], "different")
+            expect(layers["jobs"]["paths"], ["/events/1"])
+
+
 def check(directory, base, variant):
     name, cli = base
     changed, changed_cli = variant
@@ -227,12 +275,21 @@ def check(directory, base, variant):
         text=True,
     )
 
-    def batch(service, cases, flag=None, *, vary=False, explore=False, worker=False):
+    def batch(
+        service,
+        cases,
+        flag=None,
+        *,
+        vary=False,
+        explore=False,
+        worker=False,
+        standalone=False,
+    ):
         out = directory / (secrets.token_hex(8) + ".json")
         cmd = [
             "equiv",
             "record",
-            "--requests",
+            "--batches" if standalone else "--requests",
             cases,
             "--out",
             out,
@@ -274,11 +331,14 @@ def check(directory, base, variant):
         out = batch(service, cases, flag, worker=method == POST, **options)
         return json.loads(out.read_text())["count"]
 
-    def write(service, flag=None, method=PUT):
-        saved = record(service, method, flag)
+    def reset():
         subprocess.run(
             cli, input="UPDATE visits SET active=0 WHERE id=2;", check=True, text=True
         )
+
+    def write(service, flag=None, method=PUT):
+        saved = record(service, method, flag)
+        reset()
         return saved
 
     check_generated(directory, batch)
@@ -315,6 +375,7 @@ def check(directory, base, variant):
     expect(queued["jobs"]["events"][0]["state"], saved["state"])
     verify(queued, write("go", method=POST))
     verify(queued, write("go", "ROLLBACK", method=POST), "jobs", "state")
+    check_standalone(directory, batch, reset, queued)
 
     # Start with an unchanged clone. The recorder selects and restores cells.
     subprocess.run(

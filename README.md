@@ -344,6 +344,7 @@ bundle install
 go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 make lint
 make test
+make mutations
 bundle exec make integration
 ```
 
@@ -353,6 +354,18 @@ without listening on a port. They check expected responses and generated
 boundary cases, then alter the price, limit, error status and error body in
 temporary copies. Each counterexample must reproduce on both request stacks.
 They also check a Ruby runtime override and an unsupported Go side effect.
+
+`make mutations` runs the [Rails and batch suites](tests/mutations) on a clean
+copy, then changes one expression per run. CI requires an assertion failure
+for every listed change. A stale mutation site, crash, skip or timeout fails
+the check. These cases cover selected regressions.
+
+With Lean 4.22.0 on PATH (see [lean-toolchain](lean-toolchain)), run
+`make lean` to repeat the CI proof. It checks the signed wrapping expressions
+generated for addition, subtraction, multiplication and division at 8, 16,
+32 and 64 bits. The [theorem](proofs/SignedWrap.lean) covers every integer
+result before wrapping. Arithmetic evaluation, parsing and application
+equivalence remain outside its scope. The CLI runs without Lean.
 
 When you change a README, update its English and Japanese versions in
 the same PR. GitHub Actions checks the root and `demo/` pairs separately,
@@ -606,6 +619,33 @@ are excluded. Defaults are `--max-jobs 64` per request and
 `--job-timeout 90` seconds per reply. Incomplete execution cannot establish
 a match. Only jobs supplied by the driver participate. Live queue scheduling
 and races between workers are outside this test.
+
+### Compare standalone batches
+
+Use `--batches` for a scheduled task with no HTTP request. Each entry in
+`batches.json` names one root job. Use a stable `kind` and an object or array
+of `args`. Start each application from the same data in separate test databases.
+
+```json
+{"weekly":{"kind":"recalculate","args":{"bucket":3}}}
+```
+
+```sh
+equiv record --batches batches.json --driver ./left-driver \
+  --database 'mysql -BNr left_test' --out left.json
+equiv record --batches batches.json --driver ./right-driver \
+  --database 'mysql -BNr right_test' --out right.json
+equiv flows --left left.json --right right.json --html batches.html
+```
+
+The driver receives the worker messages above, including an ID assigned by
+the recorder. By default the driver also handles descendants. Use `--worker`
+for a second process. The job budget includes the root. Use the recorder's
+relays for Redis or OpenSearch and `--timeline` to check call order.
+The report compares each step and the net database change. Identical failed
+jobs, inconsistent records or different starting data cannot establish a match.
+Cases run serially and can change the next case's starting data. For
+`--baseline` comparisons, ensure the starting data is identical across cases.
 
 ## Follow a request through both applications
 

@@ -280,12 +280,23 @@ bundle install
 go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 make lint
 make test
+make mutations
 bundle exec make integration
 ```
 
 CI では Python 3.11、Go 1.26、Ruby 4.0 を使います。actionlint を実行できるように、Go が実行ファイルをインストールするディレクトリを `PATH` に追加してください。
 
 結合テストでは、Rack と Go の ServeMux をそれぞれプロセス内で実行します。ポートを開いてリクエストを待ち受けることはありません。期待したレスポンスと自動生成した境界値のケースを確認し、一時コピーで価格、上限値、エラー時のステータスと本文を変更します。差が出る入力例はすべて、Rails と Go の実際のリクエスト処理でも差を再現できる必要があります。Ruby で実行時にメソッドを上書きした場合と、Go で未対応の副作用がある場合も検証します。
+
+`make mutations` は、まず変更前のコピーで [Rails とバッチのテスト](tests/mutations) を実行します。
+続いて式を1か所ずつ変更し、それぞれの変更をテストのアサーションで検出できるか確認します。
+変更箇所が見つからない場合や、テストの異常終了、スキップ、タイムアウトが起きた場合も CI は失敗します。
+対象は一覧に登録した変更です。
+
+[lean-toolchain](lean-toolchain) に指定した Lean 4.22.0 を `PATH` に追加すると、
+`make lean` で CI と同じ証明を確認できます。8・16・32・64 ビットの四則演算について、
+実装が生成した式が任意の整数の演算結果を正しい符号付き整数に変換することを[証明します](proofs/SignedWrap.lean)。
+演算自体や構文解析の正しさ、アプリ全体の等価性は証明の対象外です。CLI の利用に Lean は不要です。
 
 README を変更するときは、同じ PR で英語版と日本語版の両方を更新してください。
 GitHub Actions はルートと `demo/` の組を別々に検査し、言語切り替えのリンクとシェル、Python、JSON の例も確認します。
@@ -490,6 +501,35 @@ equiv flows --left reports/write-left.json --right reports/write-right.json \
 ジョブは親から子へ同じ階層ごとに実行します。親子関係、引数、結果、サービスの呼び出し、各段階で保存されたデータを比較します。
 実行ごとに変わる ID とトークンは除きます。既定の上限は1リクエストあたり64件（`--max-jobs`）、1件の応答待ちは90秒（`--job-timeout`）です。
 完了を確認できない場合は一致と判定しません。対象はドライバーが渡したジョブです。実環境のキューの実行順やワーカー間の競合は検証しません。
+
+### バッチを単独で比較する
+
+HTTP リクエストを伴わない定期処理には `--batches` を使います。
+`batches.json` の各ケースに、最初に実行するジョブの名前 `kind` と引数 `args` を指定します。
+両アプリで同じ処理名を使い、引数はオブジェクトか配列で渡します。
+検証用のデータベースはアプリごとに用意し、同じデータを入れておきます。
+
+```json
+{"weekly":{"kind":"recalculate","args":{"bucket":3}}}
+```
+
+```sh
+equiv record --batches batches.json --driver ./left-driver \
+  --database 'mysql -BNr left_test' --out left.json
+equiv record --batches batches.json --driver ./right-driver \
+  --database 'mysql -BNr right_test' --out right.json
+equiv flows --left left.json --right right.json --html batches.html
+```
+
+ドライバーには、記録時に割り当てた ID を含む、前節のワーカーと同じ形式のメッセージが届きます。
+子ジョブは既定で同じドライバーが実行します。`--worker` を指定すると別プロセスで実行できます。
+件数の上限には最初のジョブも含みます。Redis や OpenSearch の通信は記録用の中継サーバーを通し、
+呼び出し順も調べる場合は `--timeline` を指定してください。
+
+各段階の処理と、実行前後のデータベースの差分を比較します。両側で同じジョブが失敗した場合、
+記録に矛盾がある場合、初期データが違う場合は一致と判定しません。
+ケースは順に実行するため、更新結果が次のケースに残ります。
+`--baseline` で比較するケース間では、初期データをそろえてください。
 
 ## 両アプリでリクエストの処理を追う
 

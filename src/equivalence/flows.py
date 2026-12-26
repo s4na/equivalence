@@ -3,6 +3,7 @@
 import re
 from collections import Counter
 
+from . import batches
 from .model import require
 from .runtime import observation_key
 
@@ -38,7 +39,8 @@ def _layers(left, right, required=()):
     required = set(required)
     for record in (left, right):
         if "profile" in record:
-            required.update(("http", "mysql", "order", "state"))
+            required.update(("mysql", "order", "state"))
+            required.add("jobs" if record["profile"] == batches.PROFILE else "http")
             if record.get("projection") == "adapter":
                 required.update(LAYERS)
             if record["profile"] == "mysql+sources":
@@ -304,15 +306,30 @@ def compare_case(left, right, *, required=()):
             "not_recorded": absent,
         }
 
+    is_batch = any(
+        "batch" in row or row.get("profile") == batches.PROFILE for row in (left, right)
+    )
+    if is_batch:
+        if not all(
+            row.get("profile") == batches.PROFILE
+            and not row.keys()
+            & {"request", "http", "projection", "sources", "fixtures"}
+            and _complete("jobs", row)
+            and batches.consistent(row)
+            for row in (left, right)
+        ):
+            return unknown("missing or inconsistent batch evidence")
+        if observation_key(left["batch"]) != observation_key(right["batch"]):
+            return unknown("different batch inputs")
     request = left.get("request")
-    if (
+    if not is_batch and (
         not isinstance(request, dict)
         or not request
         or observation_key(request) != observation_key(right.get("request"))
     ):
         return unknown("missing or different request")
     if "profile" in left or "profile" in right:
-        if any(
+        if not is_batch and any(
             r.get("profile") not in ("mysql", "mysql+sources") for r in (left, right)
         ):
             return unknown("different or unsupported capture profiles")
@@ -329,6 +346,13 @@ def compare_case(left, right, *, required=()):
             layers[layer] = _compare_trials(left, right)
             continue
         paths, reasons = _compare_layer(layer, left, right)
+        if (
+            is_batch
+            and layer == "jobs"
+            and not paths
+            and any(job["status"] == "failed" for job in left["jobs"]["events"])
+        ):
+            reasons.append("batch contains a failed job")
         if (
             not reasons
             and layer in required
@@ -366,13 +390,21 @@ def compare_case(left, right, *, required=()):
 
 def _variation(base, current):
     """Describe within-app changes. This never contributes to the verdict."""
-    if not current or not base.get("request") or not current.get("request"):
+    field = "batch" if "batch" in base else "request"
+    if not current or not base.get(field) or not current.get(field):
+        if field == "batch":
+            return {"reason": "missing batch"}
         return {"reason": "missing request"}
     if not _digest(base.get("initial")) or current.get("initial") != base["initial"]:
         return {"reason": "missing or different initial database contents"}
     if current.get("projection") != base.get("projection"):
         return {"reason": "incompatible projections"}
-    paths = list(changes(base["request"], current["request"], "/request"))
+    if field == "batch" and any(
+        not _complete("jobs", record) or not batches.consistent(record)
+        for record in (base, current)
+    ):
+        return {"reason": "incomplete batch evidence"}
+    paths = list(changes(base[field], current[field], "/" + field))
     gaps = []
     for layer in _layers(base, current):
         if layer == "sources":
@@ -430,7 +462,7 @@ def flows(left, right, *, baseline=None, required=(), requirements=None):
             ] += 1
     return {
         "version": 1,
-        "scope": "Observed request flows only. Paths are JSON pointers within each layer.",
+        "scope": "Observed requests and batches only. Paths are JSON pointers within each layer.",
         "observations": rows,
         "impact_counts": Counter(row["impact"] for row in rows),
         "unrecorded_counts": Counter(

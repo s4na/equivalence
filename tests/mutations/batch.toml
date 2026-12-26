@@ -1,0 +1,16 @@
+# One replacement per trial, against the same recorder and comparison tests.
+tests = ["test_batch"]
+mutations = [
+    ['execution', 'jobs', 'erase retries', '"attempts": reply.get("attempts", 1),', '"attempts": 1,'],
+    ['execution', 'jobs', 'trust an unrelated completion', 'reply.get("token") != token', 'False'],
+    ['execution', 'recording', 'ignore the child worker', 'else self.worker or self.app', 'else self.app'],
+    ['execution', 'recording', 'trust service annotations without a relay', 'if layer in reply and layer not in self.capture.layers:', 'if False:'],
+    ['evidence', 'batches', 'ignore root kind', 'root["kind"] != spec["kind"]', 'False'],
+    ['evidence', 'batches', 'ignore root arguments', 'observation_key(root["args"]) != observation_key(spec["args"])', 'False'],
+    ['evidence', 'batches', 'accept a second root', 'or None in parents', 'or False'],
+    ['evidence', 'batches', 'allow inconsistent parent order', 'parents != sorted(parents)', 'False'],
+    ['evidence', 'batches', 'accept incomplete service calls', 'if field == "calls":', 'if False:'],
+    ['evidence', 'batches', 'trust an inconsistent final state', 'expected["state"] = _net_state(events)', 'expected["state"] = capture.get("state")'],
+    ['comparison', 'flows', 'compare different inputs', 'if observation_key(left["batch"]) != observation_key(right["batch"]):', 'if False:'],
+    ['comparison', 'flows', 'count matching failures as success', 'job["status"] == "failed" for job in left["jobs"]["events"]', 'False for job in left["jobs"]["events"]'],
+]

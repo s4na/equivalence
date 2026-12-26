@@ -10,8 +10,10 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from queue import Empty, Queue
+from secrets import token_hex
 from threading import Thread
 
+from . import batches
 from .fixtures import explore, plan_trials
 from .flows import ALL_LAYERS, call_labels, changes
 from .jobs import drain
@@ -297,6 +299,46 @@ class _Target:
     worker: object
     max_jobs: int
 
+    def batch(self, spec):
+        initial = self.snapshot()
+        root = {"id": token_hex(16), **deepcopy(spec)}
+        seen = set()
+        issues = {}
+        row = {
+            "batch": spec,
+            "profile": batches.PROFILE,
+            "initial": fingerprint(initial),
+            "issues": issues,
+        }
+
+        def execute(message):
+            # The root goes to the driver. Descendants may use a separate
+            # worker, but all executions share the recorder's service relays.
+            app = (
+                self.app
+                if message["job"]["id"] == root["id"]
+                else self.worker or self.app
+            )
+            reply = _invoke(app, message, self.capture, seen)
+            for layer in ("redis", "search"):
+                if layer in reply and layer not in self.capture.layers:
+                    raise ValueError("batch service calls require a recorder relay")
+            return reply
+
+        try:
+            jobs, after = drain(
+                [root], execute, self.snapshot, initial, initial, self.max_jobs
+            )
+            row.update(batches.summaries(jobs["events"]))
+            row.update(jobs=jobs, state=delta(initial, after))
+        except (ValueError, TypeError) as exc:
+            issues["jobs"] = str(exc)
+            issues["state"] = "incomplete batch execution"
+        for layer in self.capture.layers:
+            if layer not in seen:
+                issues[layer] = "no service calls observed"
+        return row
+
     def measure(self, spec):
         seen = set()
         sample = observe(
@@ -338,9 +380,22 @@ def record_cases(
     columns=(),
     max_trials=16,
     required_paths=(),
+    standalone=False,
 ):
     """Run trusted local drivers serially against isolated synthetic fixtures."""
-    require(isinstance(cases, dict) and cases, "expected named requests")
+    require(isinstance(cases, dict) and cases, "expected named cases")
+    if standalone:
+        require(
+            not (variants or clone or columns or required_paths),
+            "source trials require HTTP requests",
+        )
+        require(
+            all(
+                isinstance(name, str) and name.strip() and batches.descriptor(spec)
+                for name, spec in cases.items()
+            ),
+            "expected named batches with kind and args",
+        )
     require(not (clone and variants), "choose variants or a disposable clone")
     require(bool(clone) == bool(columns), "use --explore and --column together")
     require(
@@ -351,7 +406,7 @@ def record_cases(
         "expected HTTP JSON pointers",
     )
     require(1 <= max_jobs <= 1024 and 1 <= job_timeout <= 3600, "invalid worker limits")
-    for spec in cases.values():
+    for spec in () if standalone else cases.values():
         if (
             not isinstance(spec, dict)
             or not isinstance(spec.get("method"), str)
@@ -398,7 +453,9 @@ def record_cases(
             for key in ("EQUIV_REDIS_URL", "EQUIV_SEARCH_URL", "EQUIV_SQL_EVENTS"):
                 env.pop(key, None)
             env.update(capture.env)
-            run = stack.enter_context(driver(app, env=env))
+            run = stack.enter_context(
+                driver(app, env=env, timeout=job_timeout if standalone else 90)
+            )
             work = None
             if worker is not None:
                 cmd = app if worker == "-" else shlex.split(worker)
@@ -413,6 +470,9 @@ def record_cases(
         ]
         result = {}
         for name, spec in cases.items():
+            if standalone:
+                result[name] = primary.batch(spec)
+                continue
             sample = primary.measure(spec)
             if not others:
                 result[name] = sample.record()
