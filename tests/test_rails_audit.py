@@ -1,10 +1,13 @@
 """Fixed labels must measure candidates without granting credit for missing evidence."""
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from equivalence.model import Unsupported
 from equivalence.rails_audit import _prism, source_accuracy
+from equivalence.rails_work import rails_work
 
 FILE = "app/controllers/boxes_controller.rb"
 JOB = "app/jobs/pack_job.rb"
@@ -60,6 +63,48 @@ def observations():
 
 
 class SourceAudit(unittest.TestCase):
+    def test_skipped_job_sources_cannot_earn_negative_credit(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        jobs = root / "app/jobs"
+        jobs.mkdir(parents=True)
+        (jobs / "seen.rb").write_text(
+            "class Seen < ApplicationJob; def perform; end; end"
+        )
+        (root / "app/controllers").mkdir()
+        (root / "app/controllers/broken.rb").write_text("def")
+        labels = [
+            label("jobs", "Seen"),
+            label("jobs", "Expected"),
+            label("jobs", "Absent", expected=False),
+        ]
+
+        def score():
+            report = rails_work(root)
+            report.update(endpoints={}, statuses={})
+            overall = source_accuracy(report, labels)["overall"]
+            return [
+                overall[k]
+                for k in ("tp", "fn", "tn", "unknown_positive", "unknown_negative")
+            ]
+
+        # Unrelated controller gaps do not suppress job observations.
+        self.assertEqual(score(), [1, 1, 1, 0, 0])
+        skipped = jobs / "skipped.rb"
+        for data in (b"class Expected", b"\xff"):
+            skipped.write_bytes(data)
+            self.assertEqual(score(), [1, 0, 0, 1, 1])
+        skipped.unlink()
+        outside = root / "external"
+        outside.mkdir()
+        (outside / "job.rb").write_text(
+            "class Expected < ApplicationJob; def perform; end; end"
+        )
+        skipped.symlink_to(outside / "job.rb")
+        self.assertEqual(score(), [1, 0, 0, 1, 1])
+        skipped.unlink()
+        (jobs / "nested").symlink_to(outside)
+        self.assertEqual(score(), [1, 0, 0, 1, 1])
+
     def test_only_exact_labeled_candidates_are_scored(self):
         present = [
             label("input", ROUTE, "id"),

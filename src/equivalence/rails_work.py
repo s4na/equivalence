@@ -16,32 +16,48 @@ _CONSTANT = re.compile(r"(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*", re.ASCII)
 _RECURRING = "config/recurring.yml"
 
 
-def _sources(ctx, prism_sources):
+def _sources(ctx, prism_sources, incomplete):
     app = ctx.root / "app"
     require(app.is_dir() and not app.is_symlink(), "expected Rails application sources")
     for folder in ("jobs", "models", "controllers"):
         directory = app / folder
         if directory.is_symlink():
+            incomplete.add(folder)
             ctx.gap(f"symlink skipped: app/{folder}")
             continue
-        for base, dirs, files in os.walk(directory):
+
+        def unreadable(error, folder=folder, directory=directory):
+            if isinstance(error, FileNotFoundError) and error.filename == str(
+                directory
+            ):
+                return  # An optional source directory is absent.
+            incomplete.add(folder)
+            ctx.gap(f"unreadable directory in app/{folder}")
+
+        for base, dirs, files in os.walk(directory, onerror=unreadable):
             dirs.sort()
             for entry in dirs:
                 if (Path(base) / entry).is_symlink():
+                    incomplete.add(folder)
                     ctx.gap(
                         "symlink skipped: "
                         + str((Path(base) / entry).relative_to(ctx.root))
                     )
             for name in sorted(files):
                 if name.endswith(".rb"):
-                    root = ctx.parse(
-                        (Path(base) / name).relative_to(ctx.root),
-                        collect=prism_sources
-                        if folder in ("controllers", "jobs")
-                        else None,
+                    path = (Path(base) / name).relative_to(ctx.root)
+                    collect = (
+                        prism_sources if folder in ("controllers", "jobs") else None
                     )
+                    try:
+                        root = ctx.parse(path, collect=collect)
+                    except OSError:
+                        ctx.gap(f"unreadable source: {path}")
+                        root = None
                     if root:
                         yield folder, root
+                    else:
+                        incomplete.add(folder)
 
 
 def _constant(raw, site, known):
@@ -352,12 +368,15 @@ def rails_work(root, environment="production", *, prism_sources=None):
         "expected a named Rails environment",
     )
     ctx = Evidence(root)
-    sources = list(_sources(ctx, prism_sources))
+    # Completeness must not depend on the size cap for diagnostic messages.
+    incomplete = set()
+    sources = list(_sources(ctx, prism_sources, incomplete))
     names = {owner for _, source in sources for owner, _, _ in _definitions(source)}
     jobs = {job["target"]: job for job in _jobs(ctx, sources, names)}
     return {
         "environment": environment,
         "files": sorted(ctx.files.values()),
+        "incomplete_folders": sorted(incomplete),
         "jobs": list(jobs.values()),
         "enqueues": list(_enqueues(ctx, sources, names, jobs)),
         "batches": list(_batches(ctx, environment, jobs)),

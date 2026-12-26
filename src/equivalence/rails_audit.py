@@ -140,6 +140,8 @@ class Candidates:
         self.observed = set()
         self.missing = set()
         self.files = set(report["files"])
+        if "jobs" in report.get("incomplete_folders", ()):
+            self.missing.add(("jobs",))
         for endpoint, row in report["endpoints"].items():
             if not row["route"] or not row["nodes"]:
                 continue
