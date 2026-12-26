@@ -1,4 +1,4 @@
-"""Check arithmetic, concurrency and scoring proofs against generated expressions."""
+"""Check arithmetic, concurrency, scoring and publication proofs against the implementation."""
 
 import subprocess
 import sys
@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from equivalence.accuracy import _summary
 from equivalence.model import Term, binary
+from equivalence.publication import verdict
 from equivalence.races import controls
 
 RESULT = z3.Int("unbounded_result")
@@ -226,6 +227,37 @@ def scoring_cases():
         )
 
 
+def publication_cases():
+    # Remove each step and insert every event at each boundary. Also swap
+    # publication with commit, roll back, and repeat a whole transaction.
+    valid = ("begin", "write", "commit", "publish")
+    traces = {
+        (),
+        valid,
+        valid + valid,
+        ("begin", "write", "publish", "commit"),
+        ("begin", "write", "rollback", "publish"),
+    }
+    for i in range(len(valid) + 1):
+        traces.add(valid[:i] + valid[i + 1 :])
+        for event in (*valid, "rollback"):
+            traces.add((*valid[:i], event, *valid[i:]))
+    results = {"match": "accepted", "violation": "violation", "unknown": "unknown"}
+    for trace in [None, *sorted(traces)]:
+        events = (
+            "none"
+            if trace is None
+            else "(some [" + ", ".join("." + e for e in trace) + "])"
+        )
+        for durable in (None, False, True):
+            state = "none" if durable is None else f"(some {str(durable).lower()})"
+            actual = verdict(None if trace is None else list(trace), durable)
+            yield (
+                f"example : Publication.verdict {events} {state} = "
+                f".{results[actual]} := by decide"
+            )
+
+
 def main():
     toolchain = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
     version = toolchain.removeprefix("leanprover/lean4:v")
@@ -240,6 +272,7 @@ def main():
             "Bounds.lean",
             "JointOutcome.lean",
             "Scoring.lean",
+            "Publication.lean",
         )
     ]
     operations = list(operation_cases())
@@ -248,21 +281,23 @@ def main():
     bounds = list(interval_cases())
     orders = list(control_cases())
     scores = list(scoring_cases())
-    groups = (operations, division, wrapping, bounds, orders, scores)
-    if tuple(map(len, groups)) != (11, 16, 16, 24, 2, 9):
+    publications = list(publication_cases())
+    groups = (operations, division, wrapping, bounds, orders, scores, publications)
+    if tuple(map(len, groups)) != (11, 16, 16, 24, 2, 9, 93):
         raise ValueError("Incomplete set of Lean obligations")
     cases = operations + division + wrapping + bounds
     subprocess.run(
         ["lean", "-DwarningAsError=true", "--stdin"],
         cwd=ROOT,
-        input="\n".join([*proofs, *cases, *orders, *scores]),
+        input="\n".join([*proofs, *cases, *orders, *scores, *publications]),
         encoding="utf-8",
         check=True,
     )
     print(
         f"Lean verified {len(cases)} arithmetic and predicate cases, "
         f"{len(orders)} serial control tables, the joint outcome criterion, "
-        f"scoring invariants and {len(scores)} scoring checks."
+        f"scoring invariants, {len(scores)} scoring checks and "
+        f"{len(publications)} publication checks."
     )
 
 
