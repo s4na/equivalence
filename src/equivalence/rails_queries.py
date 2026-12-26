@@ -273,7 +273,10 @@ class Relations(AssociationWrites):
         if record in self.related_records:
             # A known object may carry its own column writes. Look up
             # only the attribute read, after resolving this assignment.
-            value = self.writes.get((self.related_records[record], column))
+            related = self.related_records[record]
+            value = self.writes.get((related, column))
+            if value is None:
+                value = projected(self, related, column, node)
             return self.emit("attribute", key, node, [source, value])
         if record in self.created:
             return self.written_attribute(key, node, record, self.created[record], None)
@@ -457,7 +460,9 @@ class Relations(AssociationWrites):
             if predicates and not any(k.isdigit() for k in predicates):
                 info = self.index.model(model)
                 for name, value in predicates.items():
-                    related = None
+                    # A constructor already projected an assigned object to
+                    # its foreign key. Keep the object for subsequent reads.
+                    related = self.assigned_objects.get(value) if first_save else None
                     column = self.column_name(info, name, node)
                     if info and method not in _DIRECT_WRITES:
                         setter = info.methods.get(name + "=") or info.methods.get(
@@ -475,6 +480,11 @@ class Relations(AssociationWrites):
                     self.writes[record, column] = attribute
                     if related is not None:
                         self.assigned_objects[attribute] = related
+                        if (
+                            related in self.initializers
+                            and (related, _SAVED) not in self.writes
+                        ):
+                            self.gap("unverified autosave of associated record", node)
             else:
                 self.gap("unresolved attribute write", node)
         if method in ("ids", "pluck"):

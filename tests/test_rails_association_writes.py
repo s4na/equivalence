@@ -68,6 +68,24 @@ class AssociationWrites(unittest.TestCase):
             self.assertEqual(fields[name]["inputs"], ["code", "id"])
         self.assertIn("theme", fields["/theme"]["paths"])
 
+    def test_assigned_new_record_retains_individual_attributes_after_save(self):
+        for statement in (
+            "album = Album.create!(label: draft)",
+            "album = Album.new(label: draft); album.save!",
+        ):
+            with self.subTest(statement=statement):
+                report, fields = self.trace(
+                    f"""
+                      draft = Label.new(name: params[:artist], theme: params[:style])
+                      {statement}
+                      render json: {{ name: album.label.name, fk: album.label_id }}
+                    """,
+                    "belongs_to :label",
+                )
+                self.assertEqual(fields["/name"]["inputs"], ["artist"])
+                self.assertEqual(fields["/fk"]["inputs"], [])
+                self.assertEqual(report["result"], "unknown")
+
     def test_latest_association_key_wins_even_after_record_assignment(self):
         _, fields = self.trace(
             """
