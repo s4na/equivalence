@@ -53,14 +53,37 @@ class SnapshotCLI(unittest.TestCase):
                 ),
             }
             (root / side).write_text(json.dumps(cases))
+        labels = {
+            "commit": {"http": "match", "state": "match"},
+            "lost": {"http": "match", "state": "different"},
+            # A fixture error must withhold credit for the expected match.
+            "skew": {"http": "match", "state": "match"},
+        }
+        (root / "expected").write_text(json.dumps(labels))
         run = subprocess.run(
-            ["equiv", "flows", "--left", "left", "--right", "right", "--json", "out"],
+            [
+                "equiv",
+                "flows",
+                "--left",
+                "left",
+                "--right",
+                "right",
+                "--json",
+                "out",
+                "--expected",
+                "expected",
+            ],
             cwd=root,
+            check=False,
             text=True,
             capture_output=True,
         )
         self.assertEqual(run.returncode, 1, run.stderr)
         report = json.loads((root / "out").read_text())
+        score = report["accuracy"]["overall"]
+        self.assertEqual(
+            (score["tp"], score["tn"], score["unknown_negative"]), (1, 3, 2)
+        )
         matched, lost, skew = report["observations"]
         self.assertEqual(matched["result"], "match")
         self.assertEqual(lost["layers"]["http"]["result"], "match")
