@@ -14,7 +14,26 @@ from .model import Unsupported, require
 NATIVE = Path(__file__).resolve().with_name("native")
 
 
-def invoke(root, command):
+def test_environment():
+    return {**os.environ, "RAILS_ENV": "test", "RACK_ENV": "test"}
+
+
+def rails_environment(root, *, custom=False):
+    """Use the inspected app's bundle for automatic Rails launchers."""
+    env = test_environment()
+    root = root.resolve()
+    if not custom and (root / "Gemfile").is_file():
+        # Bundler can export both files independently. Keep version-specific
+        # selections inside this app and let Bundler infer any missing path.
+        for key in ("BUNDLE_GEMFILE", "BUNDLE_LOCKFILE"):
+            value = env.pop(key, None)
+            if value and (path := Path(value).resolve()).is_relative_to(root):
+                env[key] = str(path)
+        env.setdefault("BUNDLE_GEMFILE", str(root / "Gemfile"))
+    return env
+
+
+def invoke(root, command, *, env=None):
     try:
         result = subprocess.run(
             command,
@@ -25,12 +44,7 @@ def invoke(root, command):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             timeout=300,
-            env={
-                **os.environ,
-                "RAILS_ENV": "test",
-                "RACK_ENV": "test",
-                "GOWORK": "off",
-            },
+            env={**(env or test_environment()), "GOWORK": "off"},
         )
     except (OSError, subprocess.SubprocessError) as e:
         raise Unsupported("could not run test command") from e
@@ -57,6 +71,7 @@ def rails_run(root, paths, command=None, example=None):
         if command
         else (["bundle", "exec", "ruby"] if (root / "Gemfile").exists() else ["ruby"])
     )
+    env = rails_environment(root, custom=bool(command))
     with TemporaryDirectory(dir=tmp) as d:
         work = Path(d)
         script = work / "observe.rb"
@@ -83,9 +98,10 @@ def rails_run(root, paths, command=None, example=None):
                     "./" + str(hook.relative_to(root)),
                     example,
                 ],
+                env=env,
             )
         else:
-            invoke(root, [*cmd, str(script.relative_to(root))])
+            invoke(root, [*cmd, str(script.relative_to(root))], env=env)
         return json.loads((work / "events.json").read_text())
 
 
