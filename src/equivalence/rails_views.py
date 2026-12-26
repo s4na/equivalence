@@ -138,7 +138,7 @@ class _View:
 
         if method == "array!" and len(args) == 1 and not options and not block:
             # Known arrays carry their own dimensions into serialization.
-            value = self.ctx.expr(args[0], env)
+            value = self.ctx.iteration_source(self.ctx.expr(args[0], env), node)
             if value not in self.ctx.elements:
                 prefix += "/*"
             self.ctx.serialize(value, node, prefix)
@@ -156,6 +156,8 @@ class _View:
             self.ctx.gap("unsupported JSON options", node)
             return
         value = self.ctx.expr(args[0], env) if args else None
+        if collection:
+            value = self.ctx.iteration_source(value, node)
         if block:
             local = env.copy()
             params = children(field(block, "parameters"))
@@ -240,6 +242,7 @@ class _View:
                 else self.ctx.expr(arg, env)
             )
             if collection and arg is source:
+                value = self.ctx.iteration_source(value, arg)
                 guard = self.ctx.collection_guard(value, arg)
                 value = self.ctx.collection_item(value, arg)
             self.bind(local, key, value, arg)

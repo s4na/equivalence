@@ -693,6 +693,13 @@ class Trace(Relations):
             return parts
         return result
 
+    def iteration_source(self, source, node):
+        """Resolve a retained relation when it is consumed, before the block runs."""
+        origin = self.origins.get(source, source)
+        if origin in self.collections:
+            return self.refresh_collection(source, origin, node)
+        return source
+
     def collection_item(self, value, node):
         if value not in self.elements:
             return value
@@ -734,6 +741,8 @@ class Trace(Relations):
             "inject",
             "tap",
         ):
+            if name != "tap":
+                source = self.iteration_source(source, block)
             for i, param in enumerate(params):
                 parent = (
                     values[0]
@@ -782,7 +791,12 @@ class Trace(Relations):
             # These blocks select or order existing rows. Their return value
             # controls membership or position, not the attributes of each row.
             guard = self.emit("guard", name, block, [value])
-            return self.emit("wrapper", name, node, [source, guard])
+            result = self.emit("wrapper", name, node, [source, guard])
+            # Enumerable returns an array here. A later iteration over this
+            # snapshot must not pick up writes to the original association.
+            if self.origins.get(result) in self.collections:
+                self.origins.pop(result)
+            return result
         if name == "each":
             return source
         if name in ("map", "collect"):

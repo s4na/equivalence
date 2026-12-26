@@ -8,7 +8,7 @@ from equivalence import trace_rails
 
 
 class AssociationWrites(unittest.TestCase):
-    def trace(self, body, model):
+    def trace(self, body, model, view=None):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         files = {
             "config/routes.rb": "Rails.application.routes.draw { resources :albums }",
@@ -25,6 +25,8 @@ class AssociationWrites(unittest.TestCase):
             "app/models/track.rb": "class Track < ApplicationRecord; end",
             "app/models/slot.rb": "class Slot < ApplicationRecord; belongs_to :track; end",
         }
+        if view:
+            files["app/views/albums/update.json.jbuilder"] = view
         for path, source in files.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_text(source)
@@ -137,6 +139,45 @@ class AssociationWrites(unittest.TestCase):
         self.assertEqual(fields["/old/*"]["inputs"], ["id"])
         self.assertEqual(fields["/untouched/*"]["inputs"], ["second"])
         self.assertEqual(fields["/title"]["inputs"], ["id"])
+
+    def test_iteration_refreshes_retained_collections_but_not_snapshots(self):
+        report, fields = self.trace(
+            """
+              slots = album.slots
+              before = album.slots.all.map { |slot| slot.track_id }
+              selected = album.slots.all.select { |slot| slot.active? }
+              other = Album.find(params[:second]).slots
+              slots.insert_all([{ track_id: params[:added] }])
+              render json: { ids: slots.map { |slot| slot.track_id }, old: before,
+                             selected: selected.map { |slot| slot.track_id },
+                             other: other.map { |slot| slot.track_id } }
+            """,
+            "has_many :slots",
+        )
+        write = report["queries"][-1]
+        self.assertEqual(fields["/ids/*"]["inputs"], ["added", "id"])
+        self.assertIn(write["node"], fields["/ids/*"]["paths"]["added"])
+        self.assertEqual(fields["/old/*"]["inputs"], ["id"])
+        self.assertEqual(fields["/selected/*"]["inputs"], ["id"])
+        self.assertEqual(fields["/other/*"]["inputs"], ["second"])
+
+    def test_template_iteration_refreshes_retained_rows_and_their_guards(self):
+        _, fields = self.trace(
+            """
+              @tracks = album.tracks
+              album.slots.destroy_by(track_id: params[:dropped])
+            """,
+            "has_many :slots\nhas_many :tracks, through: :slots",
+            """
+              json.array! @tracks do |track|
+                json.code track.id
+                json.visible true
+              end
+            """,
+        )
+        self.assertIn("dropped", fields["/*/code"]["paths"])
+        self.assertIn("dropped", fields["/*/visible"]["guard_inputs"])
+        self.assertEqual(fields["/*/visible"]["inputs"], [])
 
     def test_successive_collection_changes_both_contribute_to_reread(self):
         report, fields = self.trace(
