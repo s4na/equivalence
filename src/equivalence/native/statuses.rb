@@ -2,7 +2,18 @@
 
 # Parse only the supplied strings. Never load files from the application.
 require 'json'
-require 'prism'
+
+begin
+  require 'prism'
+rescue LoadError => e
+  raise unless e.path == 'prism'
+
+  # Ruby 4.1 ships Prism as a bundled gem. Keep the offline parser on the
+  # interpreter's gem path, independent of the inspected application's bundle.
+  require 'rubygems'
+  Gem.use_paths(Gem.default_dir, [Gem.default_dir])
+  require 'prism'
+end
 
 # Inventory explicit response status arguments in controller instance methods.
 module Statuses
@@ -20,13 +31,20 @@ module Statuses
     end
   end
 
+  # Prism shipped with Ruby 3.3 called all three alternative arms consequent.
+  def alternative(node)
+    return node.subsequent if node.respond_to?(:subsequent)
+    return node.else_clause if node.respond_to?(:else_clause)
+
+    node.consequent
+  end
+
   # Visit only the values of conditional branches. Predicates and case
   # patterns do not supply the status. Keep an unknown arm as nil.
   def branches(node)
     case node
-    when Prism::IfNode then [node.statements, node.subsequent]
-    when Prism::UnlessNode then [node.statements, node.else_clause]
-    when Prism::CaseNode then [*node.conditions.map(&:statements), node.else_clause]
+    when Prism::IfNode, Prism::UnlessNode then [node.statements, alternative(node)]
+    when Prism::CaseNode then [*node.conditions.map(&:statements), alternative(node)]
     when Prism::ElseNode then [node.statements]
     when Prism::StatementsNode then [node.body.last]
     end
