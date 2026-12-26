@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 
-from . import batches
+from . import batches, races
 from .model import require
 from .runtime import observation_key
 
@@ -32,12 +32,15 @@ def changes(a, b, path=""):
 
 
 EVIDENCE = ("state", "order", "timeline", "jobs", "sources")
-ALL_LAYERS = LAYERS + EVIDENCE
+ALL_LAYERS = LAYERS + EVIDENCE + ("races",)
 
 
 def _layers(left, right, required=()):
     required = set(required)
     for record in (left, right):
+        if record.get("profile") == races.PROFILE:
+            required.add("races")
+            continue
         if "profile" in record:
             required.update(("mysql", "order", "state"))
             required.add("jobs" if record["profile"] == batches.PROFILE else "http")
@@ -294,7 +297,15 @@ def compare_case(left, right, *, required=()):
             "expected issues keyed by layer",
         )
     names = _layers(left, right, required)
-    absent = [name for name in ALL_LAYERS if name not in left and name not in right]
+    racing = any(
+        "scenario" in row or "races" in row or row.get("profile") == races.PROFILE
+        for row in (left, right)
+    )
+    absent = (
+        [k for k in required if k != "races"]
+        if racing
+        else [k for k in LAYERS + EVIDENCE if k not in left and k not in right]
+    )
 
     def unknown(reason):
         return {
@@ -303,6 +314,33 @@ def compare_case(left, right, *, required=()):
             "layers": {},
             "impact": "unknown",
             "gaps": names,
+            "not_recorded": absent,
+        }
+
+    if racing:
+        if not all(races.verified(row) for row in (left, right)):
+            return unknown("missing or inconsistent concurrency evidence")
+        if left["initial"] != right["initial"] or observation_key(
+            left["scenario"]
+        ) != observation_key(right["scenario"]):
+            return unknown("different concurrency inputs or starting data")
+        # Compare the controls and verdict. Different legal interleavings
+        # need not produce the same winner on the two applications.
+        paths = list(changes(left["serial"], right["serial"], "/serial"))
+        if left["result"] != right["result"]:
+            paths.append("/result")
+        if not paths and left["result"] == "conflict":
+            return unknown("a conflict was observed on both sides")
+        missing = [layer for layer in required if layer != "races"]
+        layers = {"races": _verdict(paths, [])}
+        for name in missing:
+            layers[name] = _verdict([], ["unavailable for concurrency trials"])
+        impact = _impact(layers, left, right)
+        return {
+            "result": "different" if paths else impact,
+            "impact": impact,
+            "layers": layers,
+            "gaps": missing,
             "not_recorded": absent,
         }
 
@@ -390,6 +428,8 @@ def compare_case(left, right, *, required=()):
 
 def _variation(base, current):
     """Describe within-app changes. This never contributes to the verdict."""
+    if "scenario" in base or (current and "scenario" in current):
+        return {"reason": "concurrency trials use their own serial controls"}
     field = "batch" if "batch" in base else "request"
     if not current or not base.get(field) or not current.get(field):
         if field == "batch":
