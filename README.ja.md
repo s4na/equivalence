@@ -322,6 +322,11 @@ equiv pixels --left reports/left.png --right reports/right.png
 
 ## 開発環境とテスト
 
+変更に関係するテストをローカルで実行し、関連するコミットはまとめてプッシュしてください。
+[CI](.github/workflows/ci.yml) はレビュー可能な PR の最新版を検証します。
+変更が日英の README、`AGENTS.md`、`PLAN.md` に限られる場合は、README の検査だけを実行します。
+マージ後の再実行はありません。全項目を手動で検証するには **Actions → CI → Run workflow** を選びます。
+
 ```sh
 python -m pip install -e '.[visual]' ruff==0.17.8
 bundle install

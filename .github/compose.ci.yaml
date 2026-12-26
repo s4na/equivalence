@@ -1,0 +1,23 @@
+# Recheck dependencies promptly during startup, keeping the regular readiness tests.
+x-startup: &startup
+  start_interval: 1s
+  start_period: 20s
+
+services:
+  mysql:
+    ports: ["127.0.0.1::3306"]
+    healthcheck: *startup
+  opensearch:
+    healthcheck: *startup
+  redis:
+    healthcheck: *startup
+  rails-indexer:
+    healthcheck: *startup
+  go-indexer:
+    healthcheck: *startup
+  rails:
+    healthcheck: *startup
+  go:
+    healthcheck: *startup
+  web:
+    healthcheck: *startup

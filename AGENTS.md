@@ -30,3 +30,13 @@ for the alternatives tested and the limits of the proposed comparison.
   part of discovery. Make network activity explicit and opt-in.
 - Test with synthetic inputs using the commands in README.md. Report unsupported
   behavior as unknown. Never count missing evidence as an equivalence proof.
+
+## Keep CI runs focused
+
+- Run the relevant checks locally first. When local verification is sufficient,
+  keep it local. Do not push individual commits just to trigger CI.
+- Keep commits focused and push them together when the change is ready for
+  review. Let the latest PR run finish and fix failures before merging.
+- Avoid rerunning the same checks on an unchanged revision or immediately
+  after merging the tested tree. Rerun only failed jobs for transient errors.
+  Use a manual run when the change still needs full CI coverage.
