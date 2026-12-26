@@ -85,6 +85,29 @@ a difference, gaps yield `unknown`. Invalid input or failed collection
 exits with code 2. Keep all artifacts private, including cache values,
 job arguments, query results and snapshots.
 
+### Check deliveries in the same case
+
+Add `--deliveries expected.json` to both `record --requests` or both
+`record --batches` commands. Omit `--variant` and `--explore`.
+Map every case name to the [expected deliveries](delivery.md), for example
+`{"counts":[]}` to require silence. Use a new output path per recording.
+
+Each case starts fresh processes and isolated receivers. Follow the
+[driver protocol](delivery.md#connect-a-driver). Send both controls once
+from the initial driver before tracing. Include a top-level `delivery`
+acknowledgement in **each** reply, including child jobs. Wait for the
+sends before replying and drain queued work with a worker. The last reply
+closes the window. Keep the driver and any worker on the same receivers.
+The recording retains fingerprints and counts. Treat all recordings as private.
+
+Add `--require-layer delivery` to `flows`. Both commands return 1 for a
+confirmed delivery violation and 2 for incomplete evidence without a known
+difference. A verified SMTP match can account for Action Mailer notifications
+only when processing and delivery counts agree with receipts for the case.
+Other effects, failures and disabled deliveries still need review. See the
+[end-to-end check](../tests/probes/receipts.py) for identical HTTP responses
+with matching, missing and late mail.
+
 ### Compare HTTP and stored rows without a SQL probe
 
 Use the `http+state` profile with an independent reader, including for SQLite.

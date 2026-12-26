@@ -27,6 +27,30 @@ include 4,096 files, 4 MiB per source, 32 MiB total and 40 examples per group.
 Even a complete inventory can miss behavior. Consult the [Rails 8.0 guides](https://guides.rubyonrails.org/v8.0/)
 and the [current guide index](https://guides.rubyonrails.org/) for the features in your app.
 
+## Identify dynamic targets
+
+After the [follow example](follow.md), use the same source tree and a new output path.
+
+```sh
+equiv rails-surface --root tests/apps/rails --dispatch reports/trial/report.json --json reports/dispatch.json
+```
+
+The small example reports zero dynamic sites. The [integration test](../tests/integration/test_dispatch.py)
+adds a call with two targets and one unused call. Use `report.json`, `rails.json`
+or a [recording](record.md) with Rails traces. Compare `dynamic_sites` with
+`dispatch.targets` for the receiver, method or constant and number of observations.
+Each site counts once, even if different inputs reached different methods.
+For an inherited method the receiver can include its defining module in
+parentheses. These labels help explain behavior. They do not have to match Go names.
+
+The probe uses Ruby TracePoint and Prism for selected calls in Ruby files,
+including `public_send`, simple `send` and `__send__` operands, `method_missing`,
+methods defined with `define_method` or `define_singleton_method`, `const_get`,
+`constantize` and `safe_constantize`. A trace needs a unique location, matching
+signal and file digest. Keep sources unchanged while loading and tracing.
+Unvisited sites, ambiguous lines, stale traces and runtime code evaluation
+leave gaps (exit 2). An observation covers only the inputs exercised.
+
 ## Observe one operation
 
 Use a disposable, trusted test app with synthetic data. Isolate its databases,
@@ -51,6 +75,7 @@ Check `complete` and `gaps`. Missing, failed, unknown or cross-thread events
 can leave the comparison `unknown`. An `external_effect` gap means the app
 reported an operation such as delivery or enqueue. Verify its outcome in
 the destination. `flows` retains differences found in other layers.
+For Action Mailer, [record receiver evidence](record.md#check-deliveries-in-the-same-case).
 
 ## Attach Rails evidence to a driver
 
