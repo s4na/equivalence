@@ -112,6 +112,7 @@ def database(directory, host_port):
         admin(
             f"GRANT SELECT ON {name}.* TO '{name}'@'%';"
             f"GRANT UPDATE(active) ON {name}.visits TO '{name}'@'%';"
+            f"GRANT UPDATE(active, confirmed) ON {name}.deliveries TO '{name}'@'%';"
             f"GRANT UPDATE(visible) ON {name}.flags TO '{name}'@'%';"
             f"GRANT UPDATE(total) ON {name}.counters TO '{name}'@'%';"
         )
@@ -173,6 +174,8 @@ def app(directory, name, host_port, service, flag=None):
     if flag:
         cmd += ["-e", f"{flag}=1"]
     if service == "rails":
+        native = HERE.parents[1] / "src/equivalence/native"
+        cmd += ["-v", f"{native}:/src/equivalence/native:ro"]
         cmd += ["-v", f"{HERE}/probe.rb:/tmp/probe.rb:ro"]
         return shlex.join([*cmd, service, "bundle", "exec", "ruby", "/tmp/probe.rb"])
     cmd += ["-v", f"{directory}/counts:/tmp/counts:ro"]
@@ -718,9 +721,82 @@ def check(directory, base, variant, shard, host_port):
         )
 
 
+def check_recovery(directory, left, right):
+    rails, left_cli = left
+    go, right_cli = right
+    spec = directory / "replay.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "batch": {"kind": "activate-pending", "args": {"group": 7}},
+                "table": "deliveries",
+                "keys": [3, 5, 8, 9, 11, 16, 20],
+                "set": {"active": 1},
+                "stop_after": 2,
+            }
+        )
+    )
+    for flag in (None, "DROP_PARTIAL_PAGE", "REPROCESS_ACTIVE", "BYPASS_CALLBACK"):
+        out = directory / f"replay-{flag}.json"
+        for cli in (left_cli, right_cli):
+            subprocess.run(
+                cli,
+                input="UPDATE deliveries SET active=0, confirmed=0;",
+                check=True,
+                text=True,
+            )
+        process = subprocess.run(
+            [
+                "equiv",
+                "batch-replay",
+                "--spec",
+                spec,
+                "--left",
+                rails("rails", flag if flag != "DROP_PARTIAL_PAGE" else None),
+                shlex.join(left_cli),
+                "--right",
+                go("go", flag if flag == "DROP_PARTIAL_PAGE" else None),
+                shlex.join(right_cli),
+                "--json",
+                out,
+            ],
+            check=False,
+        )
+        result = json.loads(out.read_text())
+        expect(result["result"], "different" if flag else "match")
+        expect(process.returncode, int(bool(flag)))
+        first = result["left"]["runs"]["interrupt"]
+        callbacks = first["rails"]["0"]["callbacks"]["events"]
+        commits = [c for c in callbacks if c.get("method") == "confirm_activation"]
+        expect(len(commits), 0 if flag == "BYPASS_CALLBACK" else 2)
+        if flag == "BYPASS_CALLBACK":
+            expect(any(path.endswith("/confirmed") for path in result["paths"]), True)
+        for side in ("left", "right"):
+            runs = result[side]["runs"]
+            expect(runs["interrupt"]["ids"], [3, 5])
+            if side == "left" and flag == "REPROCESS_ACTIVE":
+                # A duplicate delivery may leave the final rows unchanged.
+                expect(runs["replay"]["ids"], [3, 5, 8, 9, 11, 16, 20])
+                expect(runs["replay"]["state"], {})
+                continue
+            expect(runs["replay"]["ids"], [])
+            pages = runs["resume"]["jobs"][0]["result"]["pages"]
+            if side == "left":
+                expect(pages, [[8, 9], [11, 16], [20]])
+            else:
+                expect(
+                    pages,
+                    [[8, 9, 11]]
+                    if flag == "DROP_PARTIAL_PAGE"
+                    else [[8, 9, 11], [16, 20]],
+                )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--shard", choices=("requests", "mutations", "races"))
+    parser.add_argument(
+        "--shard", choices=("requests", "mutations", "races", "recovery")
+    )
     parser.add_argument(
         "--host-drivers",
         action="store_true",
@@ -734,7 +810,10 @@ def main():
         with database(directory, host_port) as base:
             if args.shard != "races":
                 with database(directory, host_port) as variant:
-                    check(directory, base, variant, args.shard, host_port)
+                    if args.shard != "recovery":
+                        check(directory, base, variant, args.shard, host_port)
+                    if args.shard in (None, "recovery"):
+                        check_recovery(directory, base, variant)
             if args.shard in (None, "races"):
                 check_races(directory, *base)
     print(f"Independent Rails and Go probes passed ({args.shard or 'all'}).")

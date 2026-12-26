@@ -19,3 +19,9 @@ CREATE TABLE flags (
   visible INT NULL
 ) ENGINE=InnoDB;
 INSERT INTO flags VALUES (1, 2);
+
+-- A sparse cursor, another group and a partial final page.
+CREATE TABLE deliveries LIKE visits;
+INSERT INTO deliveries VALUES (3, 7, 0), (4, 8, 0), (5, 7, 0), (8, 7, 0),
+  (9, 7, 0), (11, 7, 0), (16, 7, 0), (20, 7, 0);
+ALTER TABLE deliveries ADD confirmed INT NOT NULL DEFAULT 0;

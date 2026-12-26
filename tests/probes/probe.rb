@@ -5,6 +5,7 @@ require 'action_controller/railtie'
 require 'active_record'
 require 'mysql2'
 require_relative '../../src/equivalence/native/mysql/active_record'
+require_relative '../../src/equivalence/native/rails_trace'
 
 # Isolated request and job handlers for comparing count updates.
 module Probe
@@ -76,10 +77,50 @@ module Probe
     { jobs: [], result: id, token: }
   end
 
-  def self.perform(job, token, trace)
+  # Each row commits independently so an interrupted page can be resumed.
+  class Delivery < ActiveRecord::Base
+    after_update_commit :confirm_activation, if: :saved_change_to_active?
+
+    def confirm_activation
+      self.class.where(id:).update_all(confirmed: 1)
+    end
+
+    def activate!
+      if ENV['BYPASS_CALLBACK'] == '1'
+        update_columns(active: 1)
+      else
+        update!(active: 1)
+      end
+    end
+
+    def self.observe(group, stop, trace)
+      reply, rails = Equivalence::RailsTrace.capture(trace) { activate_pending(group, stop) }
+      reply.merge(rails:)
+    end
+
+    def self.activate_pending(group, stop)
+      pages = []
+      pending(group).find_in_batches(batch_size: 2) do |batch|
+        pages << []
+        batch.each do |delivery|
+          delivery.activate!
+          pages.last << delivery.id
+          return { status: 'failed', jobs: [], result: { pages: } } if stop && pages.sum(&:length) == stop
+        end
+      end
+      { status: 'completed', jobs: [], result: { pages: } }
+    end
+
+    def self.pending(group)
+      scope = where(group_id: group)
+      ENV['REPROCESS_ACTIVE'] == '1' ? scope : scope.where(active: 0)
+    end
+  end
+
+  def self.perform(job, token, trace, stop)
     case job.fetch('kind')
-    when 'increment'
-      increment(job, token)
+    when 'activate-pending' then Delivery.observe(job.dig('args', 'group'), stop, trace)
+    when 'increment' then increment(job, token)
     when 'activate'
       activate_and_enqueue(Integer(job.dig('args', 'group')), trace)
     when 'count-active'
@@ -170,7 +211,9 @@ $stdin.each_line do |line|
   spec = JSON.parse(line)
   if (job = spec['job'])
     token = spec.fetch('token')
-    reply, sql, enqueues = Equivalence::SQLTrace.capture(enqueues: true) { |trace| Probe.perform(job, token, trace) }
+    reply, sql, enqueues = Equivalence::SQLTrace.capture(enqueues: true) do |trace|
+      Probe.perform(job, token, trace, spec['stop_after'])
+    end
     puts JSON.generate({ token:, id: job.fetch('id'), status: 'completed', sql:, enqueues: }.merge(reply))
     next
   end
