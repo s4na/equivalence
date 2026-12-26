@@ -19,6 +19,7 @@ from .parallel import run_cases
 from .races import service_view
 from .rails_audit import audit_rails, source_accuracy
 from .rails_report import source_html, source_report
+from .reconcile import reconcile
 from .recording import read_json, record_cases
 from .runtime import load_observations, observations, pixels, replay
 
@@ -345,6 +346,21 @@ def main(argv=None):
     )
     trace.add_argument("--json", type=Path, required=True)
     trace.add_argument("--html", type=Path)
+    check = commands.add_parser(
+        "reconcile", help="check one Rails and Go route against saved observations"
+    )
+    check.add_argument("--rails", required=True, type=Path)
+    check.add_argument("--go", required=True, type=Path)
+    check.add_argument("--endpoint", required=True)
+    check.add_argument("--left", required=True, type=Path)
+    check.add_argument("--right", required=True, type=Path)
+    check.add_argument("--table", action="append", default=[], metavar="MODEL=TABLE")
+    check.add_argument("--transparent-block", action="append", default=[])
+    check.add_argument("--require", choices=ALL_LAYERS, action="append", default=[])
+    check.add_argument(
+        "--trials", action="store_true", help="verify paired intervention bundles"
+    )
+    check.add_argument("--json", required=True, type=Path)
     generation = commands.add_parser(
         "generate", help="generate bounded requests from typed input domains"
     )
@@ -585,6 +601,28 @@ def main(argv=None):
                 ),
             )
             return 0
+        if args.mode == "reconcile":
+            tables = {}
+            for option in args.table:
+                model, _, table = option.partition("=")
+                if not model.strip() or not table.strip() or model in tables:
+                    parser.error("provide each table once as MODEL=TABLE")
+                tables[model] = table
+            report = reconcile(
+                args.rails,
+                args.go,
+                args.endpoint,
+                read_json(args.left.read_text(encoding="utf-8")),
+                read_json(args.right.read_text(encoding="utf-8")),
+                tables=tables,
+                required=args.require,
+                trials=args.trials,
+                wrappers=args.transparent_block,
+            )
+            output(args.json, json.dumps(report, indent=2, allow_nan=False) + "\n")
+            counts = report["counts"]
+            print(json.dumps(counts, sort_keys=True))
+            return 1 if "different" in counts else 2 if "unknown" in counts else 0
         if args.mode == "generate":
             cases = generate(read_json(args.spec.read_text(encoding="utf-8")))
             output(args.out, json.dumps(cases, indent=2, allow_nan=False) + "\n")

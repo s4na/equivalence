@@ -1,0 +1,15 @@
+tests = ["test_reconcile"]
+mutations = [
+    ['source', 'boundaries', 'drop locking reads', 'if query.args.get("locks"):', 'if False:'],
+    ['source', 'boundaries', 'assume default table', 'tables.get(model) or _plural', '_plural'],
+    ['source', 'boundaries', 'lose call order', 'sites[op].append(index)', 'sites[op].append(0)'],
+    ['source', 'reconcile', 'erase numeric object keys', 'shape.append(token)', 'shape.append("*")'],
+    ['source', 'reconcile', 'attribute all statement positions', 'if f"/statements/{pos}" not in paths:', 'if False:'],
+    ['source', 'reconcile', 'admit unrelated query inputs', 'if name in site["inputs"]', 'if True'],
+    ['evidence', 'boundaries', 'believe inconsistent worker deltas', 'and not _jobs_complete(record)', 'and False'],
+    ['evidence', 'boundaries', 'miss a different statement order', 'observation_key(plan["effects"])', 'observation_key(record["order"].get("events"))'],
+    ['dispatch', 'reconcile', 'trust a conflicting start', 'and not snapshots.same_start(', 'and False and not snapshots.same_start('],
+    ['dispatch', 'reconcile', 'ignore a resolved action change', 'if matched != route or', 'if False or'],
+    ['dispatch', 'reconcile', 'lose shadowing registrations', 'if go_boundaries.ambiguous(request, overlaps):', 'if False:'],
+    ['evidence', 'reconcile', 'treat unpredicted effects as covered', '{"unmeasured", "runtime_only"}', '{"unmeasured"}'],
+]
