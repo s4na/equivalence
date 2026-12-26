@@ -1,9 +1,9 @@
 """Keep Active Record receivers, predicate values and mutations separate."""
 
 from .discovery import children, field, text
+from .rails_association_writes import AssociationWrites
 from .rails_builders import arguments, projected
 from .rails_callbacks import prepare_write
-from .rails_graph import Evidence
 from .rails_index import classify
 from .rails_params import name_of
 
@@ -77,6 +77,8 @@ _WRITES = {
     "destroy!",
     "delete",
     "delete_all",
+    "delete_by",
+    "destroy_by",
     "destroy_all",
     "insert",
     "insert_all",
@@ -97,6 +99,7 @@ _CALLBACK_EVENTS = {
     "update": _SAVE | {"update"},
     "save": _SAVE | {"create", "update"},
     "destroy": {"destroy", "commit", "rollback"},
+    "destroy_by": {"destroy", "commit", "rollback", "find", "initialize"},
     "destroy_all": {"destroy", "commit", "rollback", "find", "initialize"},
     "touch": {"touch", "commit", "rollback"},
 }
@@ -119,7 +122,7 @@ _RECORDS = (_READS - _SCALARS - {"load", "find_each"}) | {
 }
 
 
-class Relations(Evidence):
+class Relations(AssociationWrites):
     def column_name(self, info, name, node):
         seen = set()
         while info and name in info.aliases:
@@ -217,7 +220,8 @@ class Relations(Evidence):
                     and len(through) < 12
                 ):
                     parent = self.property(source, via, node, (*through, key))
-            result = self.emit("association", key, node, [parent])
+            changes = self.collection_changes(source, key)
+            result = self.emit("association", key, node, [parent, changes])
             self.types[result] = target
             scope = info.association_scopes.get(key)
             if scope is not None:
@@ -234,6 +238,10 @@ class Relations(Evidence):
                     self.gap("unresolved association scope result", scope)
                 result = self.emit("scope", key, node, [result, body])
                 self.types[result] = target
+            if key in info.collections:
+                self.collections[result] = (source, key)
+            if key in info.belongs_to and parent in self.assigned_objects:
+                self.related_records[result] = self.assigned_objects[parent]
             return result
         # Rails context objects often expose an accessor with the same
         # underscored name as a model. Record that assumption explicitly.
@@ -255,6 +263,11 @@ class Relations(Evidence):
         selected = self.writes.get((record, column))
         if selected is not None:
             return self.emit("attribute", key, node, [selected])
+        if record in self.related_records:
+            # A known object may carry its own column writes. Look up
+            # only the attribute read, after resolving this assignment.
+            value = self.writes.get((self.related_records[record], column))
+            return self.emit("attribute", key, node, [source, value])
         if record in self.created:
             return self.written_attribute(key, node, record, self.created[record], None)
         initial = projected(self, source, column, node)
@@ -281,7 +294,7 @@ class Relations(Evidence):
             if len(set(values)) == 1:
                 self.writes[key] = values[0]
             else:
-                if None in values:
+                if None in values and not column.startswith("@"):
                     values.append(self.property(record, column, node))
                 self.writes[key] = self.emit("merge", column, node, [*values, *guards])
 
@@ -338,6 +351,8 @@ class Relations(Evidence):
         self.check_callbacks(model, method, handled)
         receiver = self.relation_base(method, node, receiver, args)
         record = self.origins.get(receiver, receiver)
+        if record in self.collections and method in _READS:
+            receiver = self.refresh_collection(receiver, record, node)
         selection = self.created.get(record, receiver)
         key = self.emit(
             "query",
@@ -388,6 +403,10 @@ class Relations(Evidence):
             "update!",
         }:
             self.types[key] = model
+        if kind == "relation" and method != "unscoped" and record in self.collections:
+            self.collections[key] = self.collections[record]
+        if kind == "write":
+            self.capture_collection_write(record, key, method, model, values, node)
         if kind == "write" and record in self.ambiguous_origins:
             self.gap("ambiguous record origin for write", node)
         if kind == "write" and (method == "update_all" or method not in _ASSIGNMENTS):
@@ -401,6 +420,7 @@ class Relations(Evidence):
             if predicates and not any(k.isdigit() for k in predicates):
                 info = self.index.model(model)
                 for name, value in predicates.items():
+                    related = None
                     column = self.column_name(info, name, node)
                     if info and method not in _DIRECT_WRITES:
                         setter = info.methods.get(name + "=") or info.methods.get(
@@ -408,9 +428,16 @@ class Relations(Evidence):
                         )
                         if setter:
                             self.gap("untraced custom attribute setter", setter)
-                    self.writes[record, column] = self.written_attribute(
+                        elif column in info.belongs_to:
+                            column, value, related = self.assigned_key(
+                                info, column, value, node
+                            )
+                    attribute = self.written_attribute(
                         column, node, key, selection, value
                     )
+                    self.writes[record, column] = attribute
+                    if related is not None:
+                        self.assigned_objects[attribute] = related
             else:
                 self.gap("unresolved attribute write", node)
         if method in ("ids", "pluck"):

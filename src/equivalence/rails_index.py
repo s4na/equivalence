@@ -136,6 +136,9 @@ class _Members:
     association_scopes: dict = factory(default_factory=dict)
     association_keys: dict = factory(default_factory=dict)
     through: dict = factory(default_factory=dict)
+    belongs_to: dict = factory(default_factory=dict)
+    collections: dict = factory(default_factory=dict)
+    extensions: dict = factory(default_factory=dict)
     enums: dict = factory(default_factory=dict)
     constants: dict = factory(default_factory=dict)
 
@@ -354,7 +357,9 @@ class Index:
                         node, members.callbacks, action, method, args, keywords
                     )
                 elif not action and args:
-                    self._model_macro(members, direct, method, args, keywords)
+                    self._model_macro(
+                        members, direct, method, args, keywords, field(node, "block")
+                    )
         members.private.difference_update(own.methods)
         members.private.update(own.private)
         members.methods.update(own.methods)
@@ -489,7 +494,7 @@ class Index:
             members.conditional_callbacks.add(node.id)
 
     @staticmethod
-    def _model_macro(members, direct, method, args, keywords):
+    def _model_macro(members, direct, method, args, keywords, block):
         key = _name(args[0])
         if not key:
             return
@@ -524,6 +529,9 @@ class Index:
         elif method in _ASSOCIATIONS or method == "delegated_type":
             members.reflections.pop(key, None)
             members.associations.pop(key, None)
+            members.belongs_to.pop(key, None)
+            members.collections.pop(key, None)
+            members.extensions.pop(key, None)
             members.unresolved_associations.pop(key, None)
             if method == "delegated_type" or (
                 "polymorphic" in keywords and text(keywords["polymorphic"]) != "false"
@@ -549,6 +557,11 @@ class Index:
                 members.reflections[key] = (method, target)
                 members.associations[key] = target
                 if method == "belongs_to":
+                    members.belongs_to[key] = (
+                        _name(keywords["primary_key"])
+                        if "primary_key" in keywords
+                        else "id"
+                    )
                     owner_key = (
                         _name(keywords["foreign_key"])
                         if "foreign_key" in keywords
@@ -560,6 +573,17 @@ class Index:
                         if "primary_key" in keywords
                         else "id"
                     )
+                if method in ("has_many", "has_and_belongs_to_many"):
+                    members.collections[key] = (
+                        _name(keywords["foreign_key"])
+                        if "foreign_key" in keywords
+                        else None
+                    )
+                    members.extensions[key] = {
+                        text(field(item, "name")): item
+                        for item in children(field(block, "body"))
+                        if item.type == "method"
+                    }
                 members.association_keys[key] = owner_key
                 if "through" in keywords:
                     members.through[key] = _name(keywords["through"])

@@ -505,6 +505,25 @@ class Trace(Relations):
                 return result
         values = [self.expr(a, env) for a in args]
         info = self.index.model(self.types[source]) if source in self.types else None
+        origin = self.origins.get(source, source)
+        if origin in self.collections:
+            owner, relation = self.collections[origin]
+            owner_info = self.index.model(self.types[owner])
+            extension = owner_info.extensions[relation].get(name)
+            if extension is not None:
+                return self.invoke(name, extension, env, args, values, source)
+            if name == "proxy_association" and not args:
+                return self.emit("proxy", name, node, [origin])
+        if (
+            source is not None
+            and self.nodes[source]["kind"] == "proxy"
+            and name == "owner"
+        ):
+            proxy = self.nodes[source]["parents"][0]
+            owner, _ = self.collections[proxy]
+            value = self.emit("return", name, node, [owner])
+            self.owner_references[value] = proxy
+            return value
         if info and self.record_receiver(source):
             if name in info.methods:
                 return self.invoke(name, info.methods[name], env, args, values, source)
