@@ -33,6 +33,9 @@ raise 'Delivery assumed' if evidence[:complete] || events.any? { |e| !e[:effect]
 raise 'Missing effect gaps' unless evidence[:gaps] == %w[custom_event external_effect unknown_event]
 raise 'Unfiltered application data' if JSON.generate(evidence).include?('hidden')
 
+disabled = events_for('deliver.action_mailer', perform_deliveries: false)
+raise 'Disabled mail credited' unless disabled[:gaps] == %w[delivery_disabled external_effect]
+
 def token(value)
   events_for('service_upload.active_storage', key: value).fetch(:events).first.fetch(:fingerprint)
 end

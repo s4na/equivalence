@@ -1,0 +1,16 @@
+tests = ["test_batch_crash"]
+mutations = [
+    ['crash', 'batch_crash', 'accept foreign worker', 'or reply["pid"] != proc.pid', 'or False'],
+    ['crash', 'batch_crash', 'accept stale token', 'or reply["token"] != token', 'or False'],
+    ['crash', 'batch_crash', 'accept another job', 'or reply["id"] != job["id"]', 'or False'],
+    ['crash', 'batch_crash', 'ignore transaction boundary', 'or reply["checkpoint"] != "before_commit"', 'or False'],
+    ['crash', 'batch_crash', 'accept the wrong number of keys', 'and len(reported) == stop_after', 'and True'],
+    ['crash', 'batch_crash', 'credit duplicate work', 'and len(set(reported)) == len(reported)', 'and True'],
+    ['crash', 'batch_crash', 'credit out of scope work', 'and set(reported) <= set(expected)', 'and True'],
+    ['crash', 'batch_crash', 'accept an unrequested pending key', 'and pending in expected', 'and True'],
+    ['crash', 'batch_crash', 'include a pending row in the prefix', 'and pending not in reported', 'and True'],
+    ['crash', 'batch_crash', 'ignore the independent read before death', 'and Counter(visible) == Counter(reported)', 'and True'],
+    ['crash', 'batch_crash', 'ignore the independent read after death', 'and Counter(survived) == Counter(reported)', 'and True'],
+    ['crash', 'batch_crash', 'read only committed rows', 'reader(read_uncommitted=True)', 'reader()'],
+    ['crash', 'batch_recovery', 'skip pending write verification', 'if not errors and (', 'if False and ('],
+]

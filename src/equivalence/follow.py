@@ -131,6 +131,7 @@ def extract(records, paths, ruby=None):
         graph = Execution(ruby).build(r)
         graph["observations"] = r.get("observations") or []
         if ruby is not None or "notifications" in r or "callbacks" in r:
+            graph["dispatch"] = r.get("dispatch")
             graph["callbacks"] = r.get("callbacks")
             graph["notifications"] = r.get("notifications")
             statements = sum(e["phase"] == "mysql" for e in r["events"] or [])
@@ -157,6 +158,7 @@ def details(graph):
         "limits": graph["limits"],
         "observations": graph.get("observations", []),
         "calls": graph.get("calls", []),
+        **({"dispatch": graph["dispatch"]} if "dispatch" in graph else {}),
         **({"callbacks": graph["callbacks"]} if "callbacks" in graph else {}),
         **(
             {"notifications": graph["notifications"]}

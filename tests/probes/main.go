@@ -127,6 +127,26 @@ func activatePending(ctx context.Context, db *sql.DB, group, stop int) ([][]int,
 	}
 }
 
+func crashBeforeCommit(ctx context.Context, db *sql.DB, group int, pages [][]int, token, jobID string) {
+	ids := pending(ctx, db, group, 0)
+	if len(ids) == 0 {
+		log.Fatal("missing pending row")
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	check(err)
+	defer tx.Rollback()
+	if os.Getenv("NO_PENDING_WRITE") != "1" {
+		_, err = tx.ExecContext(ctx, "UPDATE deliveries SET active=1, confirmed=1 WHERE id=?", ids[0])
+		check(err)
+	}
+	check(json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"token": token, "id": jobID, "pid": os.Getpid(), "checkpoint": "before_commit",
+		"pages": pages, "pending": ids[0],
+	}))
+	_, _ = os.Stdin.Read(make([]byte, 1))
+	log.Fatal("expected a forced stop")
+}
+
 func routes(db *sql.DB, enqueue func(Job)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /visibility", func(w http.ResponseWriter, r *http.Request) {
@@ -237,7 +257,8 @@ func main() {
 		var spec struct {
 			Method, Path, Token string
 			Job                 *Job
-			StopAfter           int `json:"stop_after"`
+			StopAfter           int  `json:"stop_after"`
+			Crash               bool `json:"crash"`
 		}
 		check(json.Unmarshal(input.Bytes(), &spec))
 		ctx, trace := sqltrace.Capture(context.Background())
@@ -254,6 +275,9 @@ func main() {
 			switch job.Kind {
 			case "activate-pending":
 				pages, status := activatePending(ctx, db, group, spec.StopAfter)
+				if spec.Crash && status == "failed" {
+					crashBeforeCommit(ctx, db, group, pages, spec.Token, job.ID)
+				}
 				reply["result"] = map[string]any{"pages": pages}
 				reply["status"] = status
 			case "increment":

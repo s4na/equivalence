@@ -13,8 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 # Always check this checkout, even with an older wheel in the environment.
 sys.path.insert(0, str(ROOT / "src"))
 from equivalence.accuracy import _summary
+from equivalence.batch_crash import valid_cut
 from equivalence.batch_recovery import once
 from equivalence.contract_result import aggregate
+from equivalence.delivery import classify
+from equivalence.dispatch import resolved
 from equivalence.model import Term, binary
 from equivalence.publication import verdict
 from equivalence.races import controls
@@ -317,6 +320,42 @@ def recovery_cases():
                     )
 
 
+def runtime_cases():
+    for complete, unique, seen, failed in product(
+        (False, True), (False, True), range(3), range(3)
+    ):
+        answer = resolved(complete, unique, seen, failed)
+        yield (
+            f"example : ObservedDispatch.resolved {str(complete).lower()} "
+            f"{str(unique).lower()} {seen} {failed} = {str(answer).lower()} := by decide"
+        )
+    messages = [[], [0], [1], [0, 0], [0, 1], [1, 0]]
+    for expected, received, complete in product(messages, messages, (False, True)):
+        answer = classify(list(map(str, expected)), list(map(str, received)), complete)
+        label = "matched" if answer == "match" else answer
+        yield (
+            f"example : Delivery.classify ({expected} : List Nat) {received} "
+            f"{str(complete).lower()} = .{label} := by decide"
+        )
+    # A dirty key, a repeated key, changed durable rows, and a permutation.
+    for expected, stop, reported, pending in [
+        ([1, 2, 3], 2, [1, 2], 3),
+        ([1, 2, 3], 1, [1, 2], 3),
+        ([1, 2, 3], 2, [1, 2], 1),
+        ([1, 2, 3], 2, [1, 2], 4),
+        ([1, 2, 3], 2, [1, 1], 3),
+        ([1, 2, 3], 2, [1, 4], 3),
+        ([1, 2, 2], 1, [1], 2),
+        ([1, 2], 1, [1], 2),
+    ]:
+        for visible, survived in product((reported, [], [2, 1]), repeat=2):
+            valid = valid_cut(expected, stop, reported, pending, visible, survived)
+            yield (
+                f"example : Crash.validCut ({expected} : List Nat) {stop} {reported} "
+                f"{pending} {visible} {survived} = {str(valid).lower()} := by decide"
+            )
+
+
 def main():
     toolchain = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
     version = toolchain.removeprefix("leanprover/lean4:v")
@@ -335,6 +374,7 @@ def main():
             "CacheSchedule.lean",
             "Contracts.lean",
             "Recovery.lean",
+            "RuntimeEvidence.lean",
         )
     ]
     operations = list(operation_cases())
@@ -347,6 +387,7 @@ def main():
     schedules = list(schedule_cases())
     contracts = list(contract_cases())
     recoveries = list(recovery_cases())
+    runtime = list(runtime_cases())
     groups = (
         operations,
         division,
@@ -358,8 +399,9 @@ def main():
         schedules,
         contracts,
         recoveries,
+        runtime,
     )
-    if tuple(map(len, groups)) != (11, 16, 16, 24, 2, 9, 93, 96, 85, 136):
+    if tuple(map(len, groups)) != (11, 16, 16, 24, 2, 9, 93, 96, 85, 136, 180):
         raise ValueError("Incomplete set of Lean obligations")
     cases = operations + division + wrapping + bounds
     subprocess.run(
@@ -375,6 +417,7 @@ def main():
                 *schedules,
                 *contracts,
                 *recoveries,
+                *runtime,
             ]
         ),
         encoding="utf-8",
@@ -385,7 +428,8 @@ def main():
         f"{len(orders)} serial control tables, the joint outcome criterion, "
         f"scoring invariants, {len(scores)} scoring checks, "
         f"{len(publications)} publication checks, {len(schedules)} cache schedule checks, "
-        f"{len(contracts)} contract checks and {len(recoveries)} recovery checks."
+        f"{len(contracts)} contract checks, {len(recoveries)} recovery checks and "
+        f"{len(runtime)} dispatch, delivery and crash checks."
     )
 
 

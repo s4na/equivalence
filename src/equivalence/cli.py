@@ -171,7 +171,7 @@ def flow_details(rows, pair):
         parts.append(show(a.get("scenario", a.get("batch", a.get("request")))))
         if "rails" in row:
             parts.append(
-                "<details><summary>Rails callbacks and notifications</summary>"
+                "<details><summary>Rails callbacks, dynamic calls and notifications</summary>"
                 + show(row["rails"])
                 + "</details>"
             )
@@ -381,6 +381,16 @@ def main(argv=None):
     )
     surface.add_argument("--root", required=True, type=Path)
     surface.add_argument("--json", required=True, type=Path)
+    surface.add_argument(
+        "--dispatch",
+        type=Path,
+        help="reconcile dynamic sites against local execution evidence",
+    )
+    deliveries = commands.add_parser(
+        "deliveries", help="compare real HTTP and SMTP deliveries at isolated receivers"
+    )
+    for side in ("left", "right"):
+        deliveries.add_argument("--" + side, required=True, metavar="DRIVER")
     batch_sources = commands.add_parser(
         "batch-inventory",
         help="suggest Rails jobs and Go workers without executing them",
@@ -395,13 +405,13 @@ def main(argv=None):
         "batch-replay",
         help="interrupt, resume and redeliver a batch on two isolated MySQL fixtures",
     )
-    for command in (calendar, recovery):
+    for command in (calendar, recovery, deliveries):
         command.add_argument("--spec", required=True, type=Path)
     for command in (batch_sources, calendar):
         command.add_argument(
             "--batches", type=Path, help="write cases for record --batches"
         )
-    for command in (batch_sources, calendar, recovery):
+    for command in (batch_sources, calendar, recovery, deliveries):
         command.add_argument("--json", required=True, type=Path)
     for side in ("left", "right"):
         recovery.add_argument(
@@ -416,6 +426,11 @@ def main(argv=None):
         "--batches", type=Path, help="JSON object of standalone jobs with kind and args"
     )
     record.add_argument("--driver", required=True, help="line-oriented test command")
+    record.add_argument(
+        "--deliveries",
+        type=Path,
+        help="receive HTTP and SMTP and check the expected list for each case",
+    )
     record.add_argument(
         "--database", required=True, help="MySQL CLI command with -BNr and a database"
     )
@@ -569,6 +584,16 @@ def main(argv=None):
         flow_pair = None
         if args.mode == "rails-surface":
             report = rails_surface(args.root)
+            if args.dispatch:
+                from .dispatch import reconcile_dispatch
+
+                report = reconcile_dispatch(
+                    report, read_json(args.dispatch.read_text(encoding="utf-8"))
+                )
+                summary = report["dispatch"]
+                print(
+                    summary["observed"], "observed dynamic sites of", summary["total"]
+                )
             output(args.json, json.dumps(report, indent=2) + "\n")
             print(
                 len(report["surfaces"]), "feature groups,", len(report["gaps"]), "gaps"
@@ -576,7 +601,12 @@ def main(argv=None):
             return (
                 2 if report["gaps"] or report["truncated"] or not report["files"] else 0
             )
-        if args.mode in ("batch-inventory", "batch-calendar", "batch-replay"):
+        if args.mode in (
+            "batch-inventory",
+            "batch-calendar",
+            "batch-replay",
+            "deliveries",
+        ):
             if os.path.lexists(args.json) or (
                 getattr(args, "batches", None)
                 and (
@@ -608,6 +638,10 @@ def main(argv=None):
                 spec = read_json(args.spec.read_text(encoding="utf-8"))
                 if args.mode == "batch-calendar":
                     report = compare_calendar(spec)
+                elif args.mode == "deliveries":
+                    from .delivery import run_deliveries
+
+                    report = run_deliveries(spec, args.left, args.right)
                 else:
                     report = run_recovery(spec, args.left, args.right)
                 print(report["result"], report.get("reason", ""))
@@ -748,6 +782,11 @@ def main(argv=None):
             cases = read_json(
                 (args.requests or args.batches).read_text(encoding="utf-8")
             )
+            expected = None
+            if args.deliveries:
+                expected = read_json(args.deliveries.read_text(encoding="utf-8"))
+                if not isinstance(expected, dict):
+                    raise Unsupported("expected a delivery map keyed by case")
             records = record_cases(
                 cases,
                 args.driver,
@@ -764,8 +803,15 @@ def main(argv=None):
                 max_trials=args.max_trials,
                 required_paths=args.require_source,
                 standalone=args.batches is not None,
+                deliveries=expected,
             )
             output(args.out, json.dumps(records, indent=2, allow_nan=False) + "\n")
+            if args.deliveries:
+                verdicts = {row["delivery"]["result"] for row in records.values()}
+                if "different" in verdicts:
+                    return 1
+                if "unknown" in verdicts:
+                    return 2
             return 2 if any(row["issues"] for row in records.values()) else 0
         if args.mode == "follow":
             if args.out.exists():

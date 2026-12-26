@@ -119,6 +119,29 @@ module Probe
       scope = where(group_id: group)
       ENV['REPROCESS_ACTIVE'] == '1' ? scope : scope.where(active: 0)
     end
+
+    def self.crash(spec)
+      group = spec.dig('job', 'args', 'group')
+      with_connection { |db| db.unprepared_statement { park_transaction(spec, group) } }
+    end
+
+    def self.park_transaction(spec, group)
+      partial = activate_pending(group, spec.fetch('stop_after'))
+      raise 'Expected a committed prefix' unless partial[:status] == 'failed'
+
+      transaction do
+        row = where(group_id: group, active: 0).first!
+        row.activate!
+        checkpoint(spec, partial[:result][:pages], row.id)
+      end
+    end
+
+    def self.checkpoint(spec, pages, pending)
+      puts JSON.generate(token: spec.fetch('token'), id: spec.dig('job', 'id'), pid: Process.pid,
+                         checkpoint: 'before_commit', pages:, pending:)
+      $stdin.gets
+      raise 'Expected a forced stop'
+    end
   end
 
   def self.perform(job, token, trace, stop)
@@ -214,6 +237,7 @@ $stdout.sync = true
 $stdin.each_line do |line|
   spec = JSON.parse(line)
   if (job = spec['job'])
+    Probe::Delivery.crash(spec) if spec['crash'] && job['kind'] == 'activate-pending'
     token = spec.fetch('token')
     reply, sql, enqueues = Equivalence::SQLTrace.capture(enqueues: true) do |trace|
       Probe.perform(job, token, trace, spec['stop_after'])

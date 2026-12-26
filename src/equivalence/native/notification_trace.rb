@@ -136,8 +136,13 @@ module Equivalence
 
       entry[:failed] = %i[exception exception_object error].any? { |key| payload.fetch(key, nil) }
       gap('failed_event') if entry[:failed]
-      gap('async_query') if entry[:name] == 'sql.active_record' && payload.fetch(:async, false)
+      check_status(entry[:name], payload)
       fingerprint(entry, payload)
+    end
+
+    def check_status(name, payload)
+      gap('delivery_disabled') if name == 'deliver.action_mailer' && !payload.fetch(:perform_deliveries, true)
+      gap('async_query') if name == 'sql.active_record' && payload.fetch(:async, false)
     end
 
     def primitive(value)

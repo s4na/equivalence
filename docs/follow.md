@@ -95,6 +95,9 @@ jobs and other threads need separate evidence.
 
 ## Read the evidence
 
+Use the Rails [dynamic target check](rails.md#identify-dynamic-targets) to see
+which methods or constants the inputs reached and which sites still need a test.
+
 `rails.json` and `go.json` store executed nodes, locations and edges.
 `report.json` gives paths as node indices. Follow `execution[].paths` in
 the corresponding graph. The application layer counts entered functions,

@@ -25,11 +25,17 @@ without listening on a port. They check expected responses and generated
 boundary cases, then alter the price, limit, error status and error body in
 temporary copies. Each counterexample must reproduce on both request stacks.
 They also check a Ruby runtime override and an unsupported Go side effect.
+The [dispatch test](../tests/integration/test_dispatch.py) changes the source
+after capture. Separate CI jobs check [real test deliveries](delivery.md),
+including a [MySQL recording](../tests/probes/receipts.py), and
+[recovery after a forced stop](batches.md).
 
 `make mutations` runs the [route, source audit, Rails, batch, concurrency, service and arithmetic suites](../tests/mutations) on a clean
 copy, then changes one expression per run. CI requires an assertion failure
 for every listed change. A stale mutation site, crash, skip or timeout fails
-the check. These cases cover selected regressions.
+the check. These cases cover selected regressions. CI splits the sorted list
+of suites between `python scripts/check_mutations.py --shard 1` and
+`python scripts/check_mutations.py --shard 2`. The Make target runs both sets.
 
 ## Ruby and Rails compatibility
 
@@ -84,6 +90,11 @@ The CLI runs without Lean. The checks cover
 - [Batch recovery](../proofs/Recovery.lean) for faithful lists of committed keys.
   Each expected key occurs once across interruption and resumption. No other
   key occurs and replay adds nothing. CI checks the Python rule on 136 examples.
+- [Runtime evidence](../proofs/RuntimeEvidence.lean) for dynamic sites, delivery
+  counts and interrupted writes. A site requires an observation. An excess
+  receipt persists as more arrive. After a verified cut, exactly-once recovery
+  must process the pending key once on resume. CI checks the Python decisions
+  against Lean on 180 examples.
 - [Delayed cache fills](../proofs/CacheSchedule.lean) for one reader, one commit
   and one or more invalidations. A stale fill survives exactly when a cold
   reader samples before commit and fills after the last deletion. Z3 generates

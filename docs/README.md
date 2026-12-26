@@ -12,6 +12,7 @@ Run commands from the repository root. For a first look, [try the two small exam
 | Find a number that gives different answers | [Compare calculations and check the supported range](compare.md) |
 | See which inputs reach the database and the response | [List routes and trace Rails source](source.md) |
 | Check callbacks and effects outside a response | [Inspect Rails features and observe actual dispatch](rails.md) |
+| Check what arrived at a webhook or mail server | [Receive HTTP and SMTP deliveries](delivery.md) |
 | Compare background work across restarts and time zones | [Find batches, compare schedules and replay deliveries](batches.md) |
 | Find calls that the source analysis missed | [Check predictions against recordings](reconcile.md) |
 | Compare two running servers, saved responses or screenshots | [Runtime checks and exit codes](runtime.md) |

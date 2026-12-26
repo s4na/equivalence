@@ -1,0 +1,10 @@
+tests = ["test_delivery_recording"]
+mutations = [
+    ['receipts', 'recording', 'ignore pending child work', 'pending += len(children)', 'pending += 0'],
+    ['receipts', 'recording', 'forget a missing parent acknowledgement', 'sink.gap("missing operation acknowledgement")', 'pass'],
+    ['receipts', 'recording', 'accept a fabricated receipt on the parent', 'or acknowledgement.keys() != {"token", "completed"}', ''],
+    ['receipts', 'rails_evidence', 'use any receiver for a mail signal', 's.startswith("smtp:")', 'True'],
+    ['receipts', 'rails_evidence', 'ignore unmatched processing events', 'names.count("process.action_mailer") != delivered', 'False'],
+    ['receipts', 'rails_evidence', 'let a receipt erase an unrelated gap', 'notifications.get("gaps") == ["external_effect"]', 'True'],
+    ['receipts', 'rails_evidence', 'let mail erase unresolved dispatch', 'if not complete_dispatch(evidence["dispatch"]):', 'if False:'],
+]

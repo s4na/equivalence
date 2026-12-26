@@ -93,11 +93,8 @@ class MySQLSnapshot:
         self.query = query
         self.metadata = list(query(_METADATA))
         self.tables = list(_schema(self.metadata))
-        self.sql = "\n".join(
+        self._reads = "\n".join(
             [
-                "SET SESSION time_zone = '+00:00';",
-                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;",
-                "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;",
                 _METADATA,
                 *(_select(table, fields) for table, fields, _ in self.tables),
                 "COMMIT;",
@@ -105,8 +102,23 @@ class MySQLSnapshot:
             ]
         )
 
-    def __call__(self):
-        records = iter(self.query(self.sql))
+        self.sql = (
+            "SET SESSION time_zone = '+00:00';\n"
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;\n"
+            "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;\n" + self._reads
+        )
+
+    def __call__(self, *, read_uncommitted=False):
+        sql = self.sql
+        if read_uncommitted:
+            # Only for witnessing a parked writer before fault injection.
+            # Never use this view to credit a committed change.
+            sql = (
+                "SET SESSION time_zone = '+00:00';\n"
+                "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;\n"
+                "START TRANSACTION READ ONLY;\n" + self._reads
+            )
+        records = iter(self.query(sql))
         if any(next(records, None) != expected for expected in self.metadata):
             raise ValueError("schema changed or incomplete metadata")
         snapshot = {}

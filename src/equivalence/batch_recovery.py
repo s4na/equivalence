@@ -5,8 +5,10 @@ import os
 import shlex
 import subprocess
 from collections import Counter
+from functools import partial
 from secrets import token_hex
 
+from .batch_crash import interrupt, valid_cut
 from .batches import descriptor
 from .flows import changes
 from .jobs import drain
@@ -38,7 +40,8 @@ def _index(key):
 def _validate(spec):
     require(
         isinstance(spec, dict)
-        and spec.keys() == {"batch", "table", "keys", "set", "stop_after"}
+        and spec.keys() - {"crash"} == {"batch", "table", "keys", "set", "stop_after"}
+        and type(spec.get("crash", False)) is bool
         and descriptor(spec["batch"])
         and isinstance(spec["table"], str)
         and spec["table"]
@@ -138,16 +141,68 @@ def _phase(spec, kind, launch, reader, before, identity):
     }, after
 
 
-def _exercise(spec, launch, reader, start):
+def _crash_phase(spec, crash, before, identity):
+    if crash is None:
+        raise ValueError("missing process driver for crash verification")
+    reply, live, dirty, after = crash(
+        {"id": identity, **spec["batch"]}, spec["stop_after"]
+    )
+    ids = _ids(reply)
+    pending = reply["pending"]
+    if not _key(pending):
+        raise ValueError("missing pending transaction key")
+    table = spec["table"]
+    visible = delta(before, live).get(table, {})
+    state = delta(before, after)
+    survived = state.get(table, {})
+    errors = []
+    if not valid_cut(
+        spec["keys"],
+        spec["stop_after"],
+        ids,
+        pending,
+        [json.loads(key)[0] for key in visible],
+        [json.loads(key)[0] for key in survived],
+    ) or any(
+        not _satisfied(change["after"], spec["set"]) for change in survived.values()
+    ):
+        errors.append("wrong committed keys or values at crash")
+    if delta(live, after):
+        errors.append("committed state changed across driver death")
+    # A driver parked outside a transaction cannot demonstrate rollback.
+    writes = delta(live, dirty).get(table, {})
+    if not errors and (
+        writes.keys() != {_index(pending)}
+        or not _satisfied(writes[_index(pending)]["after"], spec["set"])
+    ):
+        raise ValueError("pending write not independently observed")
+    return {
+        "ids": ids,
+        "crash": {
+            "signal": "SIGKILL",
+            "pending": pending,
+            "visible": visible,
+            "writes": writes,
+        },
+        "state": state,
+        "errors": errors,
+    }, after
+
+
+def _exercise(spec, start, launch, reader, crash=None):
     current = start
     runs = {}
     identity = token_hex(16)
     errors = []
+    gap = None
     for kind in ("interrupt", "resume", "replay"):
         try:
             if fingerprint(reader()) != fingerprint(current):
                 raise ValueError("fixture changed between deliveries")
-            run, current = _phase(spec, kind, launch, reader, current, identity)
+            if kind == "interrupt" and spec.get("crash"):
+                run, current = _crash_phase(spec, crash, current, identity)
+            else:
+                run, current = _phase(spec, kind, launch, reader, current, identity)
         except (OSError, ValueError, subprocess.SubprocessError, Unsupported) as exc:
             # Retain observations made before a timeout or incomplete reply.
             reason = (
@@ -155,12 +210,22 @@ def _exercise(spec, launch, reader, start):
                 if isinstance(exc, (ValueError, Unsupported))
                 else "driver or database failure"
             )
-            return {"runs": runs, "errors": errors, "gap": f"{kind}: {reason}"}
+            gap = f"{kind}: {reason}"
+            break
         runs[kind] = run
         errors.extend(f"{kind}: {error}" for error in run["errors"])
-    ids = [run["ids"] for run in runs.values()]
-    if not once(spec["keys"], *ids):
+    # A lost replay cannot repair missing or duplicated work at resumption.
+    # With only the interrupt observed, completion is not yet required.
+    prefix = runs.get("interrupt", {}).get("ids", [])
+    if "resume" in runs:
+        replayed = runs.get("replay", {}).get("ids", [])
+        invalid = not once(spec["keys"], prefix, runs["resume"]["ids"], replayed)
+    else:
+        invalid = bool(Counter(prefix) - Counter(spec["keys"]))
+    if invalid:
         errors.append("missing, unexpected or repeated work")
+    if gap:
+        return {"runs": runs, "errors": errors, "gap": gap}
     if any(
         not _satisfied(current[spec["table"]].get(_index(key)), spec["set"])
         for key in spec["keys"]
@@ -173,6 +238,10 @@ def _effects(side):
     # Page boundaries, callback names and SQL spelling are diagnostic only.
     result = {}
     for phase, run in side["runs"].items():
+        if "crash" in run:
+            # The killed process never returned a completion or a child list.
+            result[phase] = {"state": run["state"]}
+            continue
         result[phase] = {
             "state": run["state"],
             "children": [
@@ -200,7 +269,7 @@ def compare_recovery(spec, left, right):
     report["initial"] = fingerprint(a)
     gaps = []
     for name, target, start in (("left", left, a), ("right", right, b)):
-        report[name] = _exercise(spec, *target, start)
+        report[name] = _exercise(spec, start, *target)
         if "gap" in report[name]:
             gaps.append(f"{name}: " + report[name]["gap"])
     if gaps:
@@ -232,6 +301,11 @@ def run_recovery(spec, left, right):
     def target(command, database):
         app, cli = shlex.split(command), shlex.split(database)
         require(app and cli, "expected driver and database commands")
-        return lambda: driver(app, env=env), mysql_reader(cli)
+        reader = mysql_reader(cli)
+        return (
+            partial(driver, app, env=env),
+            reader,
+            partial(interrupt, app, env, reader=reader),
+        )
 
     return compare_recovery(spec, target(*left), target(*right))
