@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 
-from . import batches, checkpoints, races
+from . import batches, checkpoints, races, snapshots
 from . import contracts as acceptance
 from .contract_result import aggregate
 from .model import require
@@ -43,7 +43,9 @@ def _layers(left, right, required=()):
         if record.get("profile") in (races.PROFILE, races.SERVICE_PROFILE):
             required.add("races")
             continue
-        if "profile" in record:
+        if record.get("profile") == snapshots.PROFILE:
+            required.update(("http", "state"))
+        elif "profile" in record:
             required.update(("mysql", "order", "state"))
             required.add("jobs" if record["profile"] == batches.PROFILE else "http")
             if record.get("projection") == "adapter":
@@ -108,6 +110,13 @@ def _complete(layer, capture):
     data = capture.get(layer)
     if not isinstance(data, dict):
         return False
+    if capture.get("profile") == snapshots.PROFILE:
+        if layer == "state":
+            return acceptance.valid_state(data) and snapshots.covers(
+                snapshots.scope(capture), data
+            )
+        if layer != "http" or not data.keys() <= {"status", "body", "headers"}:
+            return False
     if layer == "http":
         return (
             type(data.get("status")) is int
@@ -198,6 +207,8 @@ def _compare_layer(layer, left, right):
             reasons.append(f"{side}: missing or incomplete observation")
     paths = []
     if not reasons:
+        if layer == "http" and left.get("profile") == snapshots.PROFILE:
+            return snapshots.http_changes(left[layer], right[layer], changes)
         paths = list(changes(left[layer], right[layer]))
         if layer == "jobs":
             # Legacy recordings have no publication timing. Do not turn a
@@ -208,10 +219,15 @@ def _compare_layer(layer, left, right):
             if missing:
                 reasons.append("publication timing unavailable on one side")
                 paths = [p for p in paths if p not in missing]
-    elif layer == "http" and all(_complete(layer, row) for row in (left, right)):
+    elif layer == "http" and all(
+        isinstance(row.get("http"), dict) for row in (left, right)
+    ):
         # Failed execution does not erase a concrete difference in status.
-        a, b = left["http"]["status"], right["http"]["status"]
-        if 100 <= a < 600 and 100 <= b < 600 and a != b:
+        a, b = (row["http"].get("status") for row in (left, right))
+        if (
+            all(type(value) is int and 100 <= value < 600 for value in (a, b))
+            and a != b
+        ):
             paths = ["/status"]
     return paths, reasons
 
@@ -313,6 +329,27 @@ def _impact(layers, left, right):
     return "implementation"
 
 
+def _snapshot_gap(left, right):
+    if not any(row.get("profile") == snapshots.PROFILE for row in (left, right)):
+        return None
+    columns = snapshots.scope(left)
+    if (
+        not columns
+        or columns != snapshots.scope(right)
+        or left.get("selection") != right.get("selection")
+        or not all(
+            acceptance.valid_request(row.get("request")) for row in (left, right)
+        )
+    ):
+        return "missing or incompatible snapshot scope, selection or request"
+    if all(
+        "state" not in row.get("issues", {}) and _complete("state", row)
+        for row in (left, right)
+    ) and not snapshots.same_start(left["state"], right["state"]):
+        return "conflicting initial rows"
+    return None
+
+
 def compare_case(left, right, *, required=()):
     require(
         isinstance(required, (list, tuple, set))
@@ -406,8 +443,15 @@ def compare_case(left, right, *, required=()):
     ):
         return unknown("missing or different request")
     if "profile" in left or "profile" in right:
-        if not is_batch and any(
-            r.get("profile") not in ("mysql", "mysql+sources") for r in (left, right)
+        if reason := _snapshot_gap(left, right):
+            return unknown(reason)
+        if (
+            not is_batch
+            and left.get("profile") != snapshots.PROFILE
+            and any(
+                r.get("profile") not in ("mysql", "mysql+sources")
+                for r in (left, right)
+            )
         ):
             return unknown("different or unsupported capture profiles")
         if left.get("projection", "sql") != right.get("projection", "sql"):
@@ -478,6 +522,8 @@ def _variation(base, current):
         return {"reason": "missing or different initial database contents"}
     if current.get("projection") != base.get("projection"):
         return {"reason": "incompatible projections"}
+    if reason := _snapshot_gap(base, current):
+        return {"reason": reason}
     if field == "batch" and any(
         not _complete("jobs", record) or not batches.consistent(record)
         for record in (base, current)
@@ -530,9 +576,11 @@ def _publication(capture, target):
 
 def _contract_layers(record):
     profile = record.get("profile")
+    if profile == snapshots.PROFILE and not snapshots.scope(record):
+        return set()
     if (
         not _digest(record.get("initial"))
-        or profile not in ("mysql", batches.PROFILE)
+        or profile not in ("mysql", batches.PROFILE, snapshots.PROFILE)
         or record.get("projection", "sql") != "sql"
         or record.keys() & {"races", "scenario"}
     ):

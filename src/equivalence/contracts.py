@@ -1,6 +1,6 @@
 """Independent acceptance checks for labeled requests and standalone batches."""
 
-from . import batches
+from . import batches, snapshots
 from .contract_result import aggregate
 from .model import require
 from .runtime import observation_key
@@ -32,7 +32,7 @@ def _jobs(value):
     return True
 
 
-def _state(value):
+def valid_state(value):
     if not isinstance(value, dict):
         return False
     try:
@@ -57,7 +57,7 @@ _FIELDS = {
     "batch": batches.descriptor,
     "status": lambda value: type(value) is int and 100 <= value < 600,
     "body": lambda value: True,  # Any JSON value, including null.
-    "state": _state,
+    "state": valid_state,
     "jobs": _jobs,
     "publish_after_commit": lambda value: isinstance(value, str) and value.strip(),
     "no_writes": lambda value: value is True,
@@ -156,7 +156,14 @@ def inspect(record, spec, valid, changes, publication):
         status = record["http"].get("status")
         if type(status) is int and 100 <= status < 600 and status != spec["status"]:
             actual["status"] = status
-    if "state" in valid and _state(record["state"]):
+    if (
+        "state" in valid
+        and valid_state(record["state"])
+        and (
+            record.get("profile") != snapshots.PROFILE
+            or snapshots.covers(snapshots.scope(record), spec.get("state", {}))
+        )
+    ):
         actual["state"] = record["state"]
     else:
         valid.discard("state")
