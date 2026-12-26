@@ -42,7 +42,9 @@ func activate(ctx context.Context, db *sql.DB, group int, publish func()) {
 	tx, err := db.BeginTx(ctx, nil)
 	check(err)
 	statement := "UPDATE visits SET active = 1 WHERE group_id = ?"
-	if os.Getenv("SINGLETON_IN") == "1" {
+	if os.Getenv("WRONG_VALUE") == "1" {
+		statement = "UPDATE visits SET active = 0 WHERE group_id = ?"
+	} else if os.Getenv("SINGLETON_IN") == "1" {
 		statement = "UPDATE visits SET active = 1 WHERE group_id IN (?)"
 	}
 	_, err = tx.ExecContext(ctx, statement, group)
@@ -161,6 +163,14 @@ func routes(db *sql.DB, enqueue func(Job)) http.Handler {
 	mux.HandleFunc("POST /counts/{group}", func(w http.ResponseWriter, r *http.Request) {
 		group, err := strconv.Atoi(r.PathValue("group"))
 		check(err)
+		if group < 1 || group > 9 {
+			if os.Getenv("ENQUEUE_ON_REJECTION") == "1" {
+				enqueue(newJob("count-active", group))
+			}
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			check(json.NewEncoder(w).Encode(map[string]string{"error": "group"}))
+			return
+		}
 		enqueue(newJob("activate", group))
 		w.WriteHeader(http.StatusAccepted)
 		check(json.NewEncoder(w).Encode(map[string]bool{"queued": true}))

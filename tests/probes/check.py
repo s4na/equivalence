@@ -287,6 +287,61 @@ def check_casts(record, cli):
         verify(*rows)
 
 
+def check_contracts(left, right, record, write):
+    # Author these expectations from the seed data and request contract.
+    # A pair of applications making the same mistake is a poor oracle.
+    before = {"id": 2, "group_id": 7, "active": 0}
+    state = {"visits": {"[2]": {"before": before, "after": {**before, "active": 1}}}}
+    save = {"request": PUT, "status": 200, "body": {"saved": True}, "state": state}
+    reject = {
+        "request": {"method": "POST", "path": "/counts/0"},
+        "status": 422,
+        "body": {"error": "group"},
+        "state": {},
+        "jobs": [],
+        "no_writes": True,
+    }
+    root = {"kind": "activate", "args": {"group": 7}}
+    work = {
+        "state": state,
+        "jobs": [
+            {**root, "parent": None},
+            {"kind": "count-active", "args": {"group": 7}, "parent": 0},
+        ],
+        "publish_after_commit": "activate",
+    }
+    contracts = {
+        "save": save,
+        "wrong-value": save,
+        "reject": reject,
+        "unexpected-job": reject,
+        "queue": {**work, "request": POST, "status": 202, "body": {"queued": True}},
+        "batch": {**work, "batch": root},
+    }
+    pairs = []
+    for service, baseline in (("rails", left), ("go", right)):
+        cases = {key: baseline[key] for key in ("save", "queue", "batch")}
+        cases["wrong-value"] = write(service, "WRONG_VALUE")
+        cases["reject"] = record(service, reject["request"])
+        cases["unexpected-job"] = record(
+            service, reject["request"], "ENQUEUE_ON_REJECTION"
+        )
+        expect(cases["wrong-value"]["http"], cases["save"]["http"])
+        expect(cases["wrong-value"]["state"]["visits"]["[1]"]["after"]["active"], 0)
+        expect(cases["unexpected-job"]["http"], cases["reject"]["http"])
+        expect(cases["unexpected-job"]["state"], {})
+        (job,) = cases["unexpected-job"]["jobs"]["events"]
+        expect(job["kind"], "count-active")
+        pairs.append(cases)
+
+    report = flows(*pairs, contracts=contracts)
+    expect(report["counts"], {"match": len(contracts)})
+    for row in report["observations"]:
+        faulty = row["case"] in ("wrong-value", "unexpected-job")
+        for side in ("left", "right"):
+            expect(row["contract"][side]["result"], "violation" if faulty else "match")
+
+
 def check_mutations(directory, batch, reset, record, write):
     spec = {"kind": "activate", "args": {"group": 7}}
     cases = directory / "batches.json"
@@ -420,6 +475,7 @@ def check_mutations(directory, batch, reset, record, write):
     expect(gaps["unknown_rate"]["value"], 1.0)
     expect(gaps["recall"]["value"], 0.0)
     expect(gaps["false_positive_rate"]["value"], None)
+    check_contracts(left, right, record, write)
 
 
 def check_races(directory, name, cli):
@@ -539,12 +595,12 @@ def check(directory, base, variant):
     def record(service, method, flag=None, **options):
         cases = directory / "cases.json"
         cases.write_text(json.dumps({"count": method}))
-        out = batch(service, cases, flag, worker=method == POST, **options)
+        out = batch(service, cases, flag, worker=method["method"] == "POST", **options)
         return json.loads(out.read_text())["count"]
 
     def reset():
         subprocess.run(
-            cli, input="UPDATE visits SET active=0 WHERE id=2;", check=True, text=True
+            cli, input="UPDATE visits SET active=(id = 1);", check=True, text=True
         )
 
     def write(service, flag=None, method=PUT):
