@@ -39,6 +39,15 @@ class AssociationWrites(Evidence):
     def collection_changes(self, owner, name):
         return self.writes.get((self.origins.get(owner, owner), "@" + name))
 
+    def pending_column(self, info, name, value, node):
+        """Apply the same key mapping before validation as after a write."""
+        column = self.column_name(info, name, node)
+        if column in info.belongs_to and column + "=" not in info.methods:
+            column, value, related = self.assigned_key(info, column, value, node)
+            if related is not None:
+                self.assigned_objects[value] = related
+        return column, value
+
     def refresh_collection(self, receiver, record, node):
         # The caller may have saved the collection before an extension ran.
         owner, name = self.collections[record]

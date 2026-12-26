@@ -29,7 +29,7 @@ def build_record(ctx, info, method, node, receiver, args, values):
         ctx.gap("custom record initializer", node)
     columns = {}
     for key, value in attributes.items():
-        column = ctx.column_name(info, key, node)
+        column, value = ctx.pending_column(info, key, value, node)
         setter = info.methods.get(key + "=") or info.methods.get(column + "=")
         if setter:
             ctx.gap("untraced custom attribute setter", setter)
@@ -41,7 +41,7 @@ def build_record(ctx, info, method, node, receiver, args, values):
     return record
 
 
-def projected(ctx, record, column, node):
+def projected(ctx, record, column, node, alternatives=()):
     """A lookup selects a row. A constructor supplies individual column values.
 
     When branches combine both, keep the selection as a control dependency.
@@ -65,7 +65,8 @@ def projected(ctx, record, column, node):
         origin = ctx.origins.get(key, key)
         if origin in ctx.initializers:
             built = True
-            sources.append(ctx.initializers[origin].get(column))
+            initial = ctx.initializers[origin]
+            sources.extend(initial[k] for k in (column, *alternatives) if k in initial)
         elif origin in ctx.ambiguous_origins and ctx.nodes[origin]["kind"] in (
             "merge",
             "branch",
@@ -80,4 +81,7 @@ def projected(ctx, record, column, node):
     if selectors:
         ctx.gap("stored or constructed attribute", node)
         guards.append(ctx.emit("guard", "record lookup", node, selectors))
-    return ctx.emit("attribute", column, node, [*sources, *guards])
+    result = ctx.emit("attribute", column, node, [*sources, *guards])
+    if len(sources) == 1 and not selectors and sources[0] in ctx.assigned_objects:
+        ctx.assigned_objects[result] = ctx.assigned_objects[sources[0]]
+    return result

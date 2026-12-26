@@ -40,8 +40,9 @@ def apply_callbacks(ctx, info, receiver, phases, attributes):
     previous = ctx.writes
     ctx.writes = previous.copy()
     try:
-        for column, value in attributes.items():
-            ctx.writes[record, ctx.column_name(info, column, None)] = value
+        for name, value in attributes.items():
+            column, value = ctx.pending_column(info, name, value, None)
+            ctx.writes[record, column] = value
         for phase in phases:
             for _, declaration in info.model_callbacks:
                 if text(field(declaration, "method")) != phase:

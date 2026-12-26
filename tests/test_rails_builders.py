@@ -13,6 +13,7 @@ class BuilderFields(unittest.TestCase):
         files = {
             "config/routes.rb": "Rails.application.routes.draw { resources :readings }",
             "app/models/reading.rb": "class Reading < ApplicationRecord; end",
+            "app/models/zone.rb": "class Zone < ApplicationRecord; end",
             "app/models/setting.rb": f"class Setting < ApplicationRecord\n{model}\nend",
             "app/controllers/readings_controller.rb": f"""
                 class ReadingsController < ApplicationController
@@ -89,3 +90,31 @@ class BuilderFields(unittest.TestCase):
         )
         self.assertEqual(report["queries"][0]["operation"], "find_by!")
         self.assertEqual(report["outputs"][0]["inputs"], ["value"])
+
+    def test_built_associations_project_only_the_relevant_ids(self):
+        report = self.report(
+            """
+              setting = Setting.new(zone_id: params[:region], reading_ids: params[:samples], sort: params[:mode])
+              rows = Reading.where(area: setting.zone.id, id: setting.readings.ids)
+              render json: { total: rows.count }
+            """,
+            "belongs_to :zone\nhas_many :readings",
+        )
+        self.assertEqual(report["queries"][0]["receiver_inputs"], ["samples"])
+        predicates = report["queries"][1]["arguments"]
+        self.assertEqual(predicates["area"]["inputs"], ["region"])
+        self.assertEqual(predicates["id"]["inputs"], ["samples"])
+
+    def test_record_assignment_exposes_the_foreign_key_to_builders_and_callbacks(self):
+        report = self.report(
+            """
+              place = Zone.find(params[:area])
+              pending = Setting.new(zone: place, mode: params[:choice])
+              stored = Setting.create!(zone: place, mode: params[:choice])
+              render json: { pending: pending.zone_id, stored: stored.origin }
+            """,
+            "belongs_to :zone\nbefore_create { self.origin = zone_id }",
+        )
+        for output in report["outputs"]:
+            self.assertEqual(output["inputs"], ["area"])
+        self.assertEqual(len(report["outputs"]), 2)

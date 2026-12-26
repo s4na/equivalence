@@ -4,7 +4,7 @@ from .discovery import children, field, text
 from .rails_association_writes import AssociationWrites
 from .rails_builders import arguments, projected
 from .rails_callbacks import prepare_write
-from .rails_index import classify
+from .rails_index import classify, singularize
 from .rails_params import name_of
 
 _RELATION = {
@@ -203,6 +203,11 @@ class Relations(AssociationWrites):
                 self.gap("unresolved association key", node)
             column = self.column_name(info, attribute, node)
             parent = self.writes.get((record, column))
+            if parent is None and self.initializers:
+                alternatives = [key]
+                if key in info.collections:
+                    alternatives.append(singularize(key) + "_ids")
+                parent = projected(self, source, column, node, alternatives)
             if parent is None:
                 parent = source
                 if record in self.created:
