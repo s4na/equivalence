@@ -16,6 +16,7 @@ from time import monotonic
 
 from . import batches
 from .bindings import statement_bindings
+from .checkpoints import markers
 from .fixtures import explore, plan_trials
 from .flows import ALL_LAYERS, call_labels, changes
 from .jobs import drain
@@ -68,7 +69,7 @@ class Sample:
             record["jobs"] = self.jobs
             if self.job_bindings:
                 record["bindings"] = {"jobs": self.job_bindings}
-        elif "jobs" in self.raw:
+        elif "jobs" in self.raw or self.raw.get("enqueues", []) != []:
             issues.setdefault("jobs", "job execution was not observed")
             issues.setdefault("state", "pending background effects")
         http = record["http"]
@@ -392,6 +393,7 @@ class _Target:
                     self.max_jobs,
                     bindings=sample.job_bindings,
                 )
+                sample.jobs.update(markers(sample.raw))
             except ValueError as exc:
                 issues["jobs"] = str(exc)
                 issues["state"] = "missing final worker state"

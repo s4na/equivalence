@@ -136,7 +136,14 @@ def flow_details(rows, pair):
     for index, row in enumerate(rows):
         case = row["case"]
         a, b = (side.get(case, {}) for side in pair)
-        opened = "" if row["result"] == "match" else " open"
+        passed = row["result"] == "match" and (
+            "publication" not in row
+            or all(
+                row["publication"][side]["result"] == "match"
+                for side in ("left", "right")
+            )
+        )
+        opened = "" if passed else " open"
         parts.append(
             f'<details id="flow-{index}"{opened}><summary class="{row["result"]}">{escape(case)} · {row["result"]}</summary>'
         )
@@ -148,6 +155,14 @@ def flow_details(rows, pair):
             if names:
                 parts.append(f"<p>{title} · {escape(', '.join(names))}</p>")
         parts.append(show(a.get("scenario", a.get("batch", a.get("request")))))
+        if "publication" in row:
+            parts.append("<b>Publication contract</b>" + show(row["publication"]))
+        if "bindings" in a or "bindings" in b:
+            parts.append(
+                "<details><summary>SQL bind diagnostics</summary>"
+                + show({"left": a.get("bindings"), "right": b.get("bindings")})
+                + "</details>"
+            )
         if "variation" in row:
             parts.append("<b>Changes from the baseline in each application</b>")
             parts.append(show(row["variation"]))
@@ -428,6 +443,11 @@ def main(argv=None):
         cmd.add_argument("--json", type=Path)
         if mode == "flows":
             cmd.add_argument(
+                "--publish-after-commit",
+                metavar="KIND",
+                help="check one committed write transaction followed by one enqueue in this job or @request",
+            )
+            cmd.add_argument(
                 "--require-layer",
                 choices=ALL_LAYERS,
                 action="append",
@@ -705,6 +725,7 @@ def main(argv=None):
                 baseline=args.baseline,
                 required=args.require_layer,
                 requirements=requirements,
+                publish_after_commit=args.publish_after_commit,
             )
             results.extend(report["counts"])
             if args.expected:
@@ -723,6 +744,13 @@ def main(argv=None):
                     json.dumps(report["unrecorded_counts"], sort_keys=True),
                 )
             for row in report["observations"]:
+                if "publication" in row:
+                    for side in ("left", "right"):
+                        outcome = row["publication"][side]["result"]
+                        print(row["case"], side, "publication", outcome)
+                        results.append(
+                            "different" if outcome == "violation" else outcome
+                        )
                 if row["result"] != "match":
                     print(
                         row["case"], row["result"], row["impact"], row.get("reason", "")

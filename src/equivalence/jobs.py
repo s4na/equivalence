@@ -4,6 +4,7 @@ from collections import deque
 from secrets import token_hex
 
 from .bindings import statement_bindings
+from .checkpoints import markers
 from .sql import analyze
 from .state import delta
 
@@ -54,6 +55,7 @@ def drain(jobs, work, snapshot, initial, foreground, limit, *, bindings=None):
             "attempts": reply.get("attempts", 1),
             "mysql": analyze(reply.get("sql")),
             "state": delta(before, after),
+            **markers(reply),
         }
         if bindings is not None and (rows := statement_bindings(reply["sql"])):
             diagnostics[str(len(events))] = rows

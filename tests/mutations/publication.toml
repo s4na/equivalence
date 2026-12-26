@@ -1,0 +1,19 @@
+tests = ["test_publication"]
+mutations = [
+    ['contract', 'publication', 'accept a numeric durability flag', 'type(durable) is not bool', 'durable is None'],
+    ['contract', 'publication', 'trust an unsupported event', 'event not in _EVENTS', 'False'],
+    ['contract', 'publication', 'require no saved change', "        durable\n", "        True\n"],
+    ['contract', 'publication', 'allow a transaction without writes', 'len(events) >= 4', 'len(events) >= 3'],
+    ['contract', 'publication', 'accept a missing begin', 'and events[0] == "begin"', ''],
+    ['contract', 'publication', 'trust intervening operations', 'all(event == "write" for event in events[1:-2])', 'True'],
+    ['contract', 'publication', 'allow publication before commit', 'events[-2:] == ["commit", "publish"]', 'sorted(events[-2:]) == ["commit", "publish"]'],
+    ['evidence', 'checkpoints', 'ignore child identity', 'or marker["id"] != child.get("id")', ''],
+    ['evidence', 'checkpoints', 'accept reversed markers', '(positions[-1] if positions else 0)', '0'],
+    ['evidence', 'checkpoints', 'treat booleans as offsets', 'type(n) is int', 'isinstance(n, int)'],
+    ['evidence', 'checkpoints', 'ignore the child count', 'and len(values) == count', ''],
+    ['evidence', 'checkpoints', 'accept a contradictory effect log', 'if observation_key(analyze(statements)) != observation_key(mysql):', 'if False:'],
+    ['evidence', 'checkpoints', 'accept writes to another table', 'if not state.keys() <= tables:', 'if False:'],
+    ['evidence', 'checkpoints', 'include retries without separate traces', 'or job["attempts"] != 1', ''],
+    ['evidence', 'recording', 'discard publications without a worker', 'or self.raw.get("enqueues", []) != []', ''],
+    ['evidence', 'flows', 'hide a violation when a peer is missing', '= _publication(capture, publish_after_commit)', '= _publication(capture, publish_after_commit) if row["layers"] else {"result":"unknown"}'],
+]

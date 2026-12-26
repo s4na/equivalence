@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 
-from . import batches, races
+from . import batches, checkpoints, races
 from .model import require
 from .runtime import observation_key
 
@@ -130,6 +130,7 @@ def _complete(layer, capture):
             data.get("events"), list
         ):
             return False
+        parents = Counter()
         for index, job in enumerate(data["events"]):
             if not isinstance(job, dict) or "parent" not in job:
                 return False
@@ -143,11 +144,29 @@ def _complete(layer, capture):
                 and type(job.get("attempts")) is int
                 and job["attempts"] > 0
                 and isinstance(job.get("state"), dict)
+                and "projection" not in job
                 and _complete("mysql", {**job, "profile": "mysql"})
                 and isinstance(job["mysql"].get("effects"), list)
                 and (
                     ("timeline" not in capture and "timeline" not in job)
                     or _timeline_complete(job)
+                )
+            ):
+                return False
+            parents[parent] += 1
+        for index, job in enumerate(data["events"]):
+            if "enqueues" in job and not checkpoints.complete_positions(
+                job, len(job["mysql"]["statements"]), parents[index]
+            ):
+                return False
+        if "enqueues" in data:
+            mysql = capture.get("mysql")
+            if (
+                capture.get("profile") == batches.PROFILE
+                or not isinstance(mysql, dict)
+                or not isinstance(mysql.get("statements"), list)
+                or not checkpoints.complete_positions(
+                    data, len(mysql["statements"]), parents[None]
                 )
             ):
                 return False
@@ -178,6 +197,15 @@ def _compare_layer(layer, left, right):
     paths = []
     if not reasons:
         paths = list(changes(left[layer], right[layer]))
+        if layer == "jobs":
+            # Legacy recordings have no publication timing. Do not turn a
+            # difference in probe support into an application difference.
+            missing = [
+                p for p in paths if re.fullmatch(r"(?:/events/\d+)?/enqueues", p)
+            ]
+            if missing:
+                reasons.append("publication timing unavailable on one side")
+                paths = [p for p in paths if p not in missing]
     elif layer == "http" and all(_complete(layer, row) for row in (left, right)):
         # Failed execution does not erase a concrete difference in status.
         a, b = left["http"]["status"], right["http"]["status"]
@@ -465,7 +493,49 @@ def _variation(base, current):
     return {"paths": paths, "unknown": gaps}
 
 
-def flows(left, right, *, baseline=None, required=(), requirements=None):
+def _publication(capture, target):
+    # A missing peer or a different initial state prevents comparison,
+    # but cannot erase a verified violation in this execution.
+    unknown = {"result": "unknown"}
+    if (
+        not _digest(capture.get("initial"))
+        or capture.get("profile") not in ("mysql", batches.PROFILE)
+        or capture.get("projection", "sql") != "sql"
+        or capture.get("issues")
+        or capture.keys() & {"scenario", "races"}
+        or not all(
+            _complete(name, capture) for name in ("jobs", "mysql", "order", "state")
+        )
+    ):
+        return unknown
+    if capture["profile"] == batches.PROFILE:
+        if capture.keys() & {
+            "request",
+            "http",
+            "projection",
+            "sources",
+            "fixtures",
+        } or not batches.consistent(capture):
+            return unknown
+    elif (
+        "batch" in capture
+        or not isinstance(capture.get("request"), dict)
+        or not capture["request"]
+        or not _complete("http", capture)
+    ):
+        return unknown
+    return checkpoints.assess(capture, target)
+
+
+def flows(
+    left,
+    right,
+    *,
+    baseline=None,
+    required=(),
+    requirements=None,
+    publish_after_commit=None,
+):
     """Adapters supply normalized values, producer links and any coverage issues."""
     require(
         isinstance(left, dict)
@@ -498,6 +568,14 @@ def flows(left, right, *, baseline=None, required=(), requirements=None):
         needed = [*required, *requirements.get(case, ())]
         a, b = left.get(case, {}), right.get(case, {})
         row = compare_case(a, b, required=needed)
+        if publish_after_commit is not None:
+            require(
+                isinstance(publish_after_commit, str) and publish_after_commit.strip(),
+                "expected a job kind or @request",
+            )
+            row["publication"] = {"target": publish_after_commit}
+            for side, capture in (("left", a), ("right", b)):
+                row["publication"][side] = _publication(capture, publish_after_commit)
         if baseline is not None and case != baseline:
             row["variation"] = {
                 "baseline": baseline,
