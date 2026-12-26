@@ -72,6 +72,41 @@ class BuilderFields(unittest.TestCase):
         self.assertEqual(report["outputs"][0]["inputs"], ["size"])
         self.assertEqual(report["queries"][0]["arguments"]["scale"]["inputs"], ["size"])
 
+    def test_individual_store_writers_populate_the_backing_column(self):
+        for method in ("new", "create!"):
+            with self.subTest(method=method):
+                report = self.report(
+                    f"""
+                      option = Setting.{method}(unit: params[:scale], color: params[:shade],
+                                               offset: params[:bias])
+                      list = Reading.where(preferences: option.preferences)
+                      render json: {{ total: list.count }}
+                    """,
+                    "store_accessor :preferences, :unit, :color",
+                )
+                where = report["queries"][-2]
+                expected = ["scale", "shade"]
+                self.assertEqual(where["arguments"]["preferences"]["inputs"], expected)
+                self.assertEqual(report["outputs"][0]["inputs"], expected)
+
+    def test_replacing_a_store_refreshes_readers_during_and_after_callbacks(self):
+        report = self.report(
+            """
+              option = Setting.create!(prefs: { unit: params[:old] },
+                raw: params[:size], tint: params[:tint])
+              render json: { result: option.scale, unit: option.unit, values: option.prefs }
+            """,
+            """
+              store_accessor :prefs, :unit, :hue
+              before_validation { self.prefs = { unit: raw, hue: tint } }
+              before_create { self.scale = unit }
+            """,
+        )
+        fields = {o["field"]: o["inputs"] for o in report["outputs"]}
+        self.assertEqual(fields["/result"], ["size"])
+        self.assertEqual(fields["/unit"], ["size"])
+        self.assertEqual(fields["/values"], ["size", "tint"])
+
     def test_prefixed_store_access_and_unresolved_contents(self):
         report = self.report(
             """

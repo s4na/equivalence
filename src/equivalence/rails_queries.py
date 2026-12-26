@@ -485,12 +485,17 @@ class Relations(AssociationWrites):
                         column, node, key, selection, value
                     )
                     self.writes[record, column] = attribute
+                    if info and column in info.stores and value in self.fields:
+                        self.fields[attribute] = self.fields[value]
                     for reader, member in store_members(
-                        self, info, column, value, node
+                        self, info, record, column, value, node
                     ):
-                        self.writes[record, reader] = self.written_attribute(
+                        derived = self.written_attribute(
                             reader, node, key, selection, member
                         )
+                        self.writes[record, reader] = derived
+                        if member in self.fields:
+                            self.fields[derived] = self.fields[member]
                     if related is not None:
                         self.assigned_objects[attribute] = related
                         if (

@@ -51,10 +51,30 @@ def _store_member(ctx, value, member, node):
     return ctx.emit("attribute", member, node, [fields.get(member), *guards])
 
 
-def store_members(ctx, info, column, value, node):
-    if info:
-        for reader, member in info.stores.get(column, {}).items():
-            yield reader, _store_member(ctx, value, member, node)
+def store_members(ctx, info, record, column, value, node):
+    """Keep both views of a store consistent across assignments to the same row."""
+    if not info:
+        return
+    for backing, readers in info.stores.items():
+        if column == backing:
+            for reader, member in readers.items():
+                yield reader, _store_member(ctx, value, member, node)
+        elif column in readers:
+            previous = ctx.writes.get((record, backing))
+            if previous is None:
+                previous = ctx.initializers.get(record, {}).get(backing)
+            if previous is not None and previous not in ctx.fields:
+                ctx.gap("partial update of unresolved store", node)
+                yield backing, ctx.emit("unknown", backing, node, [previous, value])
+                continue
+            items = ctx.fields.get(previous, {}).copy()
+            if previous is None:
+                initial = ctx.initializers.get(record, {})
+                items.update(
+                    (k, initial[r]) for r, k in readers.items() if r in initial
+                )
+            items[readers[column]] = value
+            yield backing, ctx.mapping("store", node, items)
 
 
 def projected(ctx, record, column, node, alternatives=()):
@@ -85,6 +105,8 @@ def projected(ctx, record, column, node, alternatives=()):
             sources.extend(initial[k] for k in (column, *alternatives) if k in initial)
             info = ctx.index.model(ctx.types[origin])
             for backing, readers in info.stores.items():
+                if column == backing:
+                    sources.extend(initial[r] for r in readers if r in initial)
                 if column in readers and backing in initial:
                     if column in initial:
                         ctx.gap("overlapping store assignments", node)

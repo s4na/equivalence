@@ -34,6 +34,12 @@ def assignment(info, declaration):
     return key, expr
 
 
+def stage(ctx, info, record, column, value, node):
+    ctx.writes[record, column] = value
+    for reader, member in store_members(ctx, info, record, column, value, node):
+        ctx.writes[record, reader] = member
+
+
 def apply_callbacks(ctx, info, receiver, phases, attributes):
     """Stage candidate values before emitting the write, without modifying aliases."""
     handled = set()
@@ -45,9 +51,7 @@ def apply_callbacks(ctx, info, receiver, phases, attributes):
         for name, value in attributes.items():
             column, value = ctx.pending_column(info, name, value, None)
             supplied.setdefault(column, []).append(name)
-            ctx.writes[record, column] = value
-            for reader, member in store_members(ctx, info, column, value, None):
-                ctx.writes[record, reader] = member
+            stage(ctx, info, record, column, value, None)
         for phase in phases:
             for _, declaration in info.model_callbacks:
                 if text(field(declaration, "method")) != phase:
@@ -76,12 +80,18 @@ def apply_callbacks(ctx, info, receiver, phases, attributes):
                     result = ctx.emit("callback", key, expr, values)
                     if expr.type == "operator_assignment":
                         ctx.nodes[result]["conditional"] = True
+                    elif column in info.stores and values[-1] in ctx.fields:
+                        ctx.fields[result] = ctx.fields[values[-1]]
                     # Replaying an older alias after this assignment would
                     # undo the last callback that wrote the same column.
                     for name in supplied.pop(column, ()):
                         del attributes[name]
+                    for reader in info.stores.get(column, ()):
+                        attributes.pop(reader, None)
+                        supplied.pop(reader, None)
+                    attributes.pop(column, None)
                     attributes[column] = result
-                    ctx.writes[record, column] = result
+                    stage(ctx, info, record, column, result, expr)
                     handled.add(declaration.id)
                 finally:
                     del ctx.stack[declaration.id]
@@ -114,6 +124,6 @@ def validate(ctx, info, source, node):
             ctx.gap("untraced validation callback", decl)
     record = ctx.origins.get(source, source)
     for name, value in attributes.items():
-        ctx.writes[record, ctx.column_name(info, name, node)] = value
+        stage(ctx, info, record, ctx.column_name(info, name, node), value, node)
     ctx.gap("validation outcome not inferred", node)
     return ctx.emit("transform", "valid?", node, [source, *attributes.values()])
