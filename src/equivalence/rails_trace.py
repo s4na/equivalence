@@ -12,6 +12,7 @@ from .rails_params import name_of, options, parameters
 from .rails_presenters import reflected_name, reflection, route_arguments
 from .rails_queries import Relations
 from .rails_routes import resolve_route
+from .rails_search import search_operation
 from .rails_views import pointer, render_view
 
 
@@ -559,6 +560,9 @@ class Trace(Relations):
             return self.emit("unknown", name, node, [source, *values])
         if block:
             return self.block(node, env, name, source, values, block)
+        search = search_operation(self, node, name, source, args, values)
+        if search is not None:
+            return search
         if source in self.fields or source in self.elements:
             # Calls on containers may mutate every alias. Only replay a
             # definite clear of a literal container, never a conditional one.

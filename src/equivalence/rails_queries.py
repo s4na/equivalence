@@ -376,8 +376,7 @@ class Relations(AssociationWrites):
             else:
                 self.gap("dynamic or unsupported column update", node)
         args_by_name = {
-            name: {"node": value, "inputs": self.inputs([value])}
-            for name, value in predicates.items()
+            name: self.argument(value) for name, value in predicates.items()
         }
         kind = (
             "write"

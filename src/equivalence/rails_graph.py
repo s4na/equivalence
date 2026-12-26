@@ -24,6 +24,7 @@ class Evidence:
         self.gaps = []
         self.guards = []
         self.types = {}
+        self.search_sources = {}
         self.fields = {}
         self.literal_keys = {}
         self.elements = {}
@@ -127,6 +128,12 @@ class Evidence:
             "wrapper",
             "argument",
         ):
+            if data and all(p in self.search_sources for p in data):
+                receivers = {self.search_sources[p] for p in data}
+                if len(receivers) == 1:
+                    self.search_sources[key] = receivers.pop()
+                else:
+                    self.gap("ambiguous search receiver", node)
             types = {self.types[p] for p in data if p in self.types}
             if len(types) == 1:
                 self.types[key] = types.pop()
@@ -167,37 +174,50 @@ class Evidence:
             self.outputs.append(key)
         return key
 
-    def ancestors(self, roots, *, guards=False):
+    def ancestors(self, roots, *, guards=False, skip=()):
         pending = list(roots)
         seen = set()
         while pending:
             key = pending.pop()
-            if key is not None and key not in seen:
+            if key is not None and key not in seen and key not in skip:
                 seen.add(key)
                 pending.extend(self.nodes[key]["parents"])
                 if guards:
                     pending.extend(self.nodes[key].get("guards", ()))
         return sorted(seen)
 
-    def inputs(self, roots, *, guards=False):
+    def input_names(self, ids):
         return sorted(
-            {
-                self.nodes[k]["label"]
-                for k in self.ancestors(roots, guards=guards)
-                if self.nodes[k]["kind"] == "input"
-            }
+            {self.nodes[k]["label"] for k in ids if self.nodes[k]["kind"] == "input"}
         )
+
+    def inputs(self, roots, *, guards=False):
+        return self.input_names(self.ancestors(roots, guards=guards))
+
+    def argument(self, value):
+        ids = self.ancestors([value])
+        result = {"node": value, "inputs": self.input_names(ids)}
+        # Exclude conditions around the whole call, even if inherited by
+        # a nested conditional that chooses this particular argument.
+        controls = {g for k in ids for g in self.nodes[k].get("guards", ())}
+        guarded = self.input_names(
+            self.ancestors(controls, guards=True, skip=set(self.guards))
+        )
+        if guarded:
+            result["guard_inputs"] = guarded
+        return result
 
     def paths(self, output):
         """Show one short data path per input that passed through a DB call.
 
-        Track the two states separately: a direct echo should neither prove a
-        query dependency nor hide a longer path through a query. For a write,
-        follow only the selected attribute and receiver, never sibling values.
+        Keep distinct states for a direct echo, a database operation, and
+        full-text search. A shorter exact lookup can otherwise hide a
+        search driven by the same input. Writes follow only one column.
         """
-        queue = deque([(output, False, ())])
+        queue = deque([(output, None, ())])
         seen = set()
         found = {}
+        search_paths = {}
         while queue:
             key, via_query, suffix = queue.popleft()
             if (key, via_query) in seen:
@@ -208,28 +228,41 @@ class Evidence:
             if len(path) > 128 or not self.path_budget:
                 self.gap("input path limit exceeded")
                 break
-            if node["kind"] == "input" and via_query and node["label"] not in found:
-                found[node["label"]] = list(path)
-                self.path_budget -= 1
+            if node["kind"] == "input" and via_query:
+                name = node["label"]
+                if name not in found:
+                    found[name] = list(path)
+                    self.path_budget -= 1
+                if via_query == "search" and name not in search_paths:
+                    search_paths[name] = list(path)
+                    if search_paths[name] != found[name]:
+                        self.path_budget -= 1
             if "write" in node:
                 path = (node["write"], *path)
-                via_query = True
+                via_query = via_query or "query"
+            if node["kind"] == "query":
+                if key in self.search_sources and node["label"] == "search":
+                    via_query = "search"
+                else:
+                    via_query = via_query or "query"
             for parent in node["parents"]:
-                queue.append((parent, via_query or node["kind"] == "query", path))
-        return found
+                queue.append((parent, via_query, path))
+        return found, {k: v for k, v in search_paths.items() if v != found[k]}
 
     def summary(self, route):
         outputs = []
         for key in self.outputs:
             ids = self.ancestors([key])
             controls = {g for k in ids for g in self.nodes[k].get("guards", ())}
+            paths, extra = self.paths(key)
             outputs.append(
                 {
                     "node": key,
                     "field": self.nodes[key]["label"],
                     "inputs": self.inputs([key]),
                     "guard_inputs": self.inputs(controls, guards=True),
-                    "paths": self.paths(key),
+                    "paths": paths,
+                    **({"search_paths": extra} if extra else {}),
                     "queries": sorted(
                         {k for k in ids if self.nodes[k]["kind"] == "query"}
                         | {
