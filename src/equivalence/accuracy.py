@@ -28,6 +28,7 @@ def _summary(counts):
         "unknown_negative": negative,
         "precision": _rate(tp, tp + fp),
         "recall": _rate(tp, tp + fn + positive),
+        "false_positive_rate": _rate(fp, fp + tn),
         "unknown_rate": _rate(positive + negative, counts.total()),
     }
 
