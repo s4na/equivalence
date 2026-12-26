@@ -291,18 +291,32 @@ def resolve_route(root: Path, endpoint: str, wrappers=()):
         url, action = min(matches, key=lambda pair: pair[0].count(":"))
         candidates.append((call, scopes, method, url, action))
     require(candidates, "no supported route for this endpoint")
-    # Nested collection paths register before the standard member routes
-    # of the enclosing resource. Accept an earlier, strictly narrower path
-    # while refusing duplicate patterns and shadowed static declarations.
+    # Rails yields a resource's block before registering its standard actions.
+    # Ordering by the end of a declaration preserves this nested precedence.
     first = min(candidates, key=lambda candidate: candidate[0].end_byte)
+    route = _resolve(*first)
     for other in candidates:
         if other is first:
+            continue
+        # Journey uses registration order, even if a later path is more
+        # specific. For a concrete literal and ordinary required captures,
+        # the first route wins. Do not infer precedence for formats, globs,
+        # controller substitutions or overlapping sets of dynamic segments.
+        if (
+            len(candidates) == 2
+            and other[3] == path
+            and re.fullmatch(r"(?:/[\w-]+)+", path)
+            and re.fullmatch(r"(?:/:?[\w-]+)+", first[3])
+            and route["params"]
+            and not {"controller", "action", "format"}.intersection(route["params"])
+        ):
+            later = _resolve(*other)
+            route["shadowed_literal_line"] = later["line"]
             continue
         require(
             _match(other[3], first[3]) and not _match(first[3], other[3]),
             "ambiguous Rails route",
         )
-    route = _resolve(*first)
     # Keep the candidate for inspection even when we cannot prove priority.
     for call in unsupported:
         if call.end_byte < first[0].end_byte and _may_shadow(call, method, path):

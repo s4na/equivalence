@@ -1,5 +1,5 @@
 # Perturb one declaration rule at a time on synthetic route sets.
-tests = ["test_inventory"]
+tests = ["test_inventory", "test_rails_routes"]
 mutations = [
     ['go', 'inventory', 'ignore a later loop exit', 'for stmt in body:', 'for stmt in body[:body.index(statement) + 1]:'],
     ['go', 'inventory', 'ignore field receivers', 'while receiver is not None and receiver.type == "selector_expression":', 'while False:'],
@@ -22,4 +22,8 @@ mutations = [
     ['rails', 'rails_routes', 'admit a missing prefix', 'or not value.startswith(prefix)', 'or False'],
     ['rails', 'rails_routes', 'admit an empty prefixed value', 'or value == prefix', 'or False'],
     ['rails', 'rails_routes', 'assume all defaults get overwritten', 'path_defaults <= params.keys()', 'True'],
+    ['rails', 'rails_routes', 'prefer the shadowed literal over the first matching capture', 'later = _resolve(*other)', 'route = later = _resolve(*other)'],
+    ['rails', 'rails_routes', 'admit an extra competing declaration', 'len(candidates) == 2', 'len(candidates) >= 2'],
+    ['rails', 'rails_routes', 'accept duplicate literal declarations', 'and route["params"]', 'and True'],
+    ['rails', 'rails_routes', 'allow reserved dispatch captures', 'and not {"controller", "action", "format"}.intersection(route["params"])', 'and True'],
 ]
