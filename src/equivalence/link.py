@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .execute import rails_environment
 from .model import Unsupported
 
 
@@ -56,12 +57,7 @@ def resolve(root, sources, *, sites=False):
 
 def verify_rails(root, entries):
     """Boot the explicitly trusted test application once for the selected routes."""
-    command = [
-        "ruby",
-        "-r",
-        "./config/environment",
-        str(Path(__file__).with_name("inspect_rails.rb").resolve()),
-    ]
+    command = ["ruby", str(Path(__file__).with_name("inspect_rails.rb").resolve())]
     if (root / "Gemfile").exists():
         command = ["bundle", "exec", *command]
     try:
@@ -70,7 +66,7 @@ def verify_rails(root, entries):
             cwd=root,
             input=json.dumps(entries),
             text=True,
-            env={**os.environ, "RAILS_ENV": "test", "RACK_ENV": "test"},
+            env=rails_environment(root),
             capture_output=True,
             check=True,
             timeout=120,

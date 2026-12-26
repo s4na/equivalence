@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 # Run only on explicit request, after static analysis, inside a trusted test app.
+# Ruby 4.1 may process command-line requires before Bundler's RUBYOPT setup.
+require File.expand_path('config/environment', Dir.pwd)
 require 'json'
 
 # Resolve ordinary actions and singleton helpers through the loaded Ruby VM.

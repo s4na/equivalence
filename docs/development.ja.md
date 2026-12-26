@@ -18,7 +18,7 @@ make mutations
 bundle exec make integration
 ```
 
-CI では Python 3.11、Go 1.26、Ruby 4.0 を使います。actionlint を実行できるように、Go が実行ファイルをインストールするディレクトリを `PATH` に追加してください。
+CI の主要なジョブでは Python 3.11、Go 1.26、Ruby 4.0 を使います。actionlint を実行できるように、Go が実行ファイルをインストールするディレクトリを `PATH` に追加してください。
 
 結合テストでは、Rack と Go の ServeMux をそれぞれプロセス内で実行します。ポートを開いてリクエストを待ち受けることはありません。期待したレスポンスと自動生成した境界値のケースを確認し、一時コピーで価格、上限値、エラー時のステータスと本文を変更します。差が出る入力例はすべて、Rails と Go の実際のリクエスト処理でも差を再現できる必要があります。Ruby で実行時にメソッドを上書きした場合と、Go で未対応の副作用がある場合も検証します。
 
@@ -26,6 +26,26 @@ CI では Python 3.11、Go 1.26、Ruby 4.0 を使います。actionlint を実�
 続いて式を1か所ずつ変更し、それぞれの変更をテストのアサーションで検出できるか確認します。
 変更箇所が見つからない場合や、テストの異常終了、スキップ、タイムアウトが起きた場合も CI は失敗します。
 対象は一覧に登録した変更です。
+
+## Ruby と Rails の互換性
+
+CI では[保守対象の Ruby](https://www.ruby-lang.org/en/downloads/branches/) 3.3、3.4、4.0、4.1 のそれぞれで、
+[セキュリティ修正を受けられる Rails](https://rubyonrails.org/maintenance) の
+[8.0.5.2](../gemfiles/rails_8_0.gemfile) と [8.1.4.1](../gemfiles/rails_8_1.gemfile) を検証します。
+Python パッケージをインストールしたら、使う Ruby を `PATH` で選び、Bundler 4.0.20 でリポジトリのルートから実行してください。
+
+```sh
+make ruby-compat
+```
+
+Prism でオフラインの構文解析を確認し、テスト用にバージョンを固定した2組の gem をインストールします。
+それぞれで Rails にリクエストを送り、メモリ上の SQLite を使って、パスとクエリの優先順位、値の変換、SQL に渡す値、
+保存と取り消し、処理を途中で止めた場合の応答、JSON の内容を確認します。
+Rails 8.1 の環境から 8.0 のアプリを起動し、リクエストの実行とルートの確認ができることも検証します。
+Rails 8.0 は JSON の生成時に `json` 3 系で廃止されたオプションを使うため、8.0 のテスト環境だけ 2 系に固定しています。
+MySQL、Redis、OpenSearch は別の[ストアデモ](../demo/README.ja.md)で Ruby 4.0 と Rails 8.1 を使って検証します。
+
+## 証明
 
 [lean-toolchain](../lean-toolchain) に指定した Lean 4.22.0 を `PATH` に追加すると、
 `make lean` で [実装が生成する式](../scripts/check_lean.py) を CI と同じ方法で検証できます。
@@ -45,6 +65,8 @@ CLI の利用に Lean は不要です。検証範囲は次のとおりです。
   独立したモデルは Quint 0.35.1 で `quint test proofs/CacheSchedules.qnt --backend=typescript` を実行して検証できます。
 
 証明は観測結果が正しくそろっていることを前提にします。構文解析、ドライバーの動作、実際の実行順、アプリ全体の等価性は対象外です。
+
+## 変更を公開するとき
 
 README や手順書を変更したら、日英の両方を同じ PR で更新します。
 `make lint-readmes BASE=origin/main` で、同時更新、言語切り替え、コマンド例、リポジトリ内のリンクを検査します。

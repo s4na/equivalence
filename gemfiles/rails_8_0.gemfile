@@ -1,0 +1,9 @@
+# frozen_string_literal: true
+
+source 'https://rubygems.org'
+
+gem 'activerecord', '8.0.5.2'
+# The Rails 8.0 JSON encoder passes quirks_mode, removed in json 3.
+gem 'json', '~> 2.0'
+gem 'railties', '8.0.5.2'
+gem 'sqlite3', '~> 2.8'

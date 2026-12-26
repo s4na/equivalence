@@ -33,8 +33,8 @@ Rails では `nested` ブロック内の `scope` で指定したパスに変数�
 ## Rails のソースから検出できた項目を測る
 
 `audit-rails` はアプリを起動せず、手元のファイルを読みます。
-Ruby の Prism と Psych を使い、明示した応答ステータス、ジョブ内の引数や括弧を省いた呼び出し、
-`config/recurring.yml` の構文を調べます。Ruby 4 で動作を確認しています。
+[Ruby の Prism と Psych](development.ja.md#ruby-と-rails-の互換性) を使い、明示した応答ステータス、ジョブ内の引数や括弧を省いた呼び出し、
+`config/recurring.yml` の構文を調べます。
 テンプレートは実行しません。対象環境は既定で `production` です。`--environment` で変更できます。
 JSON 応答も追う場合は、対象ごとに `--endpoint` を指定します。候補の一覧だけなら `--expected` は不要です。
 

@@ -13,7 +13,7 @@
 
 先に各アプリのテストに必要な依存関係をインストールします。
 付属のサンプルを試す場合は、このリポジトリの Gemfile にある gem と、
-新しいバージョンの Go ツールチェーンを使います。CI では Go 1.26 と Ruby 4 を使っています。
+新しいバージョンの Go ツールチェーンを使います。CI ではこの例を Go 1.26 と Ruby 4.0 で確認します。
 
 ```sh
 bundle install
@@ -52,7 +52,11 @@ GET でもデータを書き込んだり外部サービスを呼び出したり�
   パスのテンプレートを渡せます。`--value` を指定するたびに、パス内のプレースホルダーをすべて同じ値で置き換えます。
   既定値は 1 です。重複を除いて最大32件を指定順に実行します。
 - **Rails**　テストモードで `config/environment.rb` を読み込みます。
-  起動コマンドは `--rails-command 'bundle exec ruby'` で変更できます。
+  [対応する Ruby](development.ja.md#ruby-と-rails-の互換性) を `PATH` で選んでください。
+  アプリに Gemfile があると、既定の起動コマンドと `compare --verify-rails` はそのファイルを使い、
+  アプリの外を指す `BUNDLE_GEMFILE` と `BUNDLE_LOCKFILE` を無視します。
+  アプリ内の別のファイルを選ぶには絶対パスを指定します。
+  `--rails-command 'bundle exec ruby'` などで起動コマンドを指定した場合や、アプリに Gemfile がない場合は、起動元の設定を引き継ぎます。
   既存のフィクスチャを使うには `--rails-example spec/requests/items_spec.rb:15` を指定します。
   指定した RSpec のテストで、他の `after` フックより先に実行するフックからリクエストを送ります。
   この場合、既定の起動コマンドは `bundle exec rspec` です。

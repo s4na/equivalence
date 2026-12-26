@@ -41,7 +41,7 @@ jobs:
           go-version: '1.26'
           cache: false
       - &ruby
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        uses: &setup-ruby ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: '4.0'
       - name: Install test and lint tools
@@ -74,6 +74,29 @@ jobs:
           python -m pip install '.[visual,services]'
           wait "$gems"
       - run: bundle exec make integration
+
+  ruby-compatibility:
+    if: *ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.3', '3.4', '4.0', '4.1']
+    steps:
+      - *checkout
+      - *python
+      - uses: *setup-ruby
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler: '4.0.20'
+      - run: python -m pip install .
+      - name: Check parsing and both Rails bundles on the selected Ruby
+        env:
+          RUBY_SERIES: ${{ matrix.ruby }}
+          BUNDLE_JOBS: '4'
+          BUNDLE_PATH__SYSTEM: 'true'
+        run: make ruby-compat
 
   mutations:
     if: *ready
