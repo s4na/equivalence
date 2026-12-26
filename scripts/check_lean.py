@@ -1,9 +1,10 @@
-"""Check arithmetic, concurrency, scoring and publication proofs against the implementation."""
+"""Cross-check the implementation against the Lean proofs."""
 
 import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 
 import z3
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Always check this checkout, even with an older wheel in the environment.
 sys.path.insert(0, str(ROOT / "src"))
 from equivalence.accuracy import _summary
+from equivalence.contract_result import aggregate
 from equivalence.model import Term, binary
 from equivalence.publication import verdict
 from equivalence.races import controls
@@ -258,6 +260,17 @@ def publication_cases():
             )
 
 
+def contract_cases():
+    # Include an unrecognized outcome and every ordering through three checks.
+    outcomes = ("match", "unknown", "violation", "unsupported")
+    results = {"match": "accepted", "violation": "violation", "unknown": "unknown"}
+    for size in range(4):
+        for checks in product(outcomes, repeat=size):
+            values = ", ".join(f'"{check}"' for check in checks)
+            actual = aggregate(list(checks))
+            yield f"example : Contracts.aggregate [{values}] = .{results[actual]} := by decide"
+
+
 def main():
     toolchain = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
     version = toolchain.removeprefix("leanprover/lean4:v")
@@ -273,6 +286,7 @@ def main():
             "JointOutcome.lean",
             "Scoring.lean",
             "Publication.lean",
+            "Contracts.lean",
         )
     ]
     operations = list(operation_cases())
@@ -282,22 +296,32 @@ def main():
     orders = list(control_cases())
     scores = list(scoring_cases())
     publications = list(publication_cases())
-    groups = (operations, division, wrapping, bounds, orders, scores, publications)
-    if tuple(map(len, groups)) != (11, 16, 16, 24, 2, 9, 93):
+    contracts = list(contract_cases())
+    groups = (
+        operations,
+        division,
+        wrapping,
+        bounds,
+        orders,
+        scores,
+        publications,
+        contracts,
+    )
+    if tuple(map(len, groups)) != (11, 16, 16, 24, 2, 9, 93, 85):
         raise ValueError("Incomplete set of Lean obligations")
     cases = operations + division + wrapping + bounds
     subprocess.run(
         ["lean", "-DwarningAsError=true", "--stdin"],
         cwd=ROOT,
-        input="\n".join([*proofs, *cases, *orders, *scores, *publications]),
+        input="\n".join([*proofs, *cases, *orders, *scores, *publications, *contracts]),
         encoding="utf-8",
         check=True,
     )
     print(
         f"Lean verified {len(cases)} arithmetic and predicate cases, "
         f"{len(orders)} serial control tables, the joint outcome criterion, "
-        f"scoring invariants, {len(scores)} scoring checks and "
-        f"{len(publications)} publication checks."
+        f"scoring invariants, {len(scores)} scoring checks, "
+        f"{len(publications)} publication checks and {len(contracts)} contract checks."
     )
 
 
