@@ -1,0 +1,19 @@
+# Scope, target and location mistakes in the static Rails work inventory.
+tests = ["test_rails_work"]
+mutations = [
+    ['job', 'rails_work', 'trust every class with a perform method', 'name not in bases or len(methods) != 1', 'len(methods) != 1'],
+    ['job', 'rails_work', 'miss inherited jobs', 'item[0] in bases', 'item[0] == "ActiveJob::Base"'],
+    ['job', 'rails_work', 'attribute nested methods to perform', '("method", "singleton_method", "class", "module")', '("singleton_method", "class", "module")'],
+    ['enqueue', 'rails_work', 'prefer top-level names', 'for prefix in reversed(candidates):', 'for prefix in ():'],
+    ['enqueue', 'rails_work', 'treat synchronous work as queued', 'method == "perform_later"', 'method in ("perform_later", "perform_now")'],
+    ['enqueue', 'rails_work', 'miss jobs with queue options', 'text(field(receiver, "method")) == "set"', 'False'],
+    ['enqueue', 'rails_work', 'mistake unrelated bulk APIs for Active Job', '_constant(text(receiver), call, names) == "ActiveJob"', 'True'],
+    ['enqueue', 'rails_work', 'lose mapped constructor sites', 'in ("map", "collect")', 'in ("collect",)'],
+    ['enqueue', 'rails_work', 'trust arbitrary constructor results', 'if not all(text(field(arg, "method")) == "new" for arg in args):', 'if False:'],
+    ['schedule', 'rails_work', 'accept duplicate fields', '|| out.key?(key.value)', ''],
+    ['schedule', 'rails_work', 'load production for all environments', 'envs.fetch(ARGV.fetch(0))', 'envs.fetch("production")'],
+    ['schedule', 'rails_work', 'assume ERB branches always execute', 'guarded.add(i + 1)', 'pass'],
+    ['schedule', 'rails_work', 'accept unscheduled tasks', 'task.get("schedule", (None, None))', 'task.get("schedule", (None, "weekly"))'],
+    ['schedule', 'rails_work', 'ignore additional command statements', 'len(statements) != 1', 'len(statements) < 1'],
+    ['schedule', 'rails_work', 'drop command method locations', 'if member and member[0] == "method":', 'if False:'],
+]
