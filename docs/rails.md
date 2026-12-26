@@ -51,7 +51,9 @@ signal and file digest. When Ruby reports a relative file name, the probe
 uses the absolute path from the loaded frame. If it cannot verify that path,
 the site stays unresolved. Keep sources unchanged while loading and tracing.
 Unvisited sites, ambiguous lines, stale traces and runtime code evaluation
-leave gaps (exit 2). A dynamic site seen on a different thread or fiber
+leave gaps (exit 2). Ruby overrides of `public_send` and `const_get` also
+leave gaps because the override can redirect the call.
+A dynamic site seen on a different thread or fiber
 also leaves the trace incomplete. Wait for all work to finish inside the
 capture. An observation covers only the inputs exercised.
 

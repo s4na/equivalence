@@ -8,6 +8,14 @@ DISPATCH_SAMPLE = <<~RUBY
   module GreenPrice
     def pick = :green
   end
+  class CustomPrice
+    def public_send(*) = :custom
+    def self.const_get(*) = Integer
+  end
+  class AliasedPrice
+    def redirect(*) = :custom
+    alias public_send redirect
+  end
   class DispatchExample
     def to_str = "actual"
     def actual = :ok
@@ -22,6 +30,9 @@ DISPATCH_SAMPLE = <<~RUBY
 
     def select_price(object)
       object.public_send(:pick)
+    end
+    def select_type(namespace)
+      namespace.const_get(:String)
     end
 
     define_method(:pick) { |*| :chosen }
@@ -92,6 +103,28 @@ def check_relative_load(root)
   check_receivers(evidence, ['Object (BluePrice)', 'Object (GreenPrice)'])
 end
 
+def check_override(root, example, receiver)
+  result, evidence = Equivalence::DispatchTrace.capture(root:) do
+    example.select_price(Object.new.extend(BluePrice))
+    example.select_price(receiver)
+  end
+  raise 'Changed override result' unless result == :custom
+  raise 'Silently omitted override' if evidence[:complete] || !evidence[:gaps].include?('overridden_dispatch')
+
+  check_receivers(evidence, ['Object (BluePrice)'])
+end
+
+def check_lookup_override(root, example)
+  result, evidence = Equivalence::DispatchTrace.capture(root:) do
+    example.select_type(Object)
+    example.select_type(CustomPrice)
+  end
+  raise 'Changed constant result' unless result == Integer
+  raise 'Silently omitted lookup override' unless evidence[:gaps].include?('overridden_dispatch')
+
+  check_receivers(evidence, ['Object.singleton_class'])
+end
+
 def check_foreign_dispatch(root, example)
   result, evidence = Equivalence::DispatchTrace.capture(root:) do
     example.select_price(Object.new.extend(BluePrice))
@@ -130,6 +163,8 @@ Dir.mktmpdir do |root|
   check_conversion(root, DispatchExample.new)
   check_owners(root, DispatchExample.new)
   check_foreign_dispatch(root, DispatchExample.new)
+  [CustomPrice, AliasedPrice].each { |klass| check_override(root, DispatchExample.new, klass.new) }
+  check_lookup_override(root, DispatchExample.new)
   check_relative_load(root)
   check_modified_source(root, DispatchExample.new, path)
 end

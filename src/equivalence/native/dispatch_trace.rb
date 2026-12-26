@@ -30,10 +30,14 @@ module Equivalence
     def forwarding(point, path)
       site, node = site_at(path, point.lineno)
       return unless site && site[:signal] == 'public_send'
+      return gap('overridden_dispatch') unless point.method_id == :public_send && Kernel.equal?(point.defined_class)
 
+      @pending = [site, point.self, literal_selector(node)]
+    end
+
+    def literal_selector(node)
       argument = node.arguments&.arguments&.first
-      literal = argument.unescaped if argument.is_a?(Prism::SymbolNode) || argument.is_a?(Prism::StringNode)
-      @pending = [site, point.self, literal]
+      argument.unescaped if argument.is_a?(Prism::SymbolNode) || argument.is_a?(Prism::StringNode)
     end
 
     def object_class(value)
@@ -88,10 +92,47 @@ module Equivalence
     end
   end
 
+  # A Ruby implementation enters at its definition, so use the caller frame
+  # to distinguish a direct call from the same selector inside a library.
+  module DispatchLookup
+    BUILTINS = %i[public_send const_get].freeze
+
+    def lookup?(point)
+      case point.event
+      when :call
+        BUILTINS.include?(point.callee_id) || (point.method_id == :method_missing && !@pending)
+      when :return
+        %i[constantize safe_constantize].include?(point.callee_id)
+      end
+    end
+
+    private
+
+    def check_lookup(point, location)
+      path = location.absolute_path || location.path
+      return constant(point, path, location.lineno) if point.event == :return
+
+      site, = site_at(path, location.lineno)
+      gap('overridden_dispatch') if site && overridden?(site[:signal], point)
+    end
+
+    def overridden?(signal, point)
+      BUILTINS.include?(signal.to_sym) && (signal == point.callee_id.to_s || point.method_id == :method_missing)
+    end
+
+    def constant(point, path, line)
+      site, = site_at(path, line)
+      return unless site && site[:signal] == point.callee_id.to_s
+
+      record(site, point.self, module_name(point.return_value))
+    end
+  end
+
   # A target is the method actually entered, or the named module returned
   # by a constant lookup. Never evaluate the expression or invoke it again.
   class DispatchTrace
     include DispatchSelection
+    include DispatchLookup
 
     def self.capture(root: nil, &)
       root ||= Rails.root if defined?(Rails) && Rails.respond_to?(:root)
@@ -120,20 +161,13 @@ module Equivalence
       { complete: @gaps.empty?, events: @events, gaps: @gaps.keys.sort }
     end
 
-    def lookup?(point)
-      point.event == :return && %i[constantize safe_constantize].include?(point.method_id)
-    end
-
     def observe(point, path, location)
       return foreign(point, path, location) unless @fiber.equal?(Fiber.current)
 
       target(point) if @pending
       generated_block(point) if @generated
-      if location
-        constant(point, location.absolute_path || location.path, location.lineno)
-      else
-        visit(point, path)
-      end
+      check_lookup(point, location) if location
+      visit(point, path)
     rescue StandardError
       gap('unreadable_dispatch')
     end
@@ -151,8 +185,8 @@ module Equivalence
       case point.event
       when :line then executed(point, path)
       when :call then generated(point, path)
-      when :c_call then forwarding(point, path) if point.method_id == :public_send
-      when :c_return then constant(point, path, point.lineno) if point.method_id == :const_get
+      when :c_call then forwarding(point, path) if point.callee_id == :public_send
+      when :c_return then constant(point, path, point.lineno) if point.callee_id == :const_get
       end
     end
 
@@ -192,13 +226,6 @@ module Equivalence
       return unless point.event == :b_call && point.callee_id == name && point.lineno == site[:line]
 
       record(site, receiver, name.to_s, owner)
-    end
-
-    def constant(point, path, line)
-      site, = site_at(path, line)
-      return unless site && site[:signal] == point.method_id.to_s
-
-      record(site, point.self, module_name(point.return_value))
     end
 
     def record(site, receiver, target, owner = nil)
