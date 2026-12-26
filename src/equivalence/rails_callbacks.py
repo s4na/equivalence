@@ -40,8 +40,10 @@ def apply_callbacks(ctx, info, receiver, phases, attributes):
     previous = ctx.writes
     ctx.writes = previous.copy()
     try:
+        supplied = {}
         for name, value in attributes.items():
             column, value = ctx.pending_column(info, name, value, None)
+            supplied.setdefault(column, []).append(name)
             ctx.writes[record, column] = value
         for phase in phases:
             for _, declaration in info.model_callbacks:
@@ -71,7 +73,11 @@ def apply_callbacks(ctx, info, receiver, phases, attributes):
                     result = ctx.emit("callback", key, expr, values)
                     if expr.type == "operator_assignment":
                         ctx.nodes[result]["conditional"] = True
-                    attributes[key] = result
+                    # Replaying an older alias after this assignment would
+                    # undo the last callback that wrote the same column.
+                    for name in supplied.pop(column, ()):
+                        del attributes[name]
+                    attributes[column] = result
                     ctx.writes[record, column] = result
                     handled.add(declaration.id)
                 finally:

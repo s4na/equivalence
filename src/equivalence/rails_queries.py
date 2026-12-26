@@ -360,12 +360,15 @@ class Relations(AssociationWrites):
         receiver = self.relation_base(method, node, receiver, args)
         record = self.origins.get(receiver, receiver)
         first_save = (
-            method in ("save", "save!")
-            and not args
-            and record in self.initializers
+            record in self.initializers
             and (record, _SAVED) not in self.writes
+            and (
+                (method in ("save", "save!") and not args)
+                or method in ("update", "update!")
+            )
         )
         if first_save:
+            assignments = predicates
             predicates = self.initializers[record].copy()
             # A previous valid? can change the attributes that validation
             # sees when Rails runs it again for the insert.
@@ -374,6 +377,10 @@ class Relations(AssociationWrites):
                 for (origin, column), value in self.writes.items()
                 if origin == record and not column.startswith("@")
             )
+            # Instance update assigns the new values before calling save.
+            for name, value in assignments.items():
+                column, value = self.pending_column(info, name, value, node)
+                predicates[column] = value
         lifecycle = "create" if first_save else method
         handled = prepare_write(self, info, lifecycle, node, receiver, predicates)
         if handled or first_save:
@@ -382,7 +389,7 @@ class Relations(AssociationWrites):
         if record in self.collections and method in _READS:
             receiver = self.refresh_collection(receiver, record, node)
         selection = self.created.get(record, receiver)
-        if first_save:
+        if first_save or (record, _SAVED) in self.writes:
             # The constructor already contains all attributes. Use its
             # original receiver to select the row independently of them.
             selection = self.nodes[record]["parents"][0]

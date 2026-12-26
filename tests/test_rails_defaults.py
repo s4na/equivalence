@@ -113,6 +113,60 @@ class ModelDefaults(unittest.TestCase):
         for write in report["queries"]:
             self.assertEqual(write["arguments"]["amount"]["inputs"], ["start"])
 
+    def test_last_callback_wins_across_aliases_of_the_same_column(self):
+        for first, last in (("amount", "total"), ("total", "amount")):
+            with self.subTest(first=first):
+                report = self.trace(
+                    f"""
+                    alias_attribute :amount, :total
+                    before_validation {{ self.{first} = raw }}
+                    before_create {{ self.{last} = other }}
+                    """,
+                    "create",
+                    f"item = Meter.create!({last}: params[:old], raw: params[:a], other: params[:b])",
+                )
+                (write,) = report["queries"]
+                self.assertEqual(report["outputs"][0]["inputs"], ["b"])
+                self.assertNotIn("amount", write["arguments"])
+                self.assertEqual(write["arguments"]["total"]["inputs"], ["b"])
+
+    def test_update_of_a_built_record_inserts_with_the_latest_attributes(self):
+        for method in ("update", "update!"):
+            with self.subTest(method=method):
+                report = self.trace(
+                    """
+                    alias_attribute :scale, :unit
+                    before_create { self.amount = raw }
+                    before_update { self.amount = unit }
+                    """,
+                    "create",
+                    f"""item = Meter.new(raw: params[:seed], unit: params[:old])
+                        item.{method}(scale: params[:replacement])""",
+                )
+                (write,) = report["queries"]
+                self.assertEqual(write["operation"], method)
+                self.assertEqual(report["outputs"][0]["inputs"], ["seed"])
+                self.assertEqual(write["arguments"]["amount"]["inputs"], ["seed"])
+                self.assertEqual(write["arguments"]["unit"]["inputs"], ["replacement"])
+                self.assertNotIn("old", write["inputs"])
+                self.assertIn(write["node"], report["outputs"][0]["paths"]["seed"])
+
+    def test_second_update_uses_the_update_callback_without_constructor_inputs(self):
+        report = self.trace(
+            """
+            before_create { self.amount = raw }
+            before_update { self.amount = unit }
+            """,
+            "create",
+            """item = Meter.new(raw: params[:seed], unit: params[:old])
+               item.update!(unit: params[:initial])
+               item.update!(unit: params[:replacement])""",
+        )
+        insert, update = report["queries"]
+        self.assertEqual(insert["arguments"]["amount"]["inputs"], ["seed"])
+        self.assertEqual(update["receiver_inputs"], [])
+        self.assertEqual(report["outputs"][0]["inputs"], ["replacement"])
+
     def test_before_save_replaces_column_before_update(self):
         report = self.trace(
             "before_save :convert\ndef convert; self.amount = raw.to_i; end",
