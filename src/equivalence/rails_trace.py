@@ -5,11 +5,35 @@ from typing import NamedTuple
 
 from .discovery import children, field, text
 from .model import Unsupported, require
+from .rails_builders import build_record
+from .rails_callbacks import validate
 from .rails_index import Index
 from .rails_params import name_of, options, parameters
+from .rails_presenters import (
+    record_identity,
+    reflected_name,
+    reflection,
+    route_arguments,
+)
 from .rails_queries import Relations
 from .rails_routes import resolve_route
-from .rails_views import pointer, render_view
+from .rails_search import search_operation
+from .rails_views import pointer, render_partial, render_view
+
+_COLLECTION_READERS = {
+    "size",
+    "length",
+    "empty?",
+    "any?",
+    "none?",
+    "one?",
+    "many?",
+    "blank?",
+    "present?",
+    "to_a",
+    "to_ary",
+    "records",
+}
 
 
 def _args(node):
@@ -47,10 +71,22 @@ class Trace(Relations):
         self.stack = {}
         self.exits = []
         self.assigns = assigns or {}
+        self.inferred_assignments = {}
         # None means every path already responded. Otherwise these guards
         # control whether Rails reaches the implicit view.
         self.implicit = ()
         self.steps = 0
+
+    def geared_pagination(self):
+        """Check for the library without loading Bundler or evaluating a Gemfile."""
+        lock = self.root / "Gemfile.lock"
+        if lock.is_symlink() or not lock.is_file():
+            return False
+        with lock.open("rb") as stream:
+            data = stream.read(1024 * 1024)
+        return bool(
+            re.search(rb"(?m)^    geared_pagination \([0-9][^\r\n)]*\)\r?$", data)
+        )
 
     def constant(self, path):
         if "::" in path:
@@ -238,6 +274,10 @@ class Trace(Relations):
             if receiver is None and name in ("render", "head", "respond_to"):
                 self.response(name, node, env)
                 return None
+            if name in ("find", "detect") and field(node, "block"):
+                result = reflection(self, node, env)
+                if result is not None:
+                    return result
             source = self.expr(receiver, env) if receiver else env.get("self")
             if text(field(node, "operator")) == "&.":
                 # The receiver is evaluated once. Keep the possible call and
@@ -448,6 +488,8 @@ class Trace(Relations):
                     return self.emit("return", key, decl, [result])
                 finally:
                     del self.stack[decl.id]
+            if info and info.record and key in ("to_key", "to_param"):
+                return record_identity(self, source, info, key, node, env)
         return self.property(source, key, node)
 
     def record_presence(self, source, info, node):
@@ -498,14 +540,42 @@ class Trace(Relations):
                 return result
         values = [self.expr(a, env) for a in args]
         info = self.index.model(self.types[source]) if source in self.types else None
+        origin = self.origins.get(source, source)
+        if origin in self.collections:
+            owner, relation = self.collections[origin]
+            owner_info = self.index.model(self.types[owner])
+            extension = owner_info.extensions[relation].get(name)
+            if extension is not None:
+                return self.invoke(name, extension, env, args, values, source)
+            if name == "proxy_association" and not args:
+                return self.emit("proxy", name, node, [origin])
+            if not args and not block and name in _COLLECTION_READERS:
+                # These consumers can use an already loaded association.
+                # Reflect candidate changes without inventing a SQL call.
+                current = self.iteration_source(source, node)
+                return self.emit("transform", name, node, [current])
+        if (
+            source is not None
+            and self.nodes[source]["kind"] == "proxy"
+            and name == "owner"
+        ):
+            proxy = self.nodes[source]["parents"][0]
+            owner, _ = self.collections[proxy]
+            value = self.emit("return", name, node, [owner])
+            self.owner_references[value] = proxy
+            return value
         if info and self.record_receiver(source):
             if name in info.methods:
                 return self.invoke(name, info.methods[name], env, args, values, source)
             if not args and not block:
-                if name in info.delegates:
+                if name in info.delegates or name in ("to_key", "to_param"):
                     return self.read_attribute(source, name, node, env)
                 if name == "presence":
                     return self.record_presence(source, info, node)
+        if info and name == "public_send" and len(values) == 1 and not block:
+            reader = reflected_name(self, values[0])
+            if reader in info.reflections and reader not in info.private:
+                return self.read_attribute(source, reader, node, env)
         if source in self.elements and name in ("push", "append", "<<"):
             return self.append_items(node, source, values)
         if source in self.elements and name == "sort" and not args and not block:
@@ -521,7 +591,13 @@ class Trace(Relations):
             "last",
         ):
             return self.array_lookup(source, node, name, args, values)
-        if source in self.types and name in ("[]", "read_attribute", "_read_attribute"):
+        if source in self.types and name in (
+            "[]",
+            "read_attribute",
+            "_read_attribute",
+            "read_attribute_before_type_cast",
+            "read_attribute_for_database",
+        ):
             key = name_of(args[0]) if len(args) == 1 else None
             if key is not None and self.record_receiver(source):
                 return self.property(source, key, node)
@@ -529,6 +605,9 @@ class Trace(Relations):
             return self.emit("unknown", name, node, [source, *values])
         if block:
             return self.block(node, env, name, source, values, block)
+        search = search_operation(self, node, name, source, args, values)
+        if search is not None:
+            return search
         if source in self.fields or source in self.elements:
             # Calls on containers may mutate every alias. Only replay a
             # definite clear of a literal container, never a conditional one.
@@ -541,8 +620,22 @@ class Trace(Relations):
                     return source
             return self.emit("unknown", name, node, [source, *values])
         if field(node, "receiver") is None and source is None:
-            if name in self.assigns:
+            # The library stores the relation behind @page.records. Like an
+            # explicit assignment, this cannot establish which rows were paged.
+            if (
+                name == "set_page_and_extract_portion_from"
+                and name not in self.assigns
+                and self.controller
+                and name not in self.controller.methods
+                and len(args) == 1
+                and self.geared_pagination()
+            ):
+                key = self.inferred_assignments[name] = "@page"
+            elif name in self.assigns:
                 key = self.assigns[name]
+            else:
+                key = None
+            if key:
                 self.gap("assumed helper assignment: " + name, node)
                 env[key] = self.emit("binding", key, node, values)
                 return env[key]
@@ -569,6 +662,13 @@ class Trace(Relations):
                     return self.emit("scope", name, node, [result])
                 self.gap("unresolved named scope: " + name, decl)
                 return self.emit("unknown", name, node, [source, *values])
+            if (
+                info
+                and info.record
+                and name in ("build", "new")
+                and not self.record_receiver(source)
+            ):
+                return build_record(self, info, name, node, source, args, values)
             query = (
                 self.operation(name, node, source, args, values)
                 if info and info.record
@@ -578,12 +678,25 @@ class Trace(Relations):
                 return query
             if info and name in info.methods:
                 return self.invoke(name, info.methods[name], env, args, values, source)
-            if info and name in info.delegates and not args:
+            if (
+                info
+                and not args
+                and (name in info.delegates or name in ("to_key", "to_param"))
+            ):
                 return self.read_attribute(source, name, node, env)
+            if info and info.record and name == "valid?" and not args:
+                return validate(self, info, source, node)
             if info and info.record and name == "presence" and not args:
                 # Associations and elements of a relation can supply typed
                 # receivers even without an explicit record lookup.
                 return self.record_presence(source, info, node)
+        # Kernel conversion functions use their argument, not implicit self.
+        if (
+            name in ("Array", "String", "Integer", "Float")
+            and not field(node, "receiver")
+            and len(args) == 1
+        ):
+            return self.emit("transform", name, node, values)
         if (
             source is not None
             and not args
@@ -591,6 +704,8 @@ class Trace(Relations):
             not in ("to_i", "to_s", "strip", "downcase", "upcase", "to_f", "presence")
         ):
             return self.property(source, name, node)
+        if source is None and (name == "url_for" or name.endswith(("_url", "_path"))):
+            values = route_arguments(self, name, values, node, env)
         if name not in (
             "url_for",
             "to_s",
@@ -614,6 +729,13 @@ class Trace(Relations):
             self.elements[parts] = (result,)
             return parts
         return result
+
+    def iteration_source(self, source, node):
+        """Resolve a retained relation when it is consumed, before the block runs."""
+        origin = self.origins.get(source, source)
+        if origin in self.collections:
+            return self.refresh_collection(source, origin, node)
+        return source
 
     def collection_item(self, value, node):
         if value not in self.elements:
@@ -656,6 +778,8 @@ class Trace(Relations):
             "inject",
             "tap",
         ):
+            if name != "tap":
+                source = self.iteration_source(source, block)
             for i, param in enumerate(params):
                 parent = (
                     values[0]
@@ -704,7 +828,12 @@ class Trace(Relations):
             # These blocks select or order existing rows. Their return value
             # controls membership or position, not the attributes of each row.
             guard = self.emit("guard", name, block, [value])
-            return self.emit("wrapper", name, node, [source, guard])
+            result = self.emit("wrapper", name, node, [source, guard])
+            # Enumerable returns an array here. A later iteration over this
+            # snapshot must not pick up writes to the original association.
+            if self.origins.get(result) in self.collections:
+                self.origins.pop(result)
+            return result
         if name == "each":
             return source
         if name in ("map", "collect"):
@@ -748,6 +877,9 @@ class Trace(Relations):
             return
         if "json" in opts:
             self.json_value(opts["json"], env, "")
+            return
+        if "partial" in opts:
+            render_partial(self, node, env, opts)
             return
         target = (
             opts.get("template") or opts.get("action") or (args[0] if args else None)
@@ -814,5 +946,5 @@ def trace_rails(root, endpoint, *, wrappers=(), assigns=None):
     return {
         **result,
         "assumed_transparent": sorted(set(wrappers)),
-        "assumed_assignments": assigns or {},
+        "assumed_assignments": trace.assigns | trace.inferred_assignments,
     }

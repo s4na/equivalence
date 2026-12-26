@@ -143,6 +143,18 @@ Follow `parents` for data, `guards` for conditions, and `write` for the
 mutation preceding an attribute read. Field patterns use `/*` for explicit
 collections. Named partials do not imply a particular array size or shape.
 
+For a record built from several inputs, the reader tracks individual
+attributes through the first save, simple assignments in unconditional
+before callbacks, and reads of related keys and collections. It also
+follows route keys and statically resolvable association names. Conditional
+callbacks and unresolved dynamic readers can leave gaps.
+
+An ActiveSearch index chain appears in `queries` with `kind: "search"`
+and an `index` name. An argument's `guard_inputs` lists conditions separately
+from its value inputs. When an exact lookup and an index search use the same
+input, check `search_paths` for an additional route through the index if
+`paths` already shows the lookup.
+
 Select up to 32 method/path patterns. Concrete path segments can select a
 route. Their values and the query string are not evaluated. The reader follows
 conventional controllers, literal callbacks and included concerns, strong
@@ -150,7 +162,10 @@ parameters, model associations and scopes, inline JSON and Jbuilder partials.
 Use `--transparent-block NAME` as for `inventory`. If you have independently
 checked that a helper passes its argument to an instance variable, you can
 describe that boundary with `--assigns 'paginate=@batch'`. The report records
-the assumption and leaves the result unknown.
+the assumption and leaves the result unknown. When `Gemfile.lock` lists
+Geared Pagination, the reader can infer the assignment to `@page` for its
+single-argument helper. This also appears in `assumed_assignments`. An
+explicit binding takes precedence.
 
 `traced` means the reader found candidate operations and fields without a
 reported gap. Missing evidence, dynamic dispatch, inferred receivers and

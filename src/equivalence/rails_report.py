@@ -35,7 +35,7 @@ def _table(row, index):
         return " ".join(f'<a href="#e{index}n{key}">{key}</a>' for key in keys)
 
     def paths(out):
-        for name, ids in out["paths"].items():
+        for name, ids in (*out["paths"].items(), *out.get("search_paths", {}).items()):
             calls = [
                 escape(nodes[k]["label"]) for k in ids if nodes[k]["kind"] == "query"
             ]
@@ -47,7 +47,7 @@ def _table(row, index):
     def labels(names):
         return escape(", ".join(names)) or "—"
 
-    yield "<h3>Response fields</h3><table><tr><th>JSON pattern<th>Inputs<th>Guard inputs<th>Paths through Active Record<th>Database nodes<th>Output</tr>"
+    yield "<h3>Response fields</h3><table><tr><th>JSON pattern<th>Inputs<th>Guard inputs<th>Paths through queries<th>Database nodes<th>Output</tr>"
     for out in row["outputs"]:
         yield cells(
             [
@@ -59,14 +59,23 @@ def _table(row, index):
                 links([out["node"]]),
             ]
         )
-    yield "</table><h3>Active Record candidates</h3>"
+    yield "</table><h3>Database and search candidates</h3>"
     yield "<p>Operations outside the returned data paths appear last. Guards are shown separately from value dependencies.</p>"
     yield "<table><tr><th>Node<th>Operation<th>Argument ← input<th>Receiver inputs<th>Location</tr>"
     for q in sorted(row["queries"], key=lambda q: q["node"] not in used):
         args = [
-            escape(name) + " ← " + labels(value["inputs"])
+            escape(name)
+            + " ← "
+            + labels(value["inputs"])
+            + (
+                " (guards " + labels(value["guard_inputs"]) + ")"
+                if value.get("guard_inputs")
+                else ""
+            )
             for name, value in q["arguments"].items()
         ]
+        if q.get("index"):
+            args.append("index = " + escape(q["index"]))
         args.extend(escape(k + " = " + v) for k, v in q.get("enum", {}).items())
         yield cells(
             [

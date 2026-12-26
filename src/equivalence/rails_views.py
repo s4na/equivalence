@@ -18,6 +18,16 @@ def render_view(ctx, template, env, prefix=""):
     _View(ctx).render(template, env.copy(), prefix)
 
 
+def render_partial(ctx, node, env, options):
+    """Use the same local variable rules as a partial reached from Jbuilder."""
+    bindings = {
+        k: v
+        for k, v in options.items()
+        if k in ("partial", "locals", "as", "object", "collection")
+    }
+    _View(ctx).partial(node, env, "", [], bindings, "collection" in bindings)
+
+
 class _View:
     def __init__(self, ctx):
         self.ctx = ctx
@@ -128,7 +138,7 @@ class _View:
 
         if method == "array!" and len(args) == 1 and not options and not block:
             # Known arrays carry their own dimensions into serialization.
-            value = self.ctx.expr(args[0], env)
+            value = self.ctx.iteration_source(self.ctx.expr(args[0], env), node)
             if value not in self.ctx.elements:
                 prefix += "/*"
             self.ctx.serialize(value, node, prefix)
@@ -146,6 +156,8 @@ class _View:
             self.ctx.gap("unsupported JSON options", node)
             return
         value = self.ctx.expr(args[0], env) if args else None
+        if collection:
+            value = self.ctx.iteration_source(value, node)
         if block:
             local = env.copy()
             params = children(field(block, "parameters"))
@@ -192,7 +204,9 @@ class _View:
             return
         directory, _, name = path.rpartition("/")
         if not directory:
-            directory = self.stack[-1].rpartition("/")[0]
+            directory = (
+                self.stack[-1].rpartition("/")[0] if self.stack else self.ctx.path
+            )
         template = (directory + "/" if directory else "") + "_" + name
         local = {k: v for k, v in env.items() if k.startswith("@")}
         options.pop("cached", None)
@@ -228,6 +242,7 @@ class _View:
                 else self.ctx.expr(arg, env)
             )
             if collection and arg is source:
+                value = self.ctx.iteration_source(value, arg)
                 guard = self.ctx.collection_guard(value, arg)
                 value = self.ctx.collection_item(value, arg)
             self.bind(local, key, value, arg)

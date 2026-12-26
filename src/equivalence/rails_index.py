@@ -126,13 +126,20 @@ class _Members:
     class_methods: dict = factory(default_factory=dict)
     callbacks: list = factory(default_factory=list)
     model_callbacks: list = factory(default_factory=list)
+    conditional_callbacks: set = factory(default_factory=set)
     aliases: dict = factory(default_factory=dict)
     delegates: dict = factory(default_factory=dict)
+    stores: dict = factory(default_factory=dict)
+    param_attribute: str = ""
+    reflections: dict = factory(default_factory=dict)
     associations: dict = factory(default_factory=dict)
     unresolved_associations: dict = factory(default_factory=dict)
     association_scopes: dict = factory(default_factory=dict)
     association_keys: dict = factory(default_factory=dict)
     through: dict = factory(default_factory=dict)
+    belongs_to: dict = factory(default_factory=dict)
+    collections: dict = factory(default_factory=dict)
+    extensions: dict = factory(default_factory=dict)
     enums: dict = factory(default_factory=dict)
     constants: dict = factory(default_factory=dict)
 
@@ -251,8 +258,22 @@ class Index:
             module_body=not host and declaration.type == "module",
         ):
             if node.type == "assignment":
-                if field(node, "left").type == "constant":
-                    own.constants[text(field(node, "left"))] = field(node, "right")
+                left = field(node, "left")
+                if left.type == "constant":
+                    own.constants[text(left)] = field(node, "right")
+                elif (
+                    not action
+                    and not singleton
+                    and text(field(left, "receiver")) == "self"
+                    and text(field(left, "method")) == "primary_key"
+                ):
+                    # The generated id reader and writer use this column.
+                    primary = _name(field(node, "right"))
+                    members.aliases.pop("id", None)
+                    if not primary:
+                        self.ctx.gap("unresolved primary key", node)
+                    elif primary != "id":
+                        members.aliases["id"] = primary
             elif node.type == "alias":
                 self.ctx.gap("unresolved method alias", node)
             elif node.type == "method":
@@ -320,6 +341,13 @@ class Index:
                     else:
                         self.ctx.gap("dynamic attribute alias", node)
                     continue
+                if (
+                    not action
+                    and method in ("store_accessor", "store")
+                    and text(receiver) in ("", "self")
+                ):
+                    self._store(members, node, method, defaults)
+                    continue
                 if not action and method in _MODEL_CALLBACKS:
                     if not receiver or text(receiver) == "self":
                         self._model_callback(members, node, method, defaults)
@@ -351,7 +379,9 @@ class Index:
                         node, members.callbacks, action, method, args, keywords
                     )
                 elif not action and args:
-                    self._model_macro(members, direct, method, args, keywords)
+                    self._model_macro(
+                        members, direct, method, args, keywords, field(node, "block")
+                    )
         members.private.difference_update(own.methods)
         members.private.update(own.private)
         members.methods.update(own.methods)
@@ -459,6 +489,15 @@ class Index:
                         self.ctx.gap("conditional callback declaration", node)
                     elif method == "alias_attribute":
                         self.ctx.gap("conditional attribute alias", call)
+                    elif method in ("store_accessor", "store"):
+                        self.ctx.gap("conditional store declaration", call)
+                    elif (
+                        method == "primary_key"
+                        and text(field(call, "receiver")) == "self"
+                        and call.parent.type == "assignment"
+                        and field(call.parent, "left") == call
+                    ):
+                        self.ctx.gap("conditional primary key", call)
                     elif method == "delegate":
                         self.ctx.gap("conditional method delegation", call)
                     elif method in _MIXINS:
@@ -467,6 +506,39 @@ class Index:
                         yield call, private, singleton, defaults or {}
             else:
                 yield node, private, singleton, defaults or {}
+
+    def _store(self, members, node, method, defaults):
+        raw = children(field(node, "arguments"))
+        args = [arg for arg in raw if arg.type != "pair"]
+        opts = {**defaults, **options(raw)}
+        column = _name(args[0]) if args else ""
+        keys = args[1:] if method == "store_accessor" else [opts.get("accessors")]
+        if method == "store" and "accessors" not in opts:
+            return
+        if not column:
+            self.ctx.gap("dynamic store column", node)
+            return
+        affixes = []
+        for option in ("prefix", "suffix"):
+            value = opts.get(option)
+            part = column if text(value) == "true" else _name(value)
+            if value and not part and text(value) != "false":
+                self.ctx.gap("dynamic store accessor name", node)
+                return
+            affixes.append(part)
+        for arg in keys:
+            items = (
+                children(arg)
+                if arg and arg.type in ("array", "symbol_array", "string_array")
+                else [arg]
+            )
+            for item in items:
+                key = _name(item)
+                if not key:
+                    self.ctx.gap("dynamic store accessor", node)
+                    continue
+                name = "_".join(filter(None, (affixes[0], key, affixes[1])))
+                members.stores.setdefault(column, {})[name] = key
 
     @staticmethod
     def _model_callback(members, node, method, defaults):
@@ -482,13 +554,24 @@ class Index:
             if on in ("create", "update", "destroy"):
                 event = on
         members.model_callbacks.append((event, node))
+        if defaults or node.parent.type not in ("body_statement", "block_body"):
+            members.conditional_callbacks.add(node.id)
 
     @staticmethod
-    def _model_macro(members, direct, method, args, keywords):
+    def _model_macro(members, direct, method, args, keywords, block):
         key = _name(args[0])
         if not key:
             return
-        if method == "enum" and len(args) == 2 and not keywords:
+        if method == "to_param":
+            members.param_attribute = key
+        elif method == "has_rich_text":
+            reader = "rich_text_" + key
+            klass = "ActionText::RichText"
+            if text(keywords.get("encrypted")) == "true":
+                klass = "ActionText::EncryptedRichText"
+            members.reflections[reader] = ("has_one", klass)
+            members.aliases[reader] = key
+        elif method == "enum" and len(args) == 2 and not keywords:
             values = args[1]
             if (
                 values.type == "call"
@@ -508,7 +591,11 @@ class Index:
                         members.enums[label] = (key, value)
                         direct[label] = ("enum", value)
         elif method in _ASSOCIATIONS or method == "delegated_type":
+            members.reflections.pop(key, None)
             members.associations.pop(key, None)
+            members.belongs_to.pop(key, None)
+            members.collections.pop(key, None)
+            members.extensions.pop(key, None)
             members.unresolved_associations.pop(key, None)
             if method == "delegated_type" or (
                 "polymorphic" in keywords and text(keywords["polymorphic"]) != "false"
@@ -531,8 +618,14 @@ class Index:
                     _name(keywords["source"]) if "source" in keywords else key
                 )
             if _CONSTANT.fullmatch(target):
+                members.reflections[key] = (method, target)
                 members.associations[key] = target
                 if method == "belongs_to":
+                    members.belongs_to[key] = (
+                        _name(keywords["primary_key"])
+                        if "primary_key" in keywords
+                        else "id"
+                    )
                     owner_key = (
                         _name(keywords["foreign_key"])
                         if "foreign_key" in keywords
@@ -544,6 +637,17 @@ class Index:
                         if "primary_key" in keywords
                         else "id"
                     )
+                if method in ("has_many", "has_and_belongs_to_many"):
+                    members.collections[key] = (
+                        _name(keywords["foreign_key"])
+                        if "foreign_key" in keywords
+                        else None
+                    )
+                    members.extensions[key] = {
+                        text(field(item, "name")): item
+                        for item in children(field(block, "body"))
+                        if item.type == "method"
+                    }
                 members.association_keys[key] = owner_key
                 if "through" in keywords:
                     members.through[key] = _name(keywords["through"])
