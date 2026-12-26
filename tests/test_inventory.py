@@ -90,9 +90,9 @@ class RouteInventory(unittest.TestCase):
         """)
         result = inventory(self.rails, self.go)
         self.assertEqual(result["shared"], ["GET /good"])
-        self.assertEqual(result["left_only"], [])
+        self.assertEqual(result["left_only"], ["GET /special/tags/:"])
         self.assertEqual(result["right_only"], ["GET /static/*"])
-        self.assertEqual(result["left"]["unsupported"], 7)
+        self.assertEqual(result["left"]["unsupported"], 6)
         self.assertEqual(result["right"]["unsupported"], 3)
 
     def test_prefix_and_tail_captures_are_not_single_segment_matches(self):

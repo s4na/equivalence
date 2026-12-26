@@ -11,6 +11,7 @@ from .inventory import (
     _DECLARATIONS,
     _FILE_LIMIT,
     _VERBS,
+    _scope_args,
     _symbol,
     route_pattern,
     ruby_declaration,
@@ -122,7 +123,9 @@ def _resolve(call, scopes, method, path, action):
     slots = {}
     path_defaults = set()
     for i, (kind, args, on) in enumerate(scopes):
-        options = _options(args if kind == "scope" else args[1:], path_defaults)
+        options = _options(
+            _scope_args(args)[1] if kind == "scope" else args[1:], path_defaults
+        )
         if "module" in options:
             modules.append(_name(options["module"]))
         elif kind == "namespace":
