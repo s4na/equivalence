@@ -94,7 +94,11 @@ module Probe
     end
 
     def self.observe(group, stop, trace)
-      reply, rails = Equivalence::RailsTrace.capture(trace) { activate_pending(group, stop) }
+      # Use the mysql2 adapter default for paginated reads. On Linux the
+      # prepared result can crash in mysql2 0.5.7 while reading its fields.
+      reply, rails = Equivalence::RailsTrace.capture(trace) do
+        with_connection { |db| db.unprepared_statement { activate_pending(group, stop) } }
+      end
       reply.merge(rails:)
     end
 
