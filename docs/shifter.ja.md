@@ -203,7 +203,7 @@ equiv reproduce-shifter-native --shifter "$SHIFTER" \
   --source "$source_dir" --root "$out/app" --json "$out/report.json"
 ```
 
-表示例は `reproduced 22 routes 3` で、終了コードは 0 です。Rails を生成した場合は
+表示例は `reproduced 23 routes 3` で、終了コードは 0 です。Rails を生成した場合は
 `routes.json` が出力先のルートにあり、レポートの `target` は `to-rails` になります。
 両方向とも、比較するファイルを決めるのは信頼できる Shifter の再生成結果です。
 

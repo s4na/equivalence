@@ -222,7 +222,7 @@ equiv reproduce-shifter-native --shifter "$SHIFTER" \
   --source "$source_dir" --root "$out/app" --json "$out/report.json"
 ```
 
-Expect a line like `reproduced 22 routes 3` and exit 0. A generated Rails project has
+Expect a line like `reproduced 23 routes 3` and exit 0. A generated Rails project has
 `routes.json` at the root and the report records `target` as `to-rails`.
 In both directions, the trusted generator determines the expected file set.
 
