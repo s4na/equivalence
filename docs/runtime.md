@@ -57,6 +57,29 @@ case with one or more unrecognized layers gets one `unsupported` entry marked
 `unknown`. The report omits those layer names and values. A difference in a
 supported layer still takes precedence.
 
+By default, a layer omitted on **both** sides goes unchecked. To catch a
+missing recording, use `--require-layer` for every case or `--requirements`
+for specific cases. Save the example above as both inputs.
+Use a fresh path for the requirements file. Require HTTP for every case
+and SQLite for the first case.
+
+```sh
+printf '%s\n' '{"case-1":["sqlite"]}' > reports/requirements.json
+equiv traces --left reports/left.json --right reports/right.json \
+  --require-layer http --requirements reports/requirements.json
+```
+
+Both layers match. Remove `sqlite` from both inputs, and it reports
+`unknown` with exit code 2. Repeat `--require-layer` for more layers.
+The requirements file must name at least one case. Map each nonempty
+case name to a nonempty list of supported layers. A case listed only in
+that file still counts. Its required layers, including the global ones,
+are all `unknown`.
+
+The options check for a non-null observation. They do not verify that
+it contains every relevant field.
+For example, include response headers in `http` on both sides if they matter.
+
 Use your own instrumentation to capture and normalize data. The tool does
 not connect to databases or collect browser events. The pixels command
 compares decoded RGBA values and reports a changed pixel count for equally
