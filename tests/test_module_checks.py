@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts.module_checks.focus import focus
 from scripts.module_checks.graph import cycle_edges, reverse
 from scripts.module_checks.metrics import measure
 from scripts.module_checks.policy import regressions
@@ -19,6 +20,32 @@ def package(**sources):
 
 
 class Measurements(unittest.TestCase):
+    def test_focus_lists_sources_direct_contracts_and_unique_reachable_names(self):
+        modules = package(
+            __init__="from . import api",
+            api="from . import left, right",
+            left="from . import data",
+            right="from . import data",
+            data="from . import left",
+            standalone="",
+        )
+        data = focus(modules, "equivalence.api")
+        self.assertEqual(data["file"], "src/equivalence/api.py")
+        self.assertEqual(data["imports"], ["equivalence.left", "equivalence.right"])
+        self.assertEqual(data["imported_by"], ["equivalence"])
+        self.assertEqual(
+            data["dependencies"],
+            ["equivalence.data", "equivalence.left", "equivalence.right"],
+        )
+        data = focus(modules, "equivalence.data")
+        self.assertEqual(data["dependencies"], ["equivalence.left"])
+        self.assertEqual(len(data["dependents"]), 4)
+        self.assertEqual(
+            focus(modules, "equivalence")["file"], "src/equivalence/__init__.py"
+        )
+        with self.assertRaises(ValueError):
+            focus(modules, "equivalence.absent")
+
     def test_imports_resolve_aliases_subpackages_and_local_imports(self):
         modules = package(
             __init__="from .other import value",

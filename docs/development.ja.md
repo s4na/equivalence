@@ -46,6 +46,16 @@ make report-modules
 make lint-modules BASE=origin/main
 ```
 
+レポートのモジュール名を指定すると、対象のファイル、直接の依存先と呼び出し元が分かります。
+依存関係をそれぞれの方向にたどり、到達できたモジュールを重複なく数えます。
+指定したモジュール自身は含めません。JSON には到達した名前の一覧と関数の行数も出ます。
+未知の名前を指定するとエラーになります。比較元を指定する検査は常に全モジュールが対象です。
+
+```sh
+make report-modules FOCUS=equivalence.rails_trace
+python -B -E -S -m scripts.module_checks --focus equivalence.rails_trace --json
+```
+
 レポートには全モジュールの測定値、上限を超えた箇所、循環に含まれるすべての依存関係が出ます。
 共有するインターフェースを変更する前に、呼び出し元を確認してください。
 

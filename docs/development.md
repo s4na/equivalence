@@ -51,6 +51,17 @@ make report-modules
 make lint-modules BASE=origin/main
 ```
 
+Use the module name from the report to see its file, direct imports and
+direct callers. Each reachable count follows imports in one direction,
+counting each module once and excluding the starting module. JSON includes
+all reachable names and function sizes. An unknown name is an error.
+The base comparison always checks all modules.
+
+```sh
+make report-modules FOCUS=equivalence.rails_trace
+python -B -E -S -m scripts.module_checks --focus equivalence.rails_trace --json
+```
+
 The report lists every module, all exceeded limits and all import edges that
 belong to a cycle. Look at the callers before changing a shared interface.
 
