@@ -22,13 +22,17 @@ def aspects(handler, endpoint, origin):
     require(isinstance(fields, dict), "invalid input filter")
     fields = fields.copy()
 
+    response = _take(spec, "status", "body", "content_type", "json_object")
+    # A redirect stores its destination in the slot normally used for a symbol.
+    if spec["kind"] == "rails_redirect":
+        response["redirect"] = route["target"]
     # Source locations and original symbol names may move between builds.
     _take(route, "file", "line", "target")
     _take(fields, "file", "line", "column", "name", "method")
     groups = {
         "route": (handler, origin, route),
         "kind": spec.pop("kind"),
-        "response": _take(spec, "status", "body", "content_type"),
+        "response": response,
         "sqlite_sql": (_take(spec, "sql"), _take(command, "sql")),
         "parent_lookup": _take(spec, "parent_table"),
         "path_checks": _take(spec, "path_checks"),

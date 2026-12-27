@@ -193,6 +193,14 @@ column also has no effect. Changing an UPDATE literal or even just the
 spacing in the SQL can produce `sqlite_sql`. Reports omit SQL, argument
 values and bodies.
 
+For `rails_redirect`, the destination is part of the response even though
+Shifter stores it in the route's target field. The comparison checks its
+path and optional final parameter. For `go_json_object`, it checks the order,
+names and literal values of the fields and the position of an optional UTC
+timestamp. A change appears as `response` without disclosing the destination
+or the fields. An unbound redirect parameter or multiple clock fields give
+`unknown`. The check neither follows redirects nor compares live timestamps.
+
 To check actual effects, record the HTTP response and the committed
 SQLite rows for each case. Use [offline traces](runtime.md#offline-traces-and-screenshots)
 with `--require-layer http --require-layer sqlite` so missing observations
