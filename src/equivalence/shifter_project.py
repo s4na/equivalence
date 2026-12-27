@@ -2,11 +2,12 @@
 
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 from .model import Unsupported, require
 from .observation_json import read_json
-from .shifter_bindings import planned_bindings
+from .shifter_bindings import registered_assignments
 from .shifter_snapshot import snapshots
 from .shifter_source import generate, same_files, tool_environment
 
@@ -72,16 +73,22 @@ def _coverage(directory, manifest):
         and application.get("origin") == ("rails" if target == "to-go" else "go"),
         "missing application plan or inconsistent direction",
     )
-    bindings = planned_bindings(
+    assignments = registered_assignments(
         directory, {**application, "target": target}, partial=True
     )
-    endpoints = sum(endpoint is not None for _, endpoint in bindings.values())
-    return {
-        "routes": len(bindings),
+    endpoints = sum(endpoint is not None for _, _, endpoint in assignments)
+    coverage = {
+        "routes": len(assignments),
         "endpoints": endpoints,
-        "manual": len(bindings) - endpoints,
+        "manual": len(assignments) - endpoints,
         "issues": len(application["issues"]),
     }
+    patterns = Counter(key for key, _, _ in assignments)
+    repeated = [count for count in patterns.values() if count > 1]
+    if repeated:
+        coverage["ambiguous_patterns"] = len(repeated)
+        coverage["ambiguous_routes"] = sum(repeated)
+    return coverage
 
 
 def reproduce_project(
@@ -127,6 +134,9 @@ def reproduce_project(
             if require_endpoints:
                 coverage = _coverage(app, manifest)
                 report["coverage"] = coverage
+                require(
+                    not coverage.get("ambiguous_patterns"), "ambiguous generated route"
+                )
                 require(
                     not coverage["manual"] and not coverage["issues"],
                     "manual routes or unresolved application issues",

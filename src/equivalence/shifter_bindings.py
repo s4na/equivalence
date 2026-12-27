@@ -6,8 +6,8 @@ from .observation_json import observation_key, read_json
 from .shifter_responses import validate_response
 
 
-def planned_bindings(directory, document, *, partial=False):
-    """Validate both tables in order. Manual slots do not consume endpoint numbers."""
+def registered_assignments(directory, document, *, partial):
+    """Check the tables in order. Keep all registrations, even for the same pattern."""
     table = "shifted/routes.json" if document["target"] == "to-go" else "routes.json"
     router = read_json((directory / table).read_bytes())
     routes = document.get("routes")
@@ -26,7 +26,7 @@ def planned_bindings(directory, document, *, partial=False):
         and len(router["routes"]) == len(routes),
         "incomplete generated routes",
     )
-    bindings = {}
+    assignments = []
     index = 0
     for source, entry in zip(routes, router["routes"], strict=True):
         require(
@@ -39,7 +39,6 @@ def planned_bindings(directory, document, *, partial=False):
             "invalid registration",
         )
         key, _ = route_pattern(source["method"], source["path"], "ruby")
-        require(key not in bindings, "ambiguous generated route")
         manual = "manual:" + source["target"]
         if partial and issues and entry.get("target") == manual:
             handler, endpoint = manual, None
@@ -57,6 +56,17 @@ def planned_bindings(directory, document, *, partial=False):
             observation_key(entry) == observation_key({**source, "target": handler}),
             "mismatched route table",
         )
-        bindings[key] = (handler, endpoint)
+        assignments.append((key, handler, endpoint))
     require(index == len(endpoints), "unassigned endpoint")
+    return assignments
+
+
+def planned_bindings(directory, document, *, partial=False):
+    """Only unambiguous patterns can identify a handler for comparison."""
+    bindings = {}
+    for key, handler, endpoint in registered_assignments(
+        directory, document, partial=partial
+    ):
+        require(key not in bindings, "ambiguous generated route")
+        bindings[key] = (handler, endpoint)
     return bindings

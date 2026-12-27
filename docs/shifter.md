@@ -133,16 +133,26 @@ equiv reproduce-shifter-project --shifter "$SHIFTER" --root "$work/project" \
 Expect `reproduced`, the file count and `endpoints 1/1` with exit 0.
 After reproducing the files, Equivalence matches the registrations in
 `shifter-project.json` to the generated route table in order. The JSON
-`coverage` object contains only counts of registered routes, generated
-endpoints, manual slots and application issues.
+`coverage` object reports counts only. It includes registered routes,
+generated endpoints, manual slots and application issues.
 
 A manual slot or an application issue gives `unknown` and exit 2, even
 when the files match. For example, `unknown 11 endpoints 1/2` means all
 11 files matched but only one of two routes has a generated endpoint.
-Missing file evidence, ambiguous patterns or inconsistent assignments give
-`unknown` without endpoint counts. This check excludes issues in individual
-libraries. It cannot establish that Shifter found every source route or
-that requests reach the expected handler. It never runs the server.
+
+If the same method and path pattern appear more than once, the command
+counts every registration and returns `unknown` with exit 2. Changing only
+a path parameter's name still gives the same pattern. For example,
+`unknown 5 endpoints 3/3 manual 0 ambiguous_patterns 1 ambiguous_routes 2`
+means all three registrations have handlers, but two share a pattern.
+Only when patterns repeat does the command add `ambiguous_patterns` (number
+of repeated patterns) and `ambiguous_routes` (all registrations for those
+patterns, including the first of each) to the summary and `coverage`.
+
+Missing file evidence or inconsistent assignments give `unknown` without
+endpoint counts. This check excludes issues in individual libraries.
+It cannot establish that Shifter found every source route or that requests
+reach the expected handler. It never runs the server.
 
 ## HTTP and SQLite evidence
 
