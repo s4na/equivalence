@@ -3,8 +3,8 @@ tests = ["test_batch"]
 mutations = [
     ['execution', 'jobs', 'erase retries', '"attempts": reply.get("attempts", 1),', '"attempts": 1,'],
     ['execution', 'jobs', 'trust an unrelated completion', 'reply.get("token") != token', 'False'],
-    ['execution', 'recording', 'ignore the child worker', 'else self.worker or self.app', 'else self.app'],
-    ['execution', 'recording', 'trust service annotations without a relay', 'if layer in reply and layer not in self.capture.layers:', 'if False:'],
+    ['execution', 'recording_target', 'ignore the child worker', 'else self.worker or self.app', 'else self.app'],
+    ['execution', 'recording_target', 'trust service annotations without a relay', 'if layer in reply and layer not in self.capture.layers:', 'if False:'],
     ['evidence', 'batches', 'ignore root kind', 'root["kind"] != spec["kind"]', 'False'],
     ['evidence', 'batches', 'ignore root arguments', 'observation_key(root["args"]) != observation_key(spec["args"])', 'False'],
     ['evidence', 'batches', 'accept a second root', 'or None in parents', 'or False'],
