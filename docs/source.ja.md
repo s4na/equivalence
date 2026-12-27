@@ -169,6 +169,8 @@ equiv trace-rails --root examples/rails \
 
 関連する子の一覧では、親に `has_many`、子に対応する `belongs_to` を1つずつ宣言できます。
 関連名だけをシンボルで指定し、オプションやほかのモデル処理を加えず、規約どおりの整数の外部キーを使います。
+親と子のテーブルはどちらも既定の ID を持ち、宣言が1つに定まる必要があります。
+親の名前が `lf` で終わる場合は、テーブル名の末尾に複数形の `lves` を使います。
 親をモデルから `find`、`find_by`、`find_by!` で取得し、子の一覧に対して
 `where`、`order`、`limit`、`offset`、`all` を使えます。
 たとえば `render json: tray.probes.order(:id), only: [:id, :unit]` では、

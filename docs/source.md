@@ -200,7 +200,9 @@ can supply fields without arguments.
 
 For a related list, the owner can declare one `has_many` and the child one
 matching `belongs_to`. Use plain symbol names, no options or other model
-code, and a conventional integer foreign key. Find the owner with `find`,
+code, and a conventional integer foreign key. Both tables need a single
+declaration with the default ID. For the owner, the reader also recognizes
+names ending in `lf` with a plural in `lves`. Find the owner with `find`,
 `find_by` or `find_by!` on the model. The reader follows `where`, `order`,
 `limit`, `offset` and `all` on that collection. With
 `render json: tray.probes.order(:id), only: [:id, :unit]`, for example,

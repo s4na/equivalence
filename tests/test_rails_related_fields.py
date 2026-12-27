@@ -125,6 +125,23 @@ class RelatedFields(unittest.TestCase):
         for source in (
             SCHEMA.replace("tray_id", "other_id"),
             SCHEMA.replace("bigint", "string"),
+            SCHEMA.replace("create_table :trays", "create_table :trays, id: false"),
+            SCHEMA.replace("create_table :trays", "create_table :other"),
+            SCHEMA.replace(
+                "create_table :trays",
+                "create_table :trays do |t|; end; create_table :trays",
+            ),
         ):
-            self.put("db/schema.rb", source)
-            self.assertEqual(set(self.fields("rows.order(:id)")), {"", "/error"})
+            with self.subTest(source=source):
+                self.put("db/schema.rb", source)
+                self.assertEqual(set(self.fields("rows.order(:id)")), {"", "/error"})
+
+    def test_parent_nouns_ending_in_lf_require_the_matching_plural(self):
+        self.put("app/models/shelf.rb", OWNER.replace("Tray", "Shelf"))
+        self.put("app/models/probe.rb", ITEM.replace("tray", "shelf"))
+        for table in ("shelves", "shelfs"):
+            with self.subTest(table=table):
+                schema = SCHEMA.replace("trays", table).replace("tray_id", "shelf_id")
+                self.put("db/schema.rb", schema)
+                fields = self.fields("rows, only: :unit", "Shelf.find(params[:tray])")
+                self.assertEqual("/*/unit" in fields, table == "shelves")

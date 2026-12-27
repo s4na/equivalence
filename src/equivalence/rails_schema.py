@@ -39,10 +39,24 @@ def schema_columns(ctx, model, *, association=None):
     schema = ctx.parse("db/schema.rb", optional=True)
     columns = _columns(_table(schema, table))
     if association:
+        if not _parent_columns(schema, owner):
+            return {}
         foreign = columns.get(_path(owner) + "_id")
         if text(field(foreign, "method")) not in ("integer", "bigint"):
             return {}
     return columns
+
+
+def _parent_columns(schema, owner):
+    """A missing or keyless owner cannot supply the ID used for this list."""
+    stem = _path(owner)
+    if stem.endswith("lf"):
+        table = stem[:-1] + "ves"
+    else:
+        table = stem + "s"
+        if classify(table) != owner:
+            return {}
+    return _columns(_table(schema, table))
 
 
 def _plain_model(ctx, model, association):
