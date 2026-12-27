@@ -153,6 +153,14 @@ The reader applies literal `only` and `except` filters for the selected
 action. A before callback that always responds stops the trace before
 the action and its after callbacks.
 
+Inside a before callback, `head` or `render` sets the response. The
+method continues until `return` or its end. For example, if one branch
+sets a response and a write follows the branch, `queries` can list the
+same line once for each possible path. These are candidates. The reader
+keeps the result `unknown` and cannot count actual executions. Only paths
+without a response carry values into the action. A conditional response
+inside a helper or a larger expression can leave the paths unresolved.
+
 For one named condition such as `before_action :deny, if: :blocked?`,
 the reader follows the predicate and keeps both possible paths. If
 `deny` responds, only the path that skipped it reaches the action.
