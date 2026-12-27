@@ -252,11 +252,15 @@ The check requires a single explicit Go version of 1.22 or later in a
 plain, unquoted `go.mod` of up to 1 MiB. It rejects `godebug` settings.
 It cannot verify a workspace, source directives or environment overrides.
 
-For direct calls to generated local helpers, `--audit-gaps` also checks for
-a unique definition, matching argument counts and an explicit return path.
-An absent or empty function leaves the calling handler unresolved. Variadic
-arguments, splats and complex control flow may also remain unresolved.
-Record the results separately to check the returned values.
+For generated local helpers, `--audit-gaps` follows calls from each handler
+through registered functions and methods in the entry package. It checks
+for cycles, a unique definition and matching argument counts. For a linked
+function from another local package, a reachable bare return or explicit
+`return nil` leaves the calling handler unresolved. In simple branches of
+that function every path must return a value before the final `nil`
+added by the generator. Variadic arguments, splats and complex control
+flow may remain unresolved. Record results separately to check the values
+of expressions at runtime.
 
 ## Check a schema without the server
 
@@ -306,7 +310,11 @@ The JSON report uses one-based positions in `routes.json`:
 - For native servers, `unresolved_handlers` lists routes whose generated
   implementation is missing or cannot be traced. The Go check follows
   bindings, public methods, simple delegation and explicit replies or
-  implicit HTML views. The Rails check follows the resolver, factory,
+  implicit HTML views. A call on literal `self` can delegate to a private
+  method if the generated dispatch function is present and forwards the
+  receiver and arguments. For calls with no arguments the check also looks
+  for required positional and keyword arguments in the selected method.
+  The Rails check follows the resolver, factory,
   registrations and response operations. For a generated `http.Redirect`
   call it also checks the writer and request, the Location header set
   before the status, and the headers returned to Rack. Both checks read syntax trees.

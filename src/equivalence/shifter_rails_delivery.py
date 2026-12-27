@@ -66,8 +66,8 @@ def _definitions(initializer):
         require(_local(node) == "register", "unknown initialization")
         owner, name, fn = _args(node)
         key = literal(owner), literal(name)
+        helpers.register(key, fn)
         if key[0] == "" and key[1].startswith("@helper"):
-            helpers.register(key[1], fn)
             continue
         require(key not in result and fn.type == "lambda", "ambiguous handler")
         result[key] = fn

@@ -173,6 +173,57 @@ class GoDelivery(unittest.TestCase):
                 self.actions.write_text(broken)
                 self.assertEqual(self.gaps(), [1])
 
+    def test_explicit_self_requires_dispatch(self):
+        reply = 'return c.invoke("head", []any{204}, nil)'
+        delegate = 'return c.invokeSelf("finish", nil, nil)'
+        program = _ACTIONS.replace(reply, delegate).replace(
+            "func install(v *vm) {",
+            'func install(v *vm) {\n v.method("PaperController", "finish", false, false, nativeMethod2)',
+        )
+        helper = "func nativeMethod2(c *frame, args []any) any { " + reply + " }"
+        runtime = (
+            _DISPATCH.replace(
+                "c.dispatch(name,args)",
+                "c.dispatch(c.self, name, args, block, implicitReceiver)",
+            ).replace(
+                "dispatch(name string, args []any)",
+                "dispatch(recv any, name string, args []any, b block, mode callMode)",
+            )
+            + """
+func (c *frame) invokeSelf(name string, args []any, b block) any {
+ return c.dispatch(c.self, name, args, b, allowPrivate)
+}
+"""
+        )
+        self.actions.write_text(program + helper)
+        for changed in (
+            _DISPATCH,
+            runtime.replace("allowPrivate", "implicitReceiver"),
+            runtime.replace("c.self,", "nil,"),
+        ):
+            self.dispatch.write_text(changed)
+            self.assertEqual(self.gaps(), [1])
+        self.dispatch.write_text(runtime)
+        self.assertEqual(self.gaps(), [])
+        override = (program + helper).replace(
+            "func install(v *vm) {",
+            'func install(v *vm) {\n v.method("PrintsController", "finish", false, false, nativeMethod3)',
+        )
+        for guard, gaps in (
+            ("checkArity(args, 0, 1)", []),
+            ("checkArity(args, 1, 1)", [1]),
+            ('args, keywords := splitKeywords(args, []string{"id"}, []string{})', [1]),
+        ):
+            child = helper.replace("nativeMethod2", "nativeMethod3").replace(
+                reply, guard + "; " + reply
+            )
+            self.actions.write_text(override + "\n" + child)
+            self.assertEqual(self.gaps(), gaps)
+        self.actions.write_text(program)
+        self.assertEqual(self.gaps(), [1])
+        self.actions.write_text(_ACTIONS.replace("c.invoke(", "c.invokeSelf("))
+        self.assertEqual(self.gaps(), [1])
+
     def test_uninstalled_program(self):
         self.dispatch.write_text(_DISPATCH.replace("install(v)", "// install(v)"))
         self.assertEqual(self.gaps(), [1, 2, 3])
