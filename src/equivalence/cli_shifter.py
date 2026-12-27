@@ -63,12 +63,12 @@ def register(commands):
 
     native = commands.add_parser(
         "reproduce-shifter-native",
-        help="reproduce a native Rails-to-Go server without running the application",
+        help="reproduce a native Rails or Go server without running the application",
     )
     native.add_argument("--root", type=Path, required=True)
     native.add_argument("--source", type=Path, required=True)
     native.add_argument("--shifter", type=Path, required=True)
-    native.add_argument("--ruby", type=Path, required=True)
+    native.add_argument("--ruby", type=Path, help="required when reading Rails source")
     native.add_argument("--json", type=Path, required=True)
     native.set_defaults(handler=_native)
 

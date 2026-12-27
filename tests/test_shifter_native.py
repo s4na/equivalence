@@ -187,3 +187,37 @@ class NativeFiles(unittest.TestCase):
             self.assertEqual(result["result"], "unknown")
             self.assertNotIn("private", json.dumps(result))
             self.assertNotIn("routes", result)
+
+    def test_rails_output_requires_no_ruby_process(self):
+        # A native Rails server stores the router report at the root.
+        shutil.rmtree(self.source / "config")
+        (self.source / "main.go").write_text("package main")
+        for root in (self.root, self.reference):
+            (root / "shifter-native.json").write_text(
+                json.dumps({**self.info, "target": "to-rails"})
+            )
+            (root / "shifted/routes.json").rename(root / "routes.json")
+            shutil.rmtree(root / "shifted")
+            for file in root.glob("*.go"):
+                file.unlink()
+            for file in ["go.mod", "go.sum"]:
+                (root / file).unlink()
+            (root / "config").mkdir()
+            (root / "config/routes.rb").write_text('raise "private"')
+
+        def regenerate(command, **opts):
+            self.assertEqual(command[:3], [self.tool, "native", "to-rails"])
+            self.assertEqual((command[3] / "main.go").read_text(), "package main")
+            shutil.copytree(self.reference, command[4])
+            return subprocess.CompletedProcess(command, 0)
+
+        self.run.side_effect = regenerate
+        result = reproduce_native(self.root, self.tool, source=self.source)
+        self.assertEqual(result["result"], "reproduced")
+        self.assertEqual(result["target"], "to-rails")
+        self.assertEqual(result["routes"], 2)
+        self.assertEqual(result["files"], 3)
+        (self.root / "config/routes.rb").write_text("")
+        result = reproduce_native(self.root, self.tool, source=self.source)
+        self.assertEqual(result["result"], "unknown")
+        self.assertNotIn("routes", result)

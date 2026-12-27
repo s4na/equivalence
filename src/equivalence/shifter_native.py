@@ -1,4 +1,4 @@
-"""Check native Rails-to-Go output without compiling or executing either app."""
+"""Check native Go and Rails output without compiling or executing either app."""
 
 import subprocess
 
@@ -20,12 +20,14 @@ def _registrations(app):
         isinstance(manifest, dict)
         and set(manifest) == {"format", "target", "routes"}
         and manifest["format"] == "shifter-native-v1"
-        and manifest["target"] == "to-go"
+        and manifest["target"] in ("to-go", "to-rails")
         and type(manifest["routes"]) is int
         and 0 < manifest["routes"] <= 4096,
         "unsupported native manifest",
     )
-    router = read_json((app / "shifted/routes.json").read_bytes())
+    target = manifest["target"]
+    table = "shifted/routes.json" if target == "to-go" else "routes.json"
+    router = read_json((app / table).read_bytes())
     require(
         isinstance(router, dict)
         and router.get("format") == "shifter-routes-v1"
@@ -52,16 +54,14 @@ def _registrations(app):
         route_pattern(method, path, "ruby")
         require((method, path) not in seen, "repeated native registration")
         seen.add((method, path))
-    return len(seen)
+    return target, len(seen)
 
 
 def reproduce_native(root, executable, *, source, ruby=None):
     """Return no route identifiers, generated code or tool output."""
     report = {"version": 1, "scope": _SCOPE, "result": "unknown"}
     try:
-        require(
-            source is not None and ruby is not None, "expected Rails source and Ruby"
-        )
+        require(source is not None, "expected original source")
         with snapshots([root], executable, source=source, ruby=ruby) as inputs:
             app = inputs.apps[0]
             require(
@@ -71,14 +71,15 @@ def reproduce_native(root, executable, *, source, ruby=None):
                     for directory in (inputs.source, app)
                     for name in ("shifter.json", "shifter-project.json")
                 ),
-                "expected original Rails source and one native output",
+                "expected original source and one native output",
             )
-            routes = _registrations(app)
-            files = reproduced_files(inputs, ["native", "to-go", inputs.source])
+            target, routes = _registrations(app)
+            require(target != "to-go" or ruby is not None, "Rails source requires Ruby")
+            files = reproduced_files(inputs, ["native", target, inputs.source])
             return {
                 **report,
                 "result": "reproduced",
-                "target": "to-go",
+                "target": target,
                 "files": files,
                 "routes": routes,
             }
