@@ -11,6 +11,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from test_shifter_rails_delivery import native_rails_fixture
+
 from equivalence.cli import main
 
 
@@ -177,6 +179,7 @@ class GapAudit(unittest.TestCase):
         self.assertEqual(result["gaps"]["untested"], [1])
 
     def test_native_plan_implies_audit_and_rejects_unplanned_cases(self):
+        native_rails_fixture(self.project)
         plan = self.base / "plan.json"
         cases = self.bundle.pop("contracts")
         cases["hit"]["request"] = self.record["request"]
@@ -241,7 +244,17 @@ class GapAudit(unittest.TestCase):
         self.assertEqual(result["coverage"]["remaining"], 0)
         self.assertEqual(result["gaps"]["unimplemented"], [1])
 
+    def test_identical_missing_program_despite_complete_evidence(self):
+        native_rails_fixture(self.project)
+        (self.project / "lib/actions.rb").unlink()
+        result = self.run_audit(native=True)
+        self.assertEqual(result["result"], "unknown")
+        self.assertEqual(result["gaps"]["unresolved_handlers"], [1])
+        self.assertEqual(result["gaps"]["generated"]["absent"], [])
+        self.assertEqual(result["gaps"]["untested"], [])
+
     def test_native_routes_need_cases_too(self):
+        native_rails_fixture(self.project)
         self.assertEqual(
             self.run_audit(native=True, cases=False)["gaps"]["untested"], [1]
         )

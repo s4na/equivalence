@@ -123,6 +123,7 @@ class NativeFiles(unittest.TestCase):
             )
             self.assertEqual(report["result"], "unknown")
             self.assertEqual(report["gaps"]["untested"], [1, 2])
+            self.assertEqual(report["gaps"]["unresolved_handlers"], [1, 2])
             self.assertIn("schema", report["gaps"])
             return report["gaps"]["schema"]
 

@@ -166,6 +166,14 @@ Fizzy と Campfire の既存の採点も再実行し、結果が変わらない�
 
 この検査ではアプリも SQL も実行していない。初期化、移行後のデータ、アプリの動作は未検証。
 
+### 生成した Rails の処理本体を調べる
+
+[ONCE](https://github.com/basecamp/once/tree/864ec7c61ebeb11ede79dbe6eef1beb5b4cbe19f) のインストーラー配信サーバーを
+[Shifter](https://github.com/s4na/shifter/tree/75d0f1a11b80b31bbb7aeed1f9b371bbb904f8f9) で Rails に変換し、
+[Equivalence](https://github.com/s4na/equivalence/tree/d0a44f137524ed57c4e18ccb632e7d8cd4400db2) で静的に検査した。
+再生成した 22 ファイルが一致し、2 経路とも登録先から応答処理までたどれた。
+アプリは起動していない。両経路とも実行記録がなく、判定は `unknown`。
+
 ## 処理の途中を Lean でどう表すか
 
 まず、型を持つ共通の中間表現を作り、**コミットやジョブ投入などの境界で状態の対応を Lean で検証する**方法を試す。
