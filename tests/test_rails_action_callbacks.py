@@ -41,6 +41,20 @@ class Registrations(unittest.TestCase):
             with self.subTest(action=action):
                 self.assertEqual(self.compile(code, action), (names, []))
 
+    def test_missing_callback_is_checked_before_action_filters(self):
+        for phase in ("before", "after", "around"):
+            skip = f"skip_{phase}_action :check"
+            with self.subTest(phase=phase):
+                for prefix in ("", f"{phase}_action :check; {skip}; "):
+                    code = f"{prefix}{skip}, only: :show"
+                    names, gaps = self.compile(code, "index")
+                    self.assertEqual(names, [])
+                    self.assertEqual(len(gaps), 1)
+                    self.assertIn(
+                        f"missing controller callback: skip_{phase}", gaps[0]["reason"]
+                    )
+                    self.assertEqual(self.compile(code + ", raise: false"), ([], []))
+
     def test_same_name_can_have_three_phases(self):
         code = """
           before_action :check, :last

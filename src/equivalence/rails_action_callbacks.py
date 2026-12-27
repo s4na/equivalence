@@ -89,12 +89,14 @@ class ActionCallbacks:
                 self.entries.move_to_end(key, last=not first)
 
     def _skip(self, key, node, method, opts, active):
-        if active is False:
-            return
+        # Rails looks up the registration while loading the controller,
+        # before applying any per-action restrictions.
         entry = self.entries.get(key)
         if entry is None:
             if text(opts.get("raise")) != "false":
                 self.ctx.gap("missing controller callback: " + method, node)
+        elif active is False:
+            return
         elif active and not (opts.keys() & {"only", "except", "if", "unless"}):
             del self.entries[key]
         elif active:

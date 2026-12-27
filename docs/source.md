@@ -147,6 +147,8 @@ The reader resolves named controller callbacks in declaration order,
 including inherited callbacks and declarations in a concern's `included`
 block. A repeated symbol replaces the earlier registration in the same
 phase. A matching `skip_before_action` removes only the before callback.
+Skipping a missing callback leaves a gap even if the action is excluded,
+unless the skip specifies `raise: false`.
 The reader applies literal `only` and `except` filters for the selected
 action. A before callback that always responds stops the trace before
 the action. Unresolved conditions, active after or around callbacks and

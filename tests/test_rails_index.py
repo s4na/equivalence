@@ -345,7 +345,7 @@ class RailsDeclarations(unittest.TestCase):
 
     def test_unfollowed_action_callbacks_leave_a_gap_only_where_applicable(self):
         for phase in ("around", "after"):
-            for prefix in ("", "append_", "prepend_", "skip_"):
+            for prefix in ("", "append_", "prepend_"):
                 name = f"{prefix}{phase}_action"
                 with self.subTest(callback=name):
                     self.add(
