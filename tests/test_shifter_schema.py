@@ -137,6 +137,29 @@ class SchemaFiles(unittest.TestCase):
         self.run.assert_called_once()
         self.assertFalse(self.run.call_args.kwargs["cwd"].exists())
 
+    def test_float_notation_and_exact_integer_defaults(self):
+        for source, sql, result in (
+            ("1000000000000000.0", "1e+15", "reproduced"),
+            ("0.000001", "1.0e-6", "reproduced"),
+            ("0.000001", "1.1e-6", "different"),
+            ("9007199254740993", "9007199254740993", "reproduced"),
+            ("9007199254740993", "9007199254740992", "different"),
+        ):
+            with self.subTest(source=source, sql=sql):
+                self.schema.write_text(
+                    RAILS.replace(
+                        "t.string :shade_code",
+                        f"t.float :distance, default: {source}\n    t.string :shade_code",
+                    )
+                )
+                self.generated(
+                    DDL.replace(
+                        '"shade_code" VARCHAR',
+                        f'"distance" FLOAT DEFAULT {sql},\n  "shade_code" VARCHAR',
+                    )
+                )
+                self.cli(result, int(result == "different"))
+
     def test_applies_the_source_inflections(self):
         self.rules.parent.mkdir(parents=True)
         self.rules.write_text("""

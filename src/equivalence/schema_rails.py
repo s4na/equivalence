@@ -1,6 +1,7 @@
 """Extract the declared structure of a literal Rails schema without running Ruby."""
 
 import hashlib
+import math
 import re
 
 import tree_sitter_ruby
@@ -145,9 +146,9 @@ def _default(kind, node, limit):
         _check(not re.search(r"[\r\n]", value))
         return "'" + value.replace("'", "''") + "'"
     if kind == "float" and re.fullmatch(r"-?(?:0|[1-9][0-9]*)\.[0-9]+", text(node)):
-        value = repr(float(text(node)))
-        _check(re.fullmatch(r"-?[0-9]+\.[0-9]+", value))
-        return value
+        value = float(text(node))
+        _check(math.isfinite(value))
+        return repr(value)
     _check(kind in ("integer", "bigint", "float"))
     number = _integer(node)
     if limit:

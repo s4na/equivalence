@@ -3,6 +3,7 @@
 import math
 import re
 from collections.abc import Iterator
+from decimal import Decimal, InvalidOperation
 
 from .model import Unsupported, require
 from .schema_shape import Column, Shape
@@ -72,6 +73,15 @@ def _column(row: str) -> Column:
         )
     if has_default:
         require(_literal(kind, size, value), "unsupported column default")
+        # Ruby can print an exponent where Python uses a decimal point.
+        # Leave integer defaults exact, including those beyond float precision.
+        if kind == "FLOAT" and ("." in value or "e" in value):
+            rendered = repr(float(value))
+            try:
+                require(Decimal(value) == Decimal(rendered), "imprecise float default")
+            except InvalidOperation:
+                raise Unsupported("unsupported float default") from None
+            value = rendered
     return field, sql_type, not_null, value if has_default else None, False
 
 
