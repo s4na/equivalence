@@ -20,8 +20,19 @@ def register(commands):
         required=True,
         help="absolute path to a trusted executable",
     )
-    command.add_argument(
+    compare = command.add_mutually_exclusive_group()
+    compare.add_argument(
         "--against", type=Path, help="compare with another generated application"
+    )
+    compare.add_argument(
+        "--source",
+        type=Path,
+        help="regenerate a complete app or project from its original source",
+    )
+    command.add_argument(
+        "--ruby",
+        type=Path,
+        help="absolute path to a trusted Ruby executable for Rails source",
     )
     command.add_argument("--json", type=Path, required=True)
     command.set_defaults(handler=_inspect)
@@ -31,12 +42,18 @@ def _inspect(args):
     require(
         all(
             not args.json.resolve().is_relative_to(root.resolve())
-            for root in (args.root, args.against)
+            for root in (args.root, args.against, args.source)
             if root is not None
         ),
         "write the report outside the inspected application",
     )
-    report = inspect_shifter(args.root, args.shifter, against=args.against)
+    report = inspect_shifter(
+        args.root,
+        args.shifter,
+        against=args.against,
+        source=args.source,
+        ruby=args.ruby,
+    )
     output(args.json, json.dumps(report, indent=2) + "\n")
     rows = report.get("differences") or report["routes"]
     print(report["result"], len(rows))

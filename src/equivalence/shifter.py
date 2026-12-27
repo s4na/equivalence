@@ -65,8 +65,12 @@ def _bindings(directory, document):
     return bindings
 
 
-def _plan(directory, doc):
+def _plan(directory, doc, source_routes):
     bindings = _bindings(directory, doc)
+    if source_routes is not None:
+        require(
+            source_routes == bindings.keys(), "source and generated route sets differ"
+        )
     disabled = disabled_statuses(directory, doc["target"], bindings)
     rows = []
     private = {}
@@ -87,14 +91,16 @@ def _plan(directory, doc):
     return {"target": doc["target"], "routes": rows}, private
 
 
-def inspect_shifter(root, executable, *, against=None):
+def inspect_shifter(root, executable, *, against=None, source=None, ruby=None):
     """Keep uncertainty explicit and never return SQL, source paths or arguments."""
     report = {"version": 1, "scope": _SCOPE, "result": "unknown", "routes": []}
     try:
         roots = [root] if against is None else [root, against]
-        with verified_bundles(roots, executable) as snapshots:
+        with verified_bundles(roots, executable, source=source, ruby=ruby) as snapshots:
             first, left = _plan(*snapshots[0])
             result = {**report, **first, "result": "candidates"}
+            if source is not None:
+                result["reproduced_from_source"] = True
             if against is not None:
                 second, right = _plan(*snapshots[1])
                 result["against"] = second

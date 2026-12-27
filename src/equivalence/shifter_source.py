@@ -1,0 +1,132 @@
+"""Reproduce a complete application or project with a trusted local generator."""
+
+import os
+import subprocess
+
+from .inventory import scan_routes
+from .model import require
+from .observation_json import read_json
+
+
+def project_plan(directory):
+    """Only complete default projects qualify for whole-server inspection."""
+    report = read_json((directory / "shifter-project.json").read_bytes())
+    require(
+        not (directory / "shifter.json").exists()
+        and isinstance(report, dict)
+        and report.get("target") in ("to-go", "to-rails")
+        and isinstance(report.get("application"), dict)
+        and report["application"].get("issues") == []
+        and isinstance(report.get("parts"), dict)
+        and all(
+            isinstance(part, dict)
+            and type(part.get("issues")) is int
+            and part["issues"] == 0
+            for part in report["parts"].values()
+        ),
+        "incomplete or ambiguous Shifter project",
+    )
+    return {**report["application"], "target": report["target"]}
+
+
+def _source_routes(source, origin):
+    directory = source
+    if origin == "go":
+        # Shifter inspects one Go package. Nested packages register their own routes.
+        directory = source.parent / "package"
+        directory.mkdir()
+        for file in source.iterdir():
+            if (
+                file.is_file()
+                and file.suffix == ".go"
+                and not file.name.startswith(("_", "."))
+            ):
+                (directory / file.name).hardlink_to(file)
+    keys, stats = scan_routes(directory)
+    require(
+        stats["language"] == ("go" if origin == "go" else "ruby")
+        and not any(
+            stats[name] for name in ("unsupported", "syntax_errors", "duplicates")
+        )
+        and keys,
+        "incomplete source route evidence",
+    )
+    return keys
+
+
+def _same_files(original, rebuilt):
+    if rebuilt.is_symlink() or not rebuilt.is_dir():
+        return False
+    files = {p.name: p for p in original.iterdir()}
+    if set(files) != {p.name for p in rebuilt.iterdir()}:
+        return False
+    for name, file in files.items():
+        other = rebuilt / name
+        if file.is_dir():
+            if not _same_files(file, other):
+                return False
+        elif (
+            other.is_symlink()
+            or not other.is_file()
+            or other.stat().st_size != file.stat().st_size
+            or other.read_bytes() != file.read_bytes()
+        ):
+            return False
+    return True
+
+
+def _environment(directory, ruby):
+    path = os.defpath
+    if ruby is not None:
+        # Shifter invokes Ruby by name. Expose only the explicitly selected binary.
+        tools = directory / "tools"
+        tools.mkdir()
+        (tools / "ruby").symlink_to(ruby)
+        path = str(tools)
+        require(os.pathsep not in path, "invalid temporary executable search path")
+    return {"PATH": path, "TMPDIR": str(directory), "LC_ALL": "C.UTF-8"}
+
+
+def reproduce(inputs, document, mode):
+    """Return route evidence only after reproducing every generated file."""
+    source = inputs.source
+    origin = document.get("origin")
+    require(
+        origin in ("go", "rails")
+        and not (source / "shifter.json").exists()
+        and not (source / "shifter-project.json").exists(),
+        "expected original Go or Rails source",
+    )
+    require(
+        origin != "rails" or inputs.ruby is not None,
+        "Rails source requires an explicit Ruby executable",
+    )
+    first = "to-go" if origin == "rails" else "to-rails"
+    directions = [first]
+    if document["target"] != first:
+        require(mode == "app", "unsupported project direction")
+        directions.append(document["target"])
+    routes = _source_routes(source, origin)
+    work = source.parent
+    env = _environment(work, inputs.ruby)
+    for index, direction in enumerate(directions):
+        destination = work / f"regenerated{index}"
+        result = subprocess.run(
+            [inputs.shifter, mode, direction, source, destination],
+            cwd=work,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
+        require(
+            result.returncode == 0, "Shifter could not regenerate the complete output"
+        )
+        source = destination
+    require(
+        _same_files(inputs.apps[0], source),
+        "source did not reproduce the generated files",
+    )
+    return routes

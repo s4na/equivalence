@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from .model import require
 from .observation_json import observation_key, read_json
 from .shifter_snapshot import snapshots
+from .shifter_source import project_plan, reproduce
 
 _TARGETS = {
     "to-go": ("main.go", "//", "to-rails"),
@@ -59,10 +60,18 @@ def _verify(tool, directory, direction, document):
 
 
 @contextmanager
-def verified_bundles(roots, executable):
+def verified_bundles(roots, executable, *, source=None, ruby=None):
     """Verify the private copies used for all route and plan comparisons."""
-    with snapshots(roots, executable) as inputs:
+    with snapshots(roots, executable, source=source, ruby=ruby) as inputs:
+        app = inputs.apps[0]
+        if inputs.source is not None and (app / "shifter-project.json").is_file():
+            project = project_plan(app)
+            yield [(app, project, reproduce(inputs, project, "project"))]
+            return
         applications = [(d, *_manifest(d)) for d in inputs.apps]
         for directory, document, direction in applications:
             _verify(inputs.shifter, directory, direction, document)
-        yield [(directory, doc) for directory, doc, _ in applications]
+        routes = None
+        if inputs.source is not None:
+            routes = reproduce(inputs, applications[0][1], "app")
+        yield [(directory, doc, routes) for directory, doc, _ in applications]
