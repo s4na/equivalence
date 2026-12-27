@@ -22,7 +22,9 @@ def aspects(handler, endpoint, origin):
     require(isinstance(fields, dict), "invalid input filter")
     fields = fields.copy()
 
-    response = _take(spec, "status", "body", "content_type", "json_object")
+    response = _take(
+        spec, "status", "body", "content_type", "json_object", "calculation"
+    )
     # A redirect stores its destination in the slot normally used for a symbol.
     if spec["kind"] == "rails_redirect":
         response["redirect"] = route["target"]

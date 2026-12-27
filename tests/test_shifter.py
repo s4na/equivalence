@@ -137,6 +137,7 @@ class GeneratedBindings(unittest.TestCase):
             [{"pattern": "GET /items/:", "changed": ["response"]}],
         )
         self.assertNotIn("private", json.dumps(report))
+        return report
 
     def redirect(self, destination):
         self.route.update(target=destination, path_style="rails")
@@ -183,6 +184,26 @@ class GeneratedBindings(unittest.TestCase):
         self.go_object([{"name": "first", "utc": True}, {"name": "other", "utc": True}])
         self.sample()
         self.unknown()
+
+    def test_go_calculation_difference_keeps_expression_private(self):
+        self.plan["origin"] = "go"
+        steps = ["x", "81371", ">="]
+        self.plan["endpoints"] = [
+            {
+                "kind": "go_calculation",
+                "status": 200,
+                "route": self.route,
+                "content_type": "application/json",
+                "calculation": [{"name": "private", "steps": steps}],
+                "path_checks": [{"name": "id", "bits": 32, "failure": {"status": 400}}],
+            }
+        ]
+
+        def change_comparison():
+            steps[-1] = ">"
+
+        report = self.check_response_difference(change_comparison)
+        self.assertNotIn("81371", json.dumps(report))
 
     def test_path_error_message_differences_do_not_reveal_the_message(self):
         self.plan["origin"] = "go"

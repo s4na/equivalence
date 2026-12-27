@@ -3,6 +3,8 @@
 import re
 
 from .model import require
+from .shifter_calculation import validate_calculation
+from .shifter_path_checks import path_checks
 
 _REDIRECT = re.compile(
     r"redirect:(301|302|303|307|308):(?:/[A-Za-z0-9_~-]+)+(?:/(:[a-zA-Z_][a-zA-Z0-9_]*))?"
@@ -33,19 +35,24 @@ def _redirect(endpoint, origin):
 
 def _go_object(endpoint, origin):
     content = endpoint.get("content_type")
-    fields = endpoint.get("json_object")
+    calculated = endpoint["kind"] == "go_calculation"
+    payload = {"calculation", "path_checks"} if calculated else {"json_object"}
     require(
         origin == "go"
-        and set(endpoint) == _COMMON | {"content_type", "json_object"}
+        and set(endpoint) == _COMMON | {"content_type"} | payload
         and endpoint["status"] not in (204, 205, 304)
         and isinstance(content, str)
         and content
-        and not any(c in content for c in "\r\n\x00")
-        and isinstance(fields, list)
-        and fields,
+        and not any(c in content for c in "\r\n\x00"),
         "incomplete Go JSON response",
     )
+    if calculated:
+        path_checks(endpoint, origin)
+        validate_calculation(endpoint["calculation"])
+        return
 
+    fields = endpoint["json_object"]
+    require(isinstance(fields, list) and fields, "missing Go JSON fields")
     names = set()
     clock = False
     for field in fields:
@@ -123,12 +130,13 @@ def validate_response(endpoint, origin):
         _presence(endpoint, origin, write)
     if kind == "rails_redirect":
         _redirect(endpoint, origin)
-    elif kind == "go_json_object":
+    elif kind in ("go_json_object", "go_calculation"):
         _go_object(endpoint, origin)
     else:
         require(
             kind
             in ("list", "one", "write", "exec", "json", "empty", "text", "rails_health")
-            and "json_object" not in endpoint,
+            and "json_object" not in endpoint
+            and "calculation" not in endpoint,
             "unsupported response kind",
         )
