@@ -153,6 +153,133 @@ class CallbackTrace(unittest.TestCase):
                 self.assertEqual(report["queries"][-1]["inputs"], ["normal"])
                 self.assertEqual(report["queries"][1]["inputs"], ["detail"])
 
+    def test_a_response_does_not_replace_a_return_in_a_before_callback(self):
+        for finish in ("", "return"):
+            with self.subTest(finish=finish):
+                report = self.trace(f"""
+                    before_action :gate
+                    after_action :success
+                    def gate
+                      @key = params[:good]
+                      if params[:deny]
+                        @key = params[:blocked]
+                        head :forbidden
+                        {finish}
+                      end
+                      Sample.create!(name: @key)
+                    end
+                    def show; render json: {{key: @key}}; end
+                    def success; Sample.create!(name: @key); end
+                """)
+                *inside, after = report["queries"]
+                expected = [["good"]] if finish else [["blocked"], ["good"]]
+                self.assertCountEqual([q["inputs"] for q in inside], expected)
+                self.assertEqual(after["inputs"], ["good"])
+                (out,) = report["outputs"]
+                self.assertEqual(out["inputs"], ["good"])
+                self.assertEqual(out["guard_inputs"], ["deny"])
+
+    def test_a_denial_runs_the_rest_of_each_enclosing_statement_list(self):
+        report = self.trace("""
+            before_action :gate
+            after_action :success
+            def gate
+              @row = Sample.find(params[:id])
+              if params[:enabled]
+                if params[:deny]
+                  @row.update!(name: params[:blocked])
+                  render json: { error: params[:message] }, status: :forbidden
+                end
+                Sample.create!(inner: @row.name)
+              end
+              Sample.create!(outer: @row.name)
+            end
+            def show; render json: {name: @row.name}; end
+            def success; Sample.create!(success: @row.name); end
+        """)
+        for key in ("inner", "outer"):
+            calls = [q for q in report["queries"] if key in q["arguments"]]
+            self.assertCountEqual(
+                [q["inputs"] for q in calls], [["blocked", "id"], ["id"]]
+            )
+        self.assertEqual(report["queries"][-1]["inputs"], ["id"])
+        error, value = report["outputs"]
+        self.assertEqual(error["inputs"], ["message"])
+        self.assertEqual(value["inputs"], ["id"])
+        self.assertEqual(value["guard_inputs"], ["deny", "enabled"])
+
+    def test_returns_after_an_existing_response_do_not_decide_action_entry(self):
+        report = self.trace("""
+            before_action :gate
+            after_action :success
+            def gate
+              @key = params[:good]
+              if params[:deny]
+                @key = params[:blocked]
+                head :forbidden
+              end
+              return if params[:skip]
+              Sample.create!(name: @key)
+            end
+            def show; render json: {key: @key}; end
+            def success; Sample.create!(name: @key); end
+        """)
+        *inside, after = report["queries"]
+        self.assertCountEqual([q["inputs"] for q in inside], [["blocked"], ["good"]])
+        self.assertEqual(after["inputs"], ["good"])
+        (out,) = report["outputs"]
+        self.assertEqual(out["guard_inputs"], ["deny"])
+        self.assertEqual(out["inputs"], ["good"])
+
+    def test_response_in_an_expression_or_helper_keeps_a_gap(self):
+        for body in (
+            "@key = if params[:deny]; head :forbidden; params[:halt]; else; params[:good]; end",
+            "@key = params[:good]; check",
+        ):
+            with self.subTest(body=body):
+                report = self.trace(f"""
+                    before_action :gate
+                    def gate; {body}; end
+                    def check; head :forbidden if params[:deny]; end
+                    def show; render json: {{ key: @key }}; end
+                """)
+                self.assertTrue(
+                    any("conditional response" in g["reason"] for g in report["gaps"])
+                )
+                self.assertEqual(report["outputs"][0]["inputs"], ["good"])
+
+    def test_multiple_responses_leave_separate_candidates_at_the_same_site(self):
+        report = self.trace("""
+            before_action :gate
+            def gate
+              case params[:status]
+              when "blocked"
+                @key = params[:blocked]
+                head :forbidden
+              when "missing"
+                @key = params[:missing]
+                head :not_found
+              else
+                @key = params[:good]
+              end
+              Sample.create!(name: @key)
+            end
+            def show; render json: {key: @key}; end
+        """)
+        self.assertCountEqual(
+            [q["inputs"] for q in report["queries"]],
+            [["blocked"], ["missing"], ["good"]],
+        )
+        sites = {report["nodes"][q["node"]]["line"] for q in report["queries"]}
+        self.assertEqual(len(sites), 1)
+        (out,) = report["outputs"]
+        self.assertEqual(out["inputs"], ["good"])
+        self.assertEqual(out["guard_inputs"], ["status"])
+        self.assertIn(
+            "statements after a conditional callback response",
+            [g["reason"] for g in report["gaps"]],
+        )
+
     def test_definite_denial_stops_action_and_after_callbacks(self):
         report = self.trace("""
             before_action :deny
