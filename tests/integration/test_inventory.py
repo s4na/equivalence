@@ -11,9 +11,14 @@ from equivalence.inventory import inventory
 
 ROUTES = """
   root "pages#index"
+  match "review" => "checks#check", via: [:get, :post]
+  match "submit", to: "checks#save", via: :post
   namespace "tools", path: "/services/" do
+    match "/", to: "portal#index", via: [:get, :head]
     resources :meters, path: "measurement/probes", only: %i[show index] do
       resource :sensor, path: :module, only: %i[show update]
+      match :verify, via: %i[put patch], on: :member
+      match "lookup", to: "meters#find", via: %w[GET HEAD], on: :collection
     end
   end
   namespace :kiosk, path: "" do
@@ -79,7 +84,7 @@ class DeclaredRoutes(unittest.TestCase):
         expected = set()
         for method, path in json.loads(output):
             pattern = re.sub(r":\w+", ":", path.removesuffix("(.:format)"))
-            expected.add(f"{method} {pattern}")
+            expected.update(f"{verb} {pattern}" for verb in method.split("|"))
         self.assertGreater(len(expected), 10)
         self.assertEqual(candidates["left"]["unsupported"], 0)
         self.assertEqual(candidates["shared"], sorted(expected))

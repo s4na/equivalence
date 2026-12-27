@@ -155,6 +155,73 @@ class RouteInventory(unittest.TestCase):
         with self.assertRaises(Unsupported):
             resolve_route(self.rails, "/parts/1/cover")
 
+    def test_match_expands_only_the_declared_methods(self):
+        self.config.write_text("""
+            Rails.application.routes.draw do
+              namespace :workshop, path: "repairs" do
+                match "history/:year", to: "records#read", via: [:get, :post]
+                resources :stations, path: "desks", param: :slug, only: [] do
+                  match :audit, via: %i[patch put], on: :member
+                end
+              end
+              match "check" => "logs#read", via: "GET"
+            end
+        """)
+        (self.go / "routes.go").write_text("""
+            package api
+            func install() {
+              mux.HandleFunc("GET /repairs/history/{year}", read)
+              mux.HandleFunc("POST /repairs/history/{year}", read)
+              mux.HandleFunc("PATCH /repairs/desks/{key}/audit", audit)
+              mux.HandleFunc("PUT /repairs/desks/{key}/audit", audit)
+              mux.HandleFunc("GET /check", check)
+            }
+        """)
+        result = inventory(self.rails, self.go)
+        self.assertEqual(result["left"]["unsupported"], 0)
+        self.assertEqual(len(result["shared"]), 5)
+        self.assertEqual(result["left_only"] + result["right_only"], [])
+        for method in ("GET", "POST"):
+            route = resolve_route(self.rails, method + " /repairs/history/2012")
+            self.assertEqual(route["controller"], "workshop/records")
+            self.assertEqual(route["action"], "read")
+            self.assertEqual(route["params"], ["year"])
+        for method in ("PATCH", "PUT"):
+            route = resolve_route(self.rails, method + " /repairs/desks/k/audit")
+            self.assertEqual(route["controller"], "workshop/stations")
+            self.assertEqual(route["action"], "audit")
+            self.assertEqual(route["params"], ["slug"])
+        with self.assertRaises(Unsupported):
+            resolve_route(self.rails, "POST /repairs/desks/k/audit")
+
+    def test_unsupported_match_never_emits_a_partial_method_list(self):
+        for options in (
+            "",
+            ", via: []",
+            ", via: :all",
+            ", via: [:post, :all]",
+            ", via: [:get, method_name]",
+            ", via: [:get, *other]",
+            ", via: %I[post #{verb}]",
+            ", via: :get, via: :post",
+            ", via: :post, **options",
+            ", via: [:get, :get]",
+        ):
+            with self.subTest(options=options):
+                self.config.write_text(f"""
+                    Rails.application.routes.draw do
+                      match "reports", to: "records#list"{options}
+                      get "reports", to: "fallback#index"
+                    end
+                """)
+                result = inventory(self.rails, self.go)
+                self.assertEqual(result["left"]["unsupported"], 1)
+                self.assertEqual(result["left"]["duplicates"], 0)
+                self.assertEqual(result["left_only"], ["GET /reports"])
+                self.assertIn(
+                    "possible_shadow_line", resolve_route(self.rails, "GET /reports")
+                )
+
     def test_prefix_and_tail_captures_are_not_single_segment_matches(self):
         self.config.write_text("""
             Rails.application.routes.draw do

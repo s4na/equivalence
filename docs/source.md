@@ -26,6 +26,12 @@ changes the URL prefix, including for child routes. Controller names and
 parent parameter names still follow the resource and namespace declarations.
 Dynamic or conflicting overrides leave the affected declarations unsupported.
 
+For `match`, give a target or use a resource action. A literal `via:` such as
+`:head` or `[:get, :post]` produces a candidate for each listed method. The
+inventory accepts GET, POST, PATCH, PUT, DELETE, OPTIONS and HEAD. An empty,
+dynamic, duplicated or unsupported method list (including `:all`) leaves
+the whole declaration unsupported.
+
 The inventory also recognizes Go `Handle` and `HandleFunc` calls
 with a literal method and path, including receiver chains and simple loops
 over at most 32 literal strings. Rails path scopes may include named segments

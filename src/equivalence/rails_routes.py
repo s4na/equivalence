@@ -11,6 +11,7 @@ from .inventory import (
     _DECLARATIONS,
     _FILE_LIMIT,
     _VERBS,
+    _match_verbs,
     _scope_args,
     _symbol,
     route_pattern,
@@ -207,14 +208,12 @@ def _may_shadow(call, method, path):
     options = {text(field(a, "key")).lstrip(":"): field(a, "value") for a in args[1:]}
     if verb in _VERBS and "via" not in options and verb.upper() != method:
         return False
-    via = text(options.get("via"))
-    if (
-        verb == "match"
-        and via.startswith(":")
-        and via[1:] in _VERBS
-        and via[1:].upper() != method
-    ):
-        return False
+    if verb == "match":
+        try:
+            if method not in _match_verbs(args):
+                return False
+        except Unsupported:
+            pass  # An unknown verb list may include this method.
     # A scope, conditional declaration or engine may supply its own prefix.
     if not args or verb not in _VERBS | {"match"}:
         return True

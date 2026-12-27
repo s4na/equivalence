@@ -361,6 +361,33 @@ def _resources(prefix, args, plural):
     ]
 
 
+def _match_verbs(args):
+    """Expand a static via option as a unit, never a guessed subset."""
+    require(all(arg.type == "pair" for arg in args[1:]), "dynamic match options")
+    values = [
+        field(arg, "value")
+        for arg in args[1:]
+        if text(field(arg, "key")).removeprefix(":") == "via"
+    ]
+    require(len(values) == 1 and values[0] is not None, "missing or ambiguous via")
+    value = values[0]
+    if value.type in ("array", "symbol_array", "string_array"):
+        values = children(value)
+    require(0 < len(values) <= len(_VERBS), "unsupported verb count")
+    methods = []
+    for node in values:
+        if node.type in ("bare_symbol", "bare_string"):
+            method = text(node)
+        elif node.type == "simple_symbol":
+            method = _symbol(node)
+        else:
+            method = literal(node)
+        require(method.isascii() and method.lower() in _VERBS, "unsupported verb")
+        require(method.upper() not in methods, "duplicate verb")
+        methods.append(method.upper())
+    return methods
+
+
 def ruby_declaration(call, wrappers=()):
     """Retain enclosing scopes and actions until inventory normalizes the path."""
     verb = text(field(call, "method"))
@@ -395,16 +422,28 @@ def ruby_declaration(call, wrappers=()):
         )
         return scopes, [("GET", prefix or "/", None)]
 
-    require(
-        verb in _VERBS and _options(args[1:], _OPTIONS | {"to", "action", "on"}),
-        "unsupported route options",
-    )
+    allowed = _OPTIONS | {"to", "action", "on"}
+    if verb == "match":
+        allowed.add("via")
+        methods = _match_verbs(args)
+        require(
+            args[0].type == "pair"
+            or any(
+                text(field(opt, "key")).removeprefix(":") in ("to", "controller")
+                for opt in args[1:]
+            )
+            or any(kind in ("resource", "resources") for kind, _, _ in scopes),
+            "missing match target",
+        )
+    else:
+        require(verb in _VERBS, "unsupported route verb")
+        methods = [verb.upper()]
+    require(_options(args[1:], allowed), "unsupported route options")
     node = field(args[0], "key") if args[0].type == "pair" else args[0]
     require(node is not None, "missing path")
     path = _symbol(node) if node.type == "simple_symbol" else literal(node)
-    if not path.startswith("/"):
-        path = "/" + path
-    return scopes, [(verb.upper(), prefix + path, None)]
+    url = (prefix + "/" + path.strip("/")).rstrip("/") or "/"
+    return scopes, [(method, url, None) for method in methods]
 
 
 def _ruby(call, wrappers=()):

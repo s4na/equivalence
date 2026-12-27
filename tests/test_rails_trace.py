@@ -1267,13 +1267,39 @@ class SourceTrace(unittest.TestCase):
         self.assertEqual(fields["/label"]["inputs"], [])
         self.assertEqual(fields["/echo"]["guard_inputs"], [])
 
+    def test_match_selects_only_its_own_verbs(self):
+        self.controller(
+            "def show; render json: { value: Sample.find(params[:id]).value }; end"
+        )
+        self.add(
+            "config/routes.rb",
+            """
+            Rails.application.routes.draw do
+              match "report/:id", to: "samples#show", via: [:get, :post]
+              match "report/:id", to: "other#edit", via: :patch
+            end
+            """,
+        )
+        for method in ("GET", "POST"):
+            report = trace_rails(self.root, method + " /report/1")
+            self.assertEqual(report["result"], "traced", report)
+            self.assertEqual(report["route"]["controller"], "samples")
+            self.assertEqual(report["route"]["action"], "show")
+        self.assertEqual(trace_rails(self.root, "PUT /report/1")["result"], "unknown")
+
     def test_unsupported_routes_can_shadow_a_later_controller(self):
         self.controller(
             "def show; render json: { value: Sample.find(params[:id]).value }; end"
         )
         for declaration, status in (
-            ('match "/samples/:id", to: "special#show", via: :get', "unknown"),
-            ('match "/samples/:id", to: "special#show", via: :post', "traced"),
+            (
+                'match "/samples/:id", to: "special#show", via: :get if enabled',
+                "unknown",
+            ),
+            (
+                'match "/samples/:id", to: "special#show", via: [:post, :put] if enabled',
+                "traced",
+            ),
             ('match "/other/:id", to: "special#show", via: :get', "traced"),
             ('get computed_path, to: "special#show"', "unknown"),
         ):
