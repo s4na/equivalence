@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .model import Unsupported, require
 from .shifter_mux import Mux
+from .shifter_rails_helpers import LinkedHelpers
 from .shifter_rails_runtime import (
     _args,
     _calls,
@@ -58,16 +59,19 @@ def _templates(methods, body):
 
 
 def _definitions(initializer):
-    result = {}
+    result, helpers = {}, LinkedHelpers()
     for node in function_body(initializer):
         if node.type == "assignment":
             continue
         require(_local(node) == "register", "unknown initialization")
         owner, name, fn = _args(node)
         key = literal(owner), literal(name)
+        if key[0] == "" and key[1].startswith("@helper"):
+            helpers.register(key[1], fn)
+            continue
         require(key not in result and fn.type == "lambda", "ambiguous handler")
         result[key] = fn
-    return result
+    return result, helpers
 
 
 def _body(fn, arity):
@@ -188,18 +192,19 @@ def _cast(node):
     return None
 
 
-def _target(node, functions, checked, aliases, redirect, depth=0):
+def _target(node, functions, checked, aliases, redirect, helpers, depth=0):
     require(depth < 32, "nested handlers")
     if node.type == "identifier" and text(node) in aliases and depth:
         return "?"
     if node.type == "lambda":
+        helpers.check(node)
         _check_response(node, 2, redirect, templates=aliases)
         return "func@"
     cast = _cast(node)
     if cast is not None:
         return (
             ".HandlerFunc("
-            + _target(cast, functions, checked, aliases, redirect, depth + 1)
+            + _target(cast, functions, checked, aliases, redirect, helpers, depth + 1)
             + ")"
         )
     method = _local(node)
@@ -211,6 +216,7 @@ def _target(node, functions, checked, aliases, redirect, depth=0):
             owner, _, name = args
             key = literal(owner), literal(name)
         if key not in checked:
+            helpers.check(functions[key])
             _check_response(functions[key], 2 + int(bool(key[0])), redirect)
             checked.add(key)
         return ("." if key[0] else "") + key[1]
@@ -223,6 +229,7 @@ def _target(node, functions, checked, aliases, redirect, depth=0):
     )
     signature = (key, len(args), template_args)
     if signature not in checked:
+        helpers.check(functions[key])
         body = _body(functions[key], len(args))
         ret = only([n for n in body if n.type == "return"])
         value = only(children(only(children(ret))))
@@ -234,7 +241,8 @@ def _target(node, functions, checked, aliases, redirect, depth=0):
         )
         checked.add(signature)
     nested = [
-        _target(arg, functions, checked, aliases, redirect, depth + 1) for arg in params
+        _target(arg, functions, checked, aliases, redirect, helpers, depth + 1)
+        for arg in params
     ]
     return ("." if key[0] else "") + key[1] + "(" + ", ".join(nested) + ")"
 
@@ -250,7 +258,7 @@ def missing_rails_handlers(app: Path, routes: list[dict]) -> list[int]:
     try:
         factory, expected, bindings, methods = inspect_runtime(app)
         redirect = supports_redirect(methods)
-        functions = _definitions(methods["initialize_types"])
+        functions, helpers = _definitions(methods["initialize_types"])
         aliases = _templates(methods, _body(functions[factory], int(bool(factory[0]))))
         calls = _registrations(factory, functions)
         require(
@@ -263,7 +271,7 @@ def missing_rails_handlers(app: Path, routes: list[dict]) -> list[int]:
     for i, route in enumerate(routes, 1):
         try:
             key = route["method"], route["path"]
-            shape = _target(calls[key], functions, checked, aliases, redirect)
+            shape = _target(calls[key], functions, checked, aliases, redirect, helpers)
             if (
                 key == expected[i - 1]
                 and bindings[key] == route["target"]

@@ -1,4 +1,7 @@
 tests = [
+    "test_shifter_rails_delivery.RailsDelivery.test_missing_package_helper",
+    "test_shifter_rails_delivery.RailsDelivery.test_repeated_package_helper",
+    "test_shifter_rails_delivery.RailsDelivery.test_shared_package_helper",
     "test_shifter_rails_delivery.RailsDelivery.test_redirect_uses_the_committed_headers",
     "test_shifter_gaps.GapAudit.test_identical_missing_program_despite_complete_evidence",
     "test_shifter_native.NativeFiles.test_schema_gaps_survive_reproduction",
@@ -22,6 +25,12 @@ tests = [
     "test_shifter_rails_delivery.RailsDelivery.test_redirect_runtime",
 ]
 mutations = [
+    ['helper', 'shifter_rails_helpers', 'ignore the missing helper name', 'self.arity.get(name) == len(args) - 2', 'True'],
+    ['helper', 'shifter_rails_helpers', 'accept the wrong argument count', 'self.arity.get(name) == len(args) - 2', 'self.arity.get(name) is not None'],
+    ['helper', 'shifter_rails_helpers', 'use a helper from another package', 'and literal(args[0]) == ""', 'and True'],
+    ['helper', 'shifter_rails_helpers', 'accept duplicate helper registrations', 'name not in self.arity', 'True'],
+    ['helper', 'shifter_rails_helpers', 'accept an empty return value', 'and returns_value', 'and True'],
+    ['helper', 'shifter_rails_delivery', 'miss a helper call in a closure', 'helpers.check(node)', 'pass'],
     ['redirect', 'shifter_rails_runtime', 'accept an empty header snapshot', 'return snapshot == "res.headers.transform_values(&:dup)"', 'return True'],
     ['redirect', 'shifter_rails_runtime', 'use stale headers from before dispatch', 'not dispatch < binding < result', 'False'],
     ['gate', 'shifter_delivery', 'trust a repeated omission of the Rails program', 'handlers(app, routes)', 'handlers(app, routes) if to_go else []'],
