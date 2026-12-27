@@ -107,7 +107,11 @@ class CallbackTrace(unittest.TestCase):
             before_action :load
             before_action :deny, if: :blocked?
             def show; render json: { label: @row.label, code: @code }; end
-            def load; @row = Sample.find(params[:id]); @code = params[:code]; end
+            def load
+              @row = Sample.find(params[:id])
+              @row.update!(label: params[:saved])
+              @code = params[:code]
+            end
             def blocked?; params[:lock]; end
             def deny
               @row.update!(label: params[:detail])
@@ -116,9 +120,38 @@ class CallbackTrace(unittest.TestCase):
             end
         """)
         label, code = report["outputs"]
-        self.assertEqual(label["inputs"], ["id"])
+        self.assertEqual(label["inputs"], ["id", "saved"])
         self.assertEqual(code["inputs"], ["code"])
         self.assertEqual(report["queries"][-1]["inputs"], ["detail"])
+
+    def test_nested_stop_keeps_early_and_implicit_return_states_separate(self):
+        changes = """
+            @row.update!(label: params[:detail])
+            @code = params[:halt]
+            head :forbidden
+        """
+        for body in (
+            f"if params[:inner]; {changes}; return; end",
+            f"return unless params[:inner]; {changes}",
+            f"if params[:inner]; {changes}; end",
+        ):
+            with self.subTest(body=body):
+                report = self.trace(f"""
+                    before_action :load
+                    before_action :maybe, if: :enabled?
+                    after_action :audit
+                    def load; @row = Sample.find(params[:id]); @code = params[:normal]; end
+                    def enabled?; params[:flag]; end
+                    def maybe; {body}; end
+                    def show; render json: {{ value: @code, label: @row.label }}; end
+                    def audit; Sample.create!(name: @code); end
+                """)
+                value, label = report["outputs"]
+                self.assertEqual(value["inputs"], ["normal"])
+                self.assertEqual(label["inputs"], ["id"])
+                self.assertEqual(value["guard_inputs"], ["flag", "inner"])
+                self.assertEqual(report["queries"][-1]["inputs"], ["normal"])
+                self.assertEqual(report["queries"][1]["inputs"], ["detail"])
 
     def test_definite_denial_stops_action_and_after_callbacks(self):
         report = self.trace("""

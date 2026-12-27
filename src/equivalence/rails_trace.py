@@ -4,7 +4,7 @@ import re
 from typing import NamedTuple
 
 from .model import Unsupported, require
-from .rails_action_trace import run_action
+from .rails_action_trace import pending_response, run_action
 from .rails_expressions import bind_arguments, call, evaluate
 from .rails_index import Index
 from .rails_presenters import record_identity
@@ -34,6 +34,7 @@ class _Exit(NamedTuple):
     writes: dict
     variables: dict
     guards: tuple
+    implicit: tuple | None
 
 
 class Trace(Relations):
@@ -49,6 +50,7 @@ class Trace(Relations):
         # None means every path already responded. Otherwise these guards
         # control whether Rails reaches the implicit view.
         self.implicit = ()
+        self.before_method = None
         self.in_after = False
         self.steps = 0
 
@@ -99,6 +101,10 @@ class Trace(Relations):
         exits = self.exits.pop()
         del self.guards[depth:]
         guards = sorted({guard for path in exits for guard in path.guards})
+        if method.id == self.before_method:
+            # A return exits this callback, but only a response halts the chain.
+            self.implicit = pending_response(guards, [path.implicit for path in exits])
+            exits = [path for path in exits if path.implicit is not None]
         self.merge_writes([path.writes for path in exits], method, guards)
         results = [path.value for path in exits if path.value is not None]
         if receiver is None:
@@ -116,6 +122,7 @@ class Trace(Relations):
                 self.writes.copy(),
                 self.instance_variables(env),
                 tuple(self.guards),
+                self.implicit,
             )
         )
 
@@ -292,6 +299,9 @@ class Trace(Relations):
         depth = len(self.guards)
         responses = []
         states = []
+        before_action = self.before_method is not None and self.before_method == next(
+            reversed(self.stack)
+        )
         for branch, guard in alternatives:
             # Evaluating a predicate can itself invoke helpers and write a row.
             before = self.writes
@@ -304,21 +314,27 @@ class Trace(Relations):
                 values.append(self.expr(branch, local))
                 paths.append(local)
                 states.append(self.writes)
+                responses.append(self.implicit)
             except _EndPath:
-                pass
+                # A before callback joins explicit returns at its method exit.
+                if not before_action:
+                    responses.append(self.implicit)
             self.writes = before
-            responses.append(self.implicit)
             self.implicit = previous
             del self.guards[depth:]
-        if len(set(responses)) == 1:
-            self.implicit = responses[0]
-        else:
-            pending = [g for response in responses if response for g in response]
-            self.implicit = tuple(dict.fromkeys([*guards, *pending]))
+        self.implicit = pending_response(guards, responses)
         if not paths:
             raise _EndPath
         if len(paths) < len(guards):
             self.guards.extend(dict.fromkeys(guards))
+        if before_action and self.implicit is not None and None in responses:
+            # A callback may end with a conditional response and no explicit
+            # return. Keep the responding branch out of the action's state.
+            continuing = [
+                i for i, response in enumerate(responses) if response is not None
+            ]
+            paths = [paths[i] for i in continuing]
+            states = [states[i] for i in continuing]
         self.merge_writes(states, node, guards)
         self.merge_locals(env, paths, node, guards)
         return self.emit("branch", node.type, node, [*values, *guards])

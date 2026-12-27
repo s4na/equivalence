@@ -3,12 +3,27 @@
 from .rails_views import render_action
 
 
-def _invoke(ctx, env, name):
+def pending_response(guards, responses):
+    """Find which guards decide whether an action or implicit view can run."""
+    if not responses:
+        return None
+    if len(set(responses)) == 1:
+        return responses[0]
+    pending = [g for response in responses if response for g in response]
+    return tuple(dict.fromkeys([*guards, *pending]))
+
+
+def _invoke(ctx, env, name, *, before=False):
     method = ctx.controller.methods.get(name)
     if method is None:
         ctx.gap("unresolved callback: " + name)
         return None
-    return ctx.invoke(name, method, env, [], [])
+    if before:
+        ctx.before_method = method.id
+    try:
+        return ctx.invoke(name, method, env, [], [])
+    finally:
+        ctx.before_method = None
 
 
 def _optional(ctx, env, callback):
@@ -25,7 +40,7 @@ def _optional(ctx, env, callback):
     local = env.copy()
     ctx.writes = original.copy()
     ctx.guards.append(guard)
-    _invoke(ctx, local, callback.name)
+    _invoke(ctx, local, callback.name, before=callback.phase == "before")
     ctx.guards.pop()
     if ctx.implicit is None:
         # Only the path which skipped this callback can reach the action.
@@ -33,7 +48,7 @@ def _optional(ctx, env, callback):
         ctx.implicit = (guard,)
         return
     if ctx.implicit:
-        ctx.implicit = (guard, *ctx.implicit)
+        ctx.implicit = tuple(dict.fromkeys((guard, *ctx.implicit)))
     ctx.merge_writes([original, ctx.writes], callback.node, [guard])
     ctx.merge_locals(env, [env.copy(), local], callback.node, [guard])
 
@@ -42,7 +57,7 @@ def _follow(ctx, env, callback):
     if callback.condition:
         _optional(ctx, env, callback)
     else:
-        _invoke(ctx, env, callback.name)
+        _invoke(ctx, env, callback.name, before=callback.phase == "before")
 
 
 def _before(ctx, env):
