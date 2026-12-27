@@ -4,18 +4,23 @@
 require 'json'
 
 require_relative 'offline_prism'
+require_relative 'status_forwarding'
 
 # Inventory explicit response status arguments in controller instance methods.
 module Statuses
+  extend StatusForwarding
+
   RESPONSES = %i[render head redirect_to redirect_back redirect_back_or_to].freeze
   SCOPES = [Prism::DefNode, Prism::ClassNode, Prism::ModuleNode, Prism::SingletonClassNode, Prism::LambdaNode].freeze
 
   module_function
 
-  def walk(root)
+  def walk(root, blocks: true)
     pending = [root].compact
     until pending.empty?
       node = pending.pop
+      next if !blocks && node.is_a?(Prism::BlockNode)
+
       yield node
       pending.concat(node.compact_child_nodes.reverse) unless SCOPES.any? { |scope| node.is_a?(scope) }
     end
@@ -61,12 +66,12 @@ module Statuses
     end
     return [] if statuses.empty?
 
-    statuses.one? ? values(statuses.first) : [nil]
+    statuses.one? ? statuses : [nil]
   end
 
   def arguments(call)
     args = call.arguments&.arguments || []
-    return values(args.first) if call.name == :head
+    return [args.first] if call.name == :head
 
     case args.last
     when Prism::KeywordHashNode, Prism::HashNode then options(args.last)
@@ -79,20 +84,20 @@ module Statuses
       (node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode))
   end
 
-  def calls(method)
+  def direct_calls(method)
     found = []
     walk(method.body) do |node|
       next unless response?(node)
 
-      arguments(node).uniq.each do |status|
+      arguments(node).flat_map { |arg| values(arg) }.uniq.each do |status|
         found << { method: node.name, status: status, line: node.location.start_line }
       end
     end
     found
   end
 
-  def action(node)
-    { action: node.name, line: node.location.start_line, calls: calls(node) }
+  def action(node, helpers)
+    { action: node.name, line: node.location.start_line, calls: calls(node, helpers) }
   end
 
   # Prism distinguishes implicit calls from local variable reads even
@@ -119,12 +124,13 @@ module Statuses
   end
 
   def actions(body, controller: false)
+    helpers = controller ? helpers_in(body, RESPONSES) : {}
     entries = []
     walk(body) do |node|
       case node
       when Prism::ClassNode then entries.concat(actions(node.body, controller: node.name.to_s.end_with?('Controller')))
       when Prism::ModuleNode then entries.concat(actions(node.body))
-      when Prism::DefNode then entries << action(node) if controller && !node.receiver
+      when Prism::DefNode then entries << action(node, helpers) if controller && !node.receiver
       end
     end
     entries

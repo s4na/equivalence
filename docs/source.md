@@ -94,6 +94,21 @@ Use relative files, one-based integer lines and Boolean flags. The scan
 covers controllers, models and jobs under `app` (up to 512 parsed files,
 32 MiB total). It recognizes literal Active Job declarations, direct and
 selected bulk enqueues, and recurring classes or single command calls.
+
+When a controller passes a status to another method defined directly in the
+same class, the caller's `calls` can also include a candidate. The fields
+`line`, `via` and `response_line` identify the call site, helper name and
+response site. For example, if `finish(:accepted)` calls
+`def finish(code) = head(code)`, the caller gets a `head` candidate with
+status `accepted`.
+
+This covers one hop outside blocks with an implicit receiver or `self` and
+one positional argument. The helper must take just one required positional
+parameter and use it unchanged in its final response. The check does not
+follow inheritance or further calls. The helper's own status remains
+unresolved, so even a correct candidate leaves exit status 2 when there
+are no incorrect decisions.
+
 Review conditional tasks, dynamic statuses, unresolved targets and trace
 gaps separately. A candidate can appear in an unreachable branch. A missing
 candidate in a partial trace tells you only what the extractor missed.

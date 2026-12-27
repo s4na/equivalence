@@ -13,6 +13,11 @@ sources = {
         head(valid? ? :ok : 422)
         head(unless found? then :not_found end)
         head(case state; when :ready then 202; else fallback; end)
+        finish(:accepted)
+      end
+
+      def finish(code)
+        render json: payload, status: code
       end
     end
   SOURCE
@@ -31,7 +36,8 @@ abort error unless status.success?
 files = output.lines.to_h { |line| JSON.parse(line) }
 controller, job = sources.keys.map { |path| files.fetch(path).fetch(0) }
 codes = controller.fetch('calls').map { |call| call.fetch('status') }
-raise "Unexpected statuses: #{codes.inspect}" unless codes == ['ok', '422', 'not_found', nil, '202', nil]
+raise "Unexpected statuses: #{codes.inspect}" unless codes == ['ok', '422', 'not_found', nil, '202', nil, 'accepted']
+raise 'Missing response helper' unless controller.fetch('calls').last.fetch('via') == 'finish'
 
 calls = job.fetch('calls').map { |call| call.fetch('method') }
 raise "Unexpected implicit calls: #{calls.inspect}" unless calls == ['fetch_rows']
@@ -44,4 +50,4 @@ abort error unless status.success?
 positions = output.lines.map { |line| JSON.parse(line) }
 raise 'Incorrect anonymous block locations' unless positions == [[valid.rindex('&')], []]
 
-puts "Ruby #{RUBY_VERSION} parsed conditional statuses, implicit job calls and forwarded blocks"
+puts "Ruby #{RUBY_VERSION} parsed conditional and forwarded statuses, implicit job calls and forwarded blocks"
