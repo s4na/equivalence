@@ -52,6 +52,11 @@ def register(commands):
     files.add_argument("--schema", type=Path, help="schema file relative to source")
     files.add_argument("--sql-root", type=Path, help="SQL directory relative to source")
     files.add_argument("--table", help="Go route table name")
+    files.add_argument(
+        "--require-endpoints",
+        action="store_true",
+        help="also require a generated endpoint for every registered route and no application issues",
+    )
     files.add_argument("--json", type=Path, required=True)
     files.set_defaults(handler=_reproduce)
 
@@ -67,9 +72,13 @@ def _reproduce(args):
         schema=args.schema,
         sql_root=args.sql_root,
         table=args.table,
+        require_endpoints=args.require_endpoints,
     )
     output(args.json, json.dumps(report, indent=2) + "\n")
-    print(report["result"], report.get("files", 0))
+    summary = [report["result"], report.get("files", 0)]
+    if coverage := report.get("coverage"):
+        summary.extend(["endpoints", f"{coverage['endpoints']}/{coverage['routes']}"])
+    print(*summary)
     return 0 if report["result"] == "reproduced" else 2
 
 

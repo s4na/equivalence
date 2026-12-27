@@ -55,12 +55,13 @@ class ProjectFiles(unittest.TestCase):
     def check(self, **kw):
         return reproduce_project(self.project, self.tool, source=self.source, **kw)
 
-    def test_cli_reports_files_without_claiming_routes(self):
+    def cli(self, *args):
         report = self.base / "report.json"
         with redirect_stdout(StringIO()) as stdout:
             code = main(
                 [
                     "reproduce-shifter-project",
+                    *args,
                     "--source",
                     str(self.source),
                     "--root",
@@ -71,13 +72,91 @@ class ProjectFiles(unittest.TestCase):
                     str(report),
                 ]
             )
-        self.assertEqual((code, stdout.getvalue()), (0, "reproduced 2\n"))
+        self.assertNotIn("private", stdout.getvalue() + report.read_text())
+        return code, stdout.getvalue(), json.loads(report.read_text())
+
+    def test_cli_reports_files_without_claiming_routes(self):
+        code, stdout, report = self.cli()
+        self.assertEqual((code, stdout), (0, "reproduced 2\n"))
         self.assertEqual(
-            set(json.loads(report.read_text())),
+            set(report),
             {"result", "version", "scope", "files", "target"},
         )
-        self.assertNotIn("private", report.read_text())
         self.assertFalse(self.run.call_args.args[0][-1].exists())
+
+    def routes(self, *, partial=False, rails=False, issues=False):
+        ready = {"method": "GET", "path": "/private", "target": "privateReady"}
+        endpoint = {"kind": "empty", "status": 204, "route": ready}
+        plan = {
+            "origin": "rails" if rails else "go",
+            "routes": [ready],
+            "endpoints": [endpoint],
+            "issues": [{"reason": "private"}] if issues or partial else [],
+        }
+        router = {
+            "format": "shifter-routes-v1",
+            "routes": [{**ready, "target": "endpoint0"}],
+        }
+        if partial:
+            other = {**ready, "path": "/draft", "target": "privateDraft"}
+            plan["routes"].insert(0, other)
+            router["routes"].insert(0, {**other, "target": "manual:privateDraft"})
+        manifest = {"target": "to-go" if rails else "to-rails", "application": plan}
+        for root in (self.project, self.expected):
+            (root / "shifter-project.json").write_text(json.dumps(manifest))
+            table = root / "shifted" if rails else root
+            table.mkdir(exist_ok=True)
+            (table / "routes.json").write_text(json.dumps(router))
+
+    def test_manual_route_before_generated_endpoint_counts_as_incomplete(self):
+        self.routes(partial=True)
+        self.assertEqual(self.check()["result"], "reproduced")
+        code, stdout, report = self.cli("--require-endpoints")
+        self.assertEqual((code, stdout), (2, "unknown 3 endpoints 1/2\n"))
+        self.assertEqual(
+            report["coverage"], {"routes": 2, "endpoints": 1, "manual": 1, "issues": 1}
+        )
+
+    def test_complete_projects_pass_in_both_directions(self):
+        self.routes()
+        code, stdout, report = self.cli("--require-endpoints")
+        self.assertEqual((code, stdout), (0, "reproduced 3 endpoints 1/1\n"))
+        self.assertEqual(report["coverage"]["manual"], 0)
+        self.routes(rails=True)
+        self.assertEqual(
+            self.check(require_endpoints=True, ruby=self.tool)["result"], "reproduced"
+        )
+
+    def test_unresolved_registration_can_be_absent_from_both_tables(self):
+        self.routes(issues=True)
+        result = self.check(require_endpoints=True)
+        self.assertEqual(result["result"], "unknown")
+        self.assertEqual(result["coverage"]["issues"], 1)
+        self.assertEqual(result["coverage"]["manual"], 0)
+
+    def test_no_counts_before_reproduction_or_for_inconsistent_bindings(self):
+        self.routes()
+        (self.project / "routes.json").write_text("{}")
+        result = self.check(require_endpoints=True)
+        self.assertEqual(result["result"], "unknown")
+        self.assertNotIn("files", result)
+        self.assertNotIn("coverage", result)
+        for root in (self.project, self.expected):
+            table = root / "routes.json"
+            table.write_text(
+                json.dumps(
+                    {
+                        "format": "shifter-routes-v1",
+                        "routes": [
+                            {"method": "GET", "path": "/private", "target": "endpoint1"}
+                        ],
+                    }
+                )
+            )
+        result = self.check(require_endpoints=True)
+        self.assertEqual(result["result"], "unknown")
+        self.assertEqual(result["files"], 3)
+        self.assertNotIn("coverage", result)
 
     def test_go_inputs_keep_module_layout(self):
         result = self.check(

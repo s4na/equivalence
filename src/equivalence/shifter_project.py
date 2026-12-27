@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .model import Unsupported, require
 from .observation_json import read_json
+from .shifter_bindings import planned_bindings
 from .shifter_snapshot import snapshots
 from .shifter_source import generate, same_files, tool_environment
 
@@ -63,6 +64,26 @@ def _arguments(inputs, target, package, sql_root, schema, table):
     return [*args, target, source]
 
 
+def _coverage(directory, manifest):
+    application = manifest.get("application")
+    target = manifest["target"]
+    require(
+        isinstance(application, dict)
+        and application.get("origin") == ("rails" if target == "to-go" else "go"),
+        "missing application plan or inconsistent direction",
+    )
+    bindings = planned_bindings(
+        directory, {**application, "target": target}, partial=True
+    )
+    endpoints = sum(endpoint is not None for _, endpoint in bindings.values())
+    return {
+        "routes": len(bindings),
+        "endpoints": endpoints,
+        "manual": len(bindings) - endpoints,
+        "issues": len(application["issues"]),
+    }
+
+
 def reproduce_project(
     root,
     executable,
@@ -73,9 +94,15 @@ def reproduce_project(
     sql_root=None,
     schema=None,
     table=None,
+    require_endpoints=False,
 ):
     """The result deliberately contains no application identifiers or candidate routes."""
     report = {"version": 1, "scope": _SCOPE, "result": "unknown"}
+    if require_endpoints:
+        report["scope"] = (
+            "Regenerated files and registered endpoint assignments only. "
+            "Source completeness, dispatch and runtime behavior are unverified."
+        )
     try:
         require(source is not None, "expected original source")
         with snapshots([root], executable, source=source, ruby=ruby) as inputs:
@@ -95,12 +122,16 @@ def reproduce_project(
             require(
                 same_files(app, dest), "source did not reproduce the generated files"
             )
-            return {
-                **report,
-                "result": "reproduced",
-                "target": target,
-                "files": sum(p.is_file() for p in app.rglob("*")),
-            }
+            report["target"] = target
+            report["files"] = sum(p.is_file() for p in app.rglob("*"))
+            if require_endpoints:
+                coverage = _coverage(app, manifest)
+                report["coverage"] = coverage
+                require(
+                    not coverage["manual"] and not coverage["issues"],
+                    "manual routes or unresolved application issues",
+                )
+            return {**report, "result": "reproduced"}
     except Unsupported as exc:
         return {**report, "reason": str(exc)}
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
