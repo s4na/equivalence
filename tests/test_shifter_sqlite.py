@@ -10,6 +10,34 @@ from equivalence.shifter_sqlite import describe, http_status
 
 
 class SQLiteCandidates(unittest.TestCase):
+    def test_go_list_requires_a_complete_shared_error_writer(self):
+        endpoint = {
+            "kind": "list",
+            "sql": "SELECT title FROM pages",
+            "failure_status": 500,
+            "missing_status": 410,
+        }
+        # A nil response body is omitted from the plan.
+        self.assertEqual(
+            describe(endpoint, origin="go"),
+            {"operation": "select", "path_bindings": 0, "failure_status": 500},
+        )
+        for change in (
+            {"parent_table": "areas"},
+            {"missing_status": False},
+            {"missing_status": 800},
+            {"failure_status": 200},
+        ):
+            with self.subTest(change=change), self.assertRaises(Unsupported):
+                describe({**endpoint, **change}, origin="go")
+        for key in ("missing_status", "failure_status"):
+            partial = {**endpoint, "missing": {"error": "missing"}}
+            del partial[key]
+            with self.subTest(key=key), self.assertRaises(Unsupported):
+                describe(partial, origin="go")
+        with self.assertRaises(Unsupported):
+            describe(endpoint, origin="rails")
+
     def test_a_parent_lookup_requires_the_first_path_binding_and_a_json_404(self):
         args = [
             {"name": "area", "kind": "rails_integer"},
