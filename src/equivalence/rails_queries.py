@@ -145,6 +145,27 @@ class Relations(AssociationWrites):
             and origin.get("finder", origin["label"]) in _RECORDS
         )
 
+    def record_writes(self, source, columns):
+        """Collect the latest column values for the loaded instance being rendered."""
+        record = self.origins.get(source, source)
+        # Constructors already carry all their initial inputs in the source node.
+        if record in self.created or record in self.initializers:
+            return
+        info = self.index.model(self.types[source])
+        if info and {"to_json", "as_json", "serializable_hash"} & info.methods.keys():
+            return
+        for (origin, column), value in self.writes.items():
+            if origin != record or column.startswith("@"):
+                continue
+            if columns:
+                key, names = columns
+                if (column in names) != (key == "only"):
+                    continue
+            # A store accessor contributes through the serialized backing column.
+            if info and any(column in readers for readers in info.stores.values()):
+                continue
+            yield value
+
     def dynamic_finder(self, method, node, receiver, args, values):
         """Follow a generated attribute lookup while leaving the schema open."""
         match = re.fullmatch(r"find_by_([_a-zA-Z]\w*)(!?)", method, re.ASCII)
