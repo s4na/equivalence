@@ -314,10 +314,13 @@ class GeneratedBindings(unittest.TestCase):
     def test_duplicate_capture_positions_are_ambiguous(self):
         other = {**self.route, "path": "/items/:name"}
         self.plan["routes"].append(other)
-        self.plan["endpoints"].append({"kind": "one", "route": other})
+        self.plan["endpoints"].append({"kind": "empty", "status": 204, "route": other})
         self.router["routes"].append({**other, "target": "endpoint1"})
         self.sample()
-        self.unknown()
+        report = self.inspect()
+        self.assertEqual(report["result"], "unknown")
+        self.assertEqual(report["reason"], "ambiguous generated route")
+        self.assertEqual(report["routes"], [])
 
     def test_untrusted_entries_do_not_reach_the_verifier(self):
         self.sample()

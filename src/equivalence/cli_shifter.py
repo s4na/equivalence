@@ -55,7 +55,7 @@ def register(commands):
     files.add_argument(
         "--require-endpoints",
         action="store_true",
-        help="also require a generated endpoint for every registered route and no application issues",
+        help="also require unique route patterns, all handlers and no application issues",
     )
     files.add_argument("--json", type=Path, required=True)
     files.set_defaults(handler=_reproduce)
@@ -78,6 +78,9 @@ def _reproduce(args):
     summary = [report["result"], report.get("files", 0)]
     if coverage := report.get("coverage"):
         summary.extend(["endpoints", f"{coverage['endpoints']}/{coverage['routes']}"])
+        if "ambiguous_patterns" in coverage:
+            for count in ("manual", "ambiguous_patterns", "ambiguous_routes"):
+                summary.extend([count, coverage[count]])
     print(*summary)
     return 0 if report["result"] == "reproduced" else 2
 

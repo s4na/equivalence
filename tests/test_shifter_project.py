@@ -84,7 +84,7 @@ class ProjectFiles(unittest.TestCase):
         )
         self.assertFalse(self.run.call_args.args[0][-1].exists())
 
-    def routes(self, *, partial=False, rails=False, issues=False):
+    def routes(self, *, partial=False, rails=False, issues=False, extra=()):
         ready = {"method": "GET", "path": "/private", "target": "privateReady"}
         endpoint = {"kind": "empty", "status": 204, "route": ready}
         plan = {
@@ -101,6 +101,11 @@ class ProjectFiles(unittest.TestCase):
             other = {**ready, "path": "/draft", "target": "privateDraft"}
             plan["routes"].insert(0, other)
             router["routes"].insert(0, {**other, "target": "manual:privateDraft"})
+        for index, (method, path) in enumerate(extra, 1):
+            route = {**ready, "method": method, "path": path}
+            plan["routes"].append(route)
+            plan["endpoints"].append({**endpoint, "route": route})
+            router["routes"].append({**route, "target": f"endpoint{index}"})
         manifest = {"target": "to-go" if rails else "to-rails", "application": plan}
         for root in (self.project, self.expected):
             (root / "shifter-project.json").write_text(json.dumps(manifest))
@@ -133,6 +138,58 @@ class ProjectFiles(unittest.TestCase):
         self.assertEqual(result["result"], "unknown")
         self.assertEqual(result["coverage"]["issues"], 1)
         self.assertEqual(result["coverage"]["manual"], 0)
+
+    def test_repeated_patterns_count_all_registrations_including_manual_slots(self):
+        self.routes(
+            partial=True,
+            extra=(
+                ("GET", "/draft"),
+                ("POST", "/private"),
+                ("GET", "/private"),
+                ("GET", "/draft"),
+            ),
+        )
+        code, stdout, report = self.cli("--require-endpoints")
+        self.assertEqual(code, 2)
+        self.assertEqual(
+            stdout,
+            "unknown 3 endpoints 5/6 manual 1 ambiguous_patterns 2 ambiguous_routes 5\n",
+        )
+        self.assertEqual(
+            report["coverage"],
+            {
+                "routes": 6,
+                "endpoints": 5,
+                "manual": 1,
+                "issues": 1,
+                "ambiguous_patterns": 2,
+                "ambiguous_routes": 5,
+            },
+        )
+
+    def test_renamed_captures_are_ambiguous_even_when_all_handlers_exist(self):
+        self.routes(
+            rails=True, extra=(("GET", "/private/:id"), ("GET", "/private/:name"))
+        )
+        code, stdout, report = self.cli("--require-endpoints", "--ruby", str(self.tool))
+        self.assertEqual(code, 2)
+        self.assertEqual(
+            stdout,
+            "unknown 3 endpoints 3/3 manual 0 ambiguous_patterns 1 ambiguous_routes 2\n",
+        )
+        self.assertEqual(report["reason"], "ambiguous generated route")
+        self.assertEqual(self.check(ruby=self.tool)["result"], "reproduced")
+
+    def test_inconsistent_entry_after_repeated_pattern_suppresses_counts(self):
+        self.routes(extra=(("GET", "/private"), ("GET", "/last")))
+        for root in (self.project, self.expected):
+            table = root / "routes.json"
+            router = json.loads(table.read_text())
+            router["routes"][-1]["target"] = "endpoint1"
+            table.write_text(json.dumps(router))
+        code, stdout, report = self.cli("--require-endpoints")
+        self.assertEqual((code, stdout), (2, "unknown 3\n"))
+        self.assertNotIn("coverage", report)
 
     def test_no_counts_before_reproduction_or_for_inconsistent_bindings(self):
         self.routes()
