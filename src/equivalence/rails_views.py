@@ -4,12 +4,10 @@ import re
 
 from .model import Unsupported, require
 from .rails_collections import collection_item, iteration_source
-from .rails_index import literal_names
 from .rails_params import name_of, options
-from .rails_schema import schema_columns
+from .rails_record_json import NO_COLUMNS, json_columns, projected_fields
 from .syntax import children, field, literal, text
 
-_NO_COLUMNS = ("only", ())
 _NAME = re.compile(r"[\w-]+(?:/[\w-]+)*")
 
 
@@ -277,24 +275,6 @@ class _View:
             self.ctx.guards.pop()
 
 
-def _json_columns(args, opts):
-    """Active Model applies only before except. A dynamic filter may omit any column."""
-    if (
-        len(opts) != len(args)
-        or None in opts
-        or {"serializer", "each_serializer"} & opts.keys()
-    ):
-        return _NO_COLUMNS
-    for key in ("only", "except"):
-        if key not in opts or text(opts[key]) in ("nil", "false"):
-            continue
-        names = literal_names(opts[key])
-        if opts[key] is None or not all(names):
-            return _NO_COLUMNS
-        return (key, frozenset(names))
-    return None
-
-
 def _json_format(formats):
     """Only a single literal JSON format can select a Jbuilder template."""
     if formats is not None and formats.type == "array":
@@ -331,16 +311,17 @@ def response(ctx, name, node, env):
     if name == "head":
         return
     if "json" in opts:
-        value = _json_value(ctx, opts["json"], env, "", _json_columns(args, opts))
+        columns = json_columns(args, opts)
+        value = _json_value(ctx, opts["json"], env, "", columns)
         if (
             name == "render"
             and len(args) == len(opts)
-            and opts.keys() <= {"json", "status"}
+            and opts.keys() <= {"json", "status", "only", "except"}
             and all(field(arg, "key").type == "hash_key_symbol" for arg in args)
             and not field(node, "block")
             and value in ctx.types
         ):
-            _schema_fields(ctx, value, opts["json"])
+            _schema_fields(ctx, value, opts["json"], columns)
         return
     if "formats" in opts and not _json_format(opts["formats"]):
         ctx.gap("unsupported render formats", node)
@@ -373,7 +354,7 @@ def _json_value(ctx, node, env, prefix, columns):
         # A filtered hash first selects keys by Ruby type. Without that
         # information we cannot tell if the record itself is included.
         if columns:
-            columns = _NO_COLUMNS
+            columns = NO_COLUMNS
         for pair in children(node):
             key = name_of(field(pair, "key"))
             if not key:
@@ -390,9 +371,9 @@ def _json_value(ctx, node, env, prefix, columns):
     return value
 
 
-def _schema_fields(ctx, value, node):
+def _schema_fields(ctx, value, node, selection):
     """Supplement the unresolved root only for direct, unprojected queries."""
-    columns = schema_columns(ctx, value)
+    columns = projected_fields(ctx, value, selection)
     if not columns:
         return
     prefix = "/*" if value in ctx.many else ""
@@ -412,7 +393,7 @@ def _serialize(ctx, value, node, prefix, guards=(), columns=None):
                 _serialize(ctx, item, node, prefix + "/*", guards, columns)
         else:
             if columns:
-                columns = _NO_COLUMNS
+                columns = NO_COLUMNS
             for key, child in ctx.fields[value].items():
                 _serialize(ctx, child, node, pointer(prefix, key), guards, columns)
         return
