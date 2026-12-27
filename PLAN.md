@@ -152,6 +152,20 @@ Campfire は条件付きマウント1件を除き、明示された Rails 180件
 改善後に未判定の採点項目はなかったが、処理全体の網羅性は17件すべて未判定のまま。
 Fizzy と Campfire の既存の採点も再実行し、結果が変わらないことを確認した。
 
+### Rails のスキーマを移したときの欠落を調べる
+
+上記と同じ Campfire の Rails 版と [Writebook](https://github.com/basecamp/writebook/tree/d73a92f0e484ae5635d29c1ea0fe62a7f06c3975) を対象に、
+[Shifter](https://github.com/s4na/shifter/tree/da353fe9e902451b22ab79d21ad816b3517f3ffe) で SQLite の定義を生成した。
+[Equivalence](https://github.com/s4na/equivalence/tree/a4e42a4d9252b34d59abad842a0bd14802bf3e99) で再生成してファイルの一致を確認した後、
+元のスキーマと語形変化の設定、生成した SQL から別々に構造を読み取った。
+
+| 入力 | 通常テーブル | ID を含む列 | 索引 | 外部キー | 仮想テーブル | 定義の差 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Campfire | 19 | 131 | 35 | 15 | 1 | 0 |
+| Writebook | 20 | 161 | 35 | 8 | 1 | 0 |
+
+この検査ではアプリも SQL も実行していない。初期化、移行後のデータ、アプリの動作は未検証。
+
 ## 処理の途中を Lean でどう表すか
 
 まず、型を持つ共通の中間表現を作り、**コミットやジョブ投入などの境界で状態の対応を Lean で検証する**方法を試す。

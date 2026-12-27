@@ -201,7 +201,8 @@ equiv reproduce-shifter-native --shifter "$SHIFTER" --ruby "$ruby_bin" \
   --source "$source_dir" --root "$out/app" --json "$out/report.json"
 ```
 
-Expect `reproduced 19 routes 5` with exit 0. All 19 files matched and the
+Expect exit 0 and a line like `reproduced 26 routes 5`. File counts vary
+with the Shifter version. Every file matched and the
 route table has five registrations. Equivalence
 checks the registration count in `shifter-native.json` against
 `shifted/routes.json`. It regenerates the output from a private source copy
@@ -221,13 +222,46 @@ equiv reproduce-shifter-native --shifter "$SHIFTER" \
   --source "$source_dir" --root "$out/app" --json "$out/report.json"
 ```
 
-Expect `reproduced 20 routes 3` and exit 0. A generated Rails project has
+Expect a line like `reproduced 22 routes 3` and exit 0. A generated Rails project has
 `routes.json` at the root and the report records `target` as `to-rails`.
 In both directions, the trusted generator determines the expected file set.
 
 The same input limits below apply. Keep the generated code private. This
 check neither builds nor runs the server. It cannot establish whether every
 source route was found, which handler runs or how it behaves.
+
+## Check a schema without the server
+
+Use a trusted Shifter version with `schema to-sqlite`. From the Shifter
+root, use the same absolute `SHIFTER` path as above. Keep the source,
+new destination, tools and new report separate.
+
+```sh
+out=$(mktemp -d)
+source_dir="$PWD/testdata/native-schema"
+ruby_bin=$(ruby -rrbconfig -e 'print RbConfig.ruby')
+"$SHIFTER" schema to-sqlite "$source_dir" "$out/db"
+equiv reproduce-shifter-schema --shifter "$SHIFTER" --ruby "$ruby_bin" \
+  --source "$source_dir" --root "$out/db" --json "$out/report.json"
+```
+
+Expect `reproduced 1` and exit 0. The example has two tables, five columns
+including IDs, one index and one foreign key. Only `schema.sql` may appear
+in the destination. After checking an exact regeneration, Equivalence reads
+the Rails declarations and SQL separately. It never executes the source
+or the SQL. The JSON gives totals in `source` and `generated`. Each entry in
+`differences` counts objects missing on either side or changed under the same
+name. Moving a column can also change the positions of later columns.
+
+- A difference gives `different 1` and exit 1, even for a repeatable omission.
+  Checks include column order, type, nullability, defaults, primary keys,
+  index fields and uniqueness, foreign key actions and FTS5 options.
+- Failed regeneration or unsupported declarations give `unknown` and exit 2.
+  Use literal Rails 8.0 through 8.2 or unversioned schemas, simple names
+  and decimal literals. Escapes, dynamic expressions, some English plurals
+  and arbitrary initializers are outside the scope. Supply the original
+  inflection rules if present. Neither database contents nor runtime
+  constraints are tested.
 
 ## Find missing implementations and tests
 
@@ -241,6 +275,10 @@ The JSON report uses one-based positions in `routes.json`:
 - `source` and `generated` list `absent` routes and count extra, unresolved
   and duplicate candidates. A language mismatch or an unavailable inventory
   also blocks success. Named Go tables have no independent inventory.
+- For native Rails to Go, `schema` gives the same difference counts when
+  either side has a schema. A missing or unreadable counterpart sets
+  `unavailable`. Either a difference or an unavailable check leaves the
+  native audit at `unknown`, with the route findings still visible.
 - `untested` lists routes without a passing 2xx case. Without recordings,
   all routes remain here. `failed_cases` and `unassigned_cases` count
   failed checks and cases without a unique route, respectively.
