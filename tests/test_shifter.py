@@ -159,7 +159,7 @@ class GeneratedBindings(unittest.TestCase):
     def test_size_limits_apply_before_running_the_local_tool(self):
         self.sample()
         for name in ("_FILE_LIMIT", "_TOTAL_LIMIT"):
-            with patch("equivalence.shifter_bundle." + name, 1):
+            with patch("equivalence.shifter_snapshot." + name, 1):
                 self.unknown()
         self.run.assert_not_called()
 
