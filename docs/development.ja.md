@@ -67,6 +67,10 @@ python scripts/check_mutations.py --workers 1 shifter_coverage mutation_runner
 `python scripts/check_mutations.py --shard 1` と `python scripts/check_mutations.py --shard 2`
 を並列に実行します。
 
+全件を実行するときは、分割前に設定名、テストの指定数、変異の件数を[一覧](../tests/mutation_inventory.toml)と照合します。
+意図して件数を変えるときは対応する行も更新します。もう一方のジョブが実行する予定だった設定の削除も検出できます。
+名前で実行対象を指定した場合は一覧と照合しません。件数が変わらない入れ替えは件数の検査だけでは検出できません。
+
 ## モジュールの大きさと依存関係
 
 リポジトリのルートで変更前後のレポートを比べます。Python 3.11 以降を使い、

@@ -72,6 +72,13 @@ These checks cover only the declared defects and test IDs.
 `python scripts/check_mutations.py --shard 1` and
 `python scripts/check_mutations.py --shard 2` in alternating order.
 
+Before splitting the work, a full run checks the suite names and the number
+of test selectors and mutations against [the inventory](../tests/mutation_inventory.toml).
+Update the corresponding row when intentionally changing those counts.
+This catches a deleted suite even when the other shard would have run it.
+Selecting suites by name skips the inventory check. Counts alone cannot
+detect a replacement that keeps both numbers unchanged.
+
 ## Module size and dependencies
 
 From the repository root, inspect the report before and after a change.
