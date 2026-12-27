@@ -181,6 +181,22 @@ for a record or an array of records. Dynamic filters, filtered hashes and
 custom serializers can hide fields, so the reader skips those extra paths.
 Implicit field names still leave the result `unknown`.
 
+For a plain `render json: row` with at most a `status` option, the reader
+keeps the whole response and can add candidate fields from `db/schema.rb`.
+For example, `/unit` can depend on the ID used to find a row and the last
+value written to `unit`. A list uses `/*/unit`. Follow the attribute node
+to its column declaration.
+
+This requires an empty model inheriting from `ActiveRecord::Base` directly
+or through an `ApplicationRecord` declaring only `primary_abstract_class`.
+The table name must be the underscored model name plus `s`. The reader
+recognizes a single `create_table` with a default ID, literal scalar columns
+and optional timestamps. It follows direct `find`, `find_by`, `find_by!`,
+`create!`, `all`, `where` and `order` calls. Only `all` and `create!`
+can supply fields without arguments. It skips projections, custom
+models and unsupported table declarations. The schema may be stale and
+runtime settings may change the JSON, so these candidates keep the same gap.
+
 For a record built from several inputs, the reader tracks individual
 attributes through the first save, simple assignments in unconditional
 before callbacks, and reads of related keys and collections. It also

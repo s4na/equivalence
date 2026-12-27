@@ -6,6 +6,7 @@ from .model import Unsupported, require
 from .rails_collections import collection_item, iteration_source
 from .rails_index import literal_names
 from .rails_params import name_of, options
+from .rails_schema import schema_columns
 from .syntax import children, field, literal, text
 
 _NO_COLUMNS = ("only", ())
@@ -330,7 +331,16 @@ def response(ctx, name, node, env):
     if name == "head":
         return
     if "json" in opts:
-        _json_value(ctx, opts["json"], env, "", _json_columns(args, opts))
+        value = _json_value(ctx, opts["json"], env, "", _json_columns(args, opts))
+        if (
+            name == "render"
+            and len(args) == len(opts)
+            and opts.keys() <= {"json", "status"}
+            and all(field(arg, "key").type == "hash_key_symbol" for arg in args)
+            and not field(node, "block")
+            and value in ctx.types
+        ):
+            _schema_fields(ctx, value, opts["json"])
         return
     if "formats" in opts and not _json_format(opts["formats"]):
         ctx.gap("unsupported render formats", node)
@@ -375,7 +385,21 @@ def _json_value(ctx, node, env, prefix, columns):
             else:
                 _serialize(ctx, ctx.pair_value(pair, env), pair, path, columns=columns)
         return
-    _serialize(ctx, ctx.expr(node, env), node, prefix, columns=columns)
+    value = ctx.expr(node, env)
+    _serialize(ctx, value, node, prefix, columns=columns)
+    return value
+
+
+def _schema_fields(ctx, value, node):
+    """Supplement the unresolved root only for direct, unprojected queries."""
+    columns = schema_columns(ctx, value)
+    if not columns:
+        return
+    prefix = "/*" if value in ctx.many else ""
+    record = collection_item(ctx, value, node)
+    for key, declaration in columns.items():
+        prop = ctx.property(record, key, declaration)
+        ctx.emit("output", pointer(prefix, key), node, [prop])
 
 
 def _serialize(ctx, value, node, prefix, guards=(), columns=None):
