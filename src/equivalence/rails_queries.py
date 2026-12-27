@@ -2,16 +2,15 @@
 
 import re
 
-from .discovery import children, field, text
+from .discovery import field, text
 from .rails_association_writes import AssociationWrites
-from .rails_builders import arguments, projected, store_members
+from .rails_attributes import read_property
+from .rails_builders import arguments, store_members
 from .rails_callbacks import prepare_write
-from .rails_index import classify, singularize
 from .rails_params import name_of
 
 # Branch-local persistence state, separate from staged columns and @associations.
 _SAVED = "@@saved"
-_READER_SUFFIXES = ("_before_type_cast", "_for_database", "_came_from_user?")
 _RELATION = {
     "where",
     "not",
@@ -237,147 +236,7 @@ class Relations(AssociationWrites):
         if source is None:
             self.gap("unknown attribute receiver", node)
             return None
-        owner = self.types.get(source)
-        info = self.index.model(owner) if owner else None
-        record = self.origins.get(source, source)
-        if (
-            info
-            and info.record
-            and key
-            in (
-                "attributes",
-                "attributes_before_type_cast",
-                "attributes_for_database",
-                "as_json",
-                "serializable_hash",
-                "to_json",
-                "to_hash",
-                "to_h",
-            )
-        ):
-            self.gap("implicit serialization fields", node)
-            writes = [
-                value for (origin, _), value in self.writes.items() if origin == record
-            ]
-            return self.emit("unknown", key, node, [source, *writes])
-        if info and key in info.unresolved_associations:
-            self.gap("unresolved association target: " + key, node)
-            keys = info.unresolved_associations[key]
-            writes = [
-                self.writes.get((record, self.column_name(info, column, node)))
-                for column in keys
-                if column
-            ]
-            selection = self.created.get(record, source)
-            return self.emit("association", key, node, [selection, *writes])
-        target = info.associations.get(key) if info else None
-        if target:
-            self.check_callbacks(target, "find")
-            attribute = info.association_keys[key]
-            if not attribute:
-                self.gap("unresolved association key", node)
-            column = self.column_name(info, attribute, node)
-            parent = self.writes.get((record, column))
-            if parent is None and self.initializers:
-                alternatives = [key]
-                if key in info.collections:
-                    alternatives.append(singularize(key) + "_ids")
-                parent = projected(self, source, column, node, alternatives)
-            if parent is None:
-                parent = source
-                if record in self.created:
-                    parent = self.written_attribute(
-                        column, node, record, self.created[record], None
-                    )
-            if key in info.through:
-                # The intermediate relation can have an owner-dependent
-                # scope. Its presence does not resolve the final SQL join.
-                self.gap("unresolved through association join", node)
-                via = info.through[key]
-                if (
-                    via in info.associations
-                    and via not in (*through, key)
-                    and len(through) < 12
-                ):
-                    parent = self.property(source, via, node, (*through, key))
-                    # A join's source reflection can name a different class
-                    # from the public association. Keep the SQL gap above.
-                    if key in info.through_sources:
-                        join = self.index.model(info.associations[via])
-                        if join:
-                            sources = set(info.through_sources[key]).intersection(
-                                join.associations
-                            )
-                            if len(sources) == 1:
-                                target = join.associations[sources.pop()]
-            changes = self.collection_changes(source, key)
-            result = self.emit("association", key, node, [parent, changes])
-            self.types[result] = target
-            scope = info.association_scopes.get(key)
-            if scope is not None:
-                params = children(field(scope, "parameters"))
-                if scope.type != "lambda" or len(params) > 1:
-                    self.gap("unresolved association scope", scope)
-                    return result
-                # Rails evaluates the lambda on the target relation and
-                # supplies the owner as its optional first argument.
-                body = self.invoke(
-                    key, scope, {}, params, [source] if params else [], result
-                )
-                if self.types.get(body) != target:
-                    self.gap("unresolved association scope result", scope)
-                result = self.emit("scope", key, node, [result, body])
-                self.types[result] = target
-            if key in info.collections:
-                self.collections[result] = (source, key)
-                self.many.add(result)
-            if key in info.belongs_to and parent in self.assigned_objects:
-                self.related_records[result] = self.assigned_objects[parent]
-            return result
-        # Rails context objects often expose an accessor with the same
-        # underscored name as a model. Record that assumption explicitly.
-        if self.nodes[source]["kind"] == "constant" and key.isidentifier():
-            candidate = classify(key)
-            if self.index.model(candidate):
-                result = self.emit("inferred receiver", key, node, [source])
-                self.types[result] = candidate
-                self.gap("model inferred from an accessor name", node)
-                return result
-        column = key
-        if info and info.record and key.endswith(_READER_SUFFIXES):
-            # Generated readers refer to the same assignment. We cannot
-            # establish its type conversion or even the schema from source.
-            for suffix in _READER_SUFFIXES:
-                if key.endswith(suffix):
-                    column = key.removesuffix(suffix)
-                    break
-            self.gap("assumed generated attribute reader: " + key, node)
-        elif info and info.record and key.endswith("?"):
-            # A generated predicate reads the underlying attribute, or
-            # the enum column for a named value. We never load the schema.
-            reader = key[:-1]
-            column = info.enums[reader][0] if reader in info.enums else reader
-            self.gap("assumed generated attribute predicate: " + key, node)
-        column = self.column_name(info, column, node)
-        selected = self.writes.get((record, column))
-        if selected is not None:
-            return self.emit("attribute", key, node, [selected])
-        if record in self.related_records:
-            # A known object may carry its own column writes. Look up
-            # only the attribute read, after resolving this assignment.
-            related = self.related_records[record]
-            value = self.writes.get((related, column))
-            if value is None:
-                value = projected(self, related, column, node)
-            return self.emit("attribute", key, node, [source, value])
-        if record in self.created:
-            return self.written_attribute(key, node, record, self.created[record], None)
-        initial = projected(self, source, column, node)
-        if initial is not None:
-            return initial
-        return self.emit(
-            "attribute", key, node, [self.fields.get(source, {}).get(key, source)]
-        )
+        return read_property(self, source, key, node, through)
 
     def written_attribute(self, name, node, query, selection, value):
         result = self.emit("attribute", name, node, [selection, value])
