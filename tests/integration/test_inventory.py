@@ -11,6 +11,14 @@ from equivalence.inventory import inventory
 
 ROUTES = """
   root "pages#index"
+  namespace "tools", path: "/services/" do
+    resources :meters, path: "measurement/probes", only: %i[show index] do
+      resource :sensor, path: :module, only: %i[show update]
+    end
+  end
+  namespace :kiosk, path: "" do
+    resources :tickets, path: "coupons", only: :index
+  end
   scope path: "api" do
     resources :entries, only: [] do
       root "records#show"

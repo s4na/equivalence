@@ -21,7 +21,12 @@ before a matching literal, the trace reports the earlier action and
 `shadowed_literal_line`. Constraints and ambiguous overlaps can prevent
 resolution. The inventory reads literal Rails routes in
 `config/routes.rb`, including nested resources, namespaces and member or
-collection paths. It also recognizes Go `Handle` and `HandleFunc` calls
+collection paths. A literal `path:` on `namespace`, `resource` or `resources`
+changes the URL prefix, including for child routes. Controller names and
+parent parameter names still follow the resource and namespace declarations.
+Dynamic or conflicting overrides leave the affected declarations unsupported.
+
+The inventory also recognizes Go `Handle` and `HandleFunc` calls
 with a literal method and path, including receiver chains and simple loops
 over at most 32 literal strings. Rails path scopes may include named segments
 under an explicit `nested` block. A range with ambiguous control flow or

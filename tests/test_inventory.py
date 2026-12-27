@@ -90,10 +90,70 @@ class RouteInventory(unittest.TestCase):
         """)
         result = inventory(self.rails, self.go)
         self.assertEqual(result["shared"], ["GET /good"])
-        self.assertEqual(result["left_only"], ["GET /special/tags/:"])
+        self.assertEqual(
+            result["left_only"], ["GET /special/tags/:", "GET /store/item"]
+        )
         self.assertEqual(result["right_only"], ["GET /static/*"])
-        self.assertEqual(result["left"]["unsupported"], 6)
+        self.assertEqual(result["left"]["unsupported"], 5)
         self.assertEqual(result["right"]["unsupported"], 3)
+
+    def test_custom_paths_leave_controller_names_and_foreign_keys_intact(self):
+        self.config.write_text("""
+            Rails.application.routes.draw do
+              namespace "workshop", path: "/factory/" do
+                resources :drawers, path: "parts/boxes", param: :code, only: [:show] do
+                  resource :lock, path: :seal, only: [:show, :update]
+                  get :catalog, on: :collection
+                end
+              end
+              namespace :rooted, path: "" do
+                resources :signs, path: "/boards", only: :index
+              end
+            end
+        """)
+        (self.go / "routes.go").write_text("""
+            package api
+            func install() {
+              mux.HandleFunc("GET /factory/parts/boxes/{box}", read)
+              mux.HandleFunc("GET /factory/parts/boxes/{box}/seal", view)
+              mux.HandleFunc("PATCH /factory/parts/boxes/{box}/seal", edit)
+              mux.HandleFunc("PUT /factory/parts/boxes/{box}/seal", edit)
+              mux.HandleFunc("GET /factory/parts/boxes/catalog", list)
+              mux.HandleFunc("GET /boards", boards)
+            }
+        """)
+        result = inventory(self.rails, self.go)
+        self.assertEqual(result["left"]["unsupported"], 0)
+        self.assertEqual(len(result["shared"]), 6)
+        self.assertEqual(result["left_only"] + result["right_only"], [])
+        route = resolve_route(self.rails, "PUT /factory/parts/boxes/one/seal")
+        self.assertEqual(route["controller"], "workshop/locks")
+        self.assertEqual(route["params"], ["drawer_code"])
+        self.assertEqual(route["action"], "update")
+        self.assertEqual(
+            resolve_route(self.rails, "/boards")["controller"], "rooted/signs"
+        )
+        with self.assertRaises(Unsupported):
+            resolve_route(self.rails, "/workshop/drawers/one/lock")
+
+    def test_unsupported_parent_paths_never_emit_child_candidates(self):
+        self.config.write_text("""
+            Rails.application.routes.draw do
+              namespace :lab, path: "v#{version}" do
+                get "ready", to: "status#show"
+              end
+              resources :parts, path: custom, only: :index do
+                resource :cover, only: :show
+              end
+              resource :gauge, path: "a", path: "b"
+              resources :parts, path: "other/:controller", only: :index
+            end
+        """)
+        result = inventory(self.rails, self.go)
+        self.assertEqual(result["left"]["unsupported"], 5)
+        self.assertEqual(result["left_only"], [])
+        with self.assertRaises(Unsupported):
+            resolve_route(self.rails, "/parts/1/cover")
 
     def test_prefix_and_tail_captures_are_not_single_segment_matches(self):
         self.config.write_text("""

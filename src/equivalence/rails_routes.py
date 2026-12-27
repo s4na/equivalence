@@ -82,7 +82,7 @@ def _plural(name):
 
 
 def _resource(kind, args, options):
-    name = _symbol(args[0])
+    name = _name(args[0])
     if "controller" in options:
         controller = _name(options["controller"])
     else:
@@ -129,7 +129,7 @@ def _resolve(call, scopes, method, path, action):
         if "module" in options:
             modules.append(_name(options["module"]))
         elif kind == "namespace":
-            modules.append(_symbol(args[0]))
+            modules.append(_name(args[0]))
         if kind in ("namespace", "scope"):
             require("controller" not in options, "unsupported controller scope")
             continue

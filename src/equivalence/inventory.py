@@ -15,7 +15,7 @@ _VERBS = {"get", "post", "put", "patch", "delete", "options", "head"}
 _DECLARATIONS = _VERBS | {"resources", "resource", "match", "mount", "root"}
 _SKIP = {"vendor", "test", "tests", "testdata", "node_modules", "tmp"}
 _OPTIONS = {"as", "constraints", "defaults", "format", "controller"}
-_RESOURCE_OPTIONS = _OPTIONS | {"only", "except", "module", "param"}
+_RESOURCE_OPTIONS = _OPTIONS | {"only", "except", "module", "param", "path"}
 _FILE_LIMIT = 4 * 1024 * 1024
 
 
@@ -246,7 +246,10 @@ def _scopes(call, wrappers, on=None):
             path_scope = False
             continue
         if kind == "namespace":
-            require(_options(args[1:], _OPTIONS | {"module"}), "unsupported namespace")
+            require(
+                _options(args[1:], _OPTIONS | {"module", "path"}),
+                "unsupported namespace",
+            )
         else:
             require(
                 kind == "scope"
@@ -266,7 +269,7 @@ def _scope_args(args):
     return args[:first], args[first:]
 
 
-def _scope_path(args):
+def _scope_path(args, *, allow_empty=False):
     positional, options = _scope_args(args)
     nodes = [
         field(a, "value")
@@ -285,13 +288,33 @@ def _scope_path(args):
         path = "/" + literal(nodes[0]).strip("/")
     else:
         return ""
+    if path == "/" and allow_empty:
+        return ""
     _, slots = route_key("GET", path, "ruby")
     require(
         path != "/"
-        and not any(re.fullmatch(r"id|controller|action|parent_\d+", n) for n in slots),
+        and not any(
+            re.fullmatch(r"id|controller|action|format|parent_\d+", n) for n in slots
+        ),
         "ambiguous scope parameter",
     )
     return path
+
+
+def _named_path(args):
+    """Only the URL changes. Keep the declared name for the controller and keys."""
+    first = args[0]
+    name = _symbol(first) if first.type == "simple_symbol" else literal(first)
+    require(re.fullmatch(r"[a-zA-Z_]\w*", name), "unsupported resource name")
+    paths = [
+        field(arg, "value")
+        for arg in args[1:]
+        if text(field(arg, "key")).removeprefix(":") == "path"
+    ]
+    if not paths:
+        return "/" + name
+    require(len(paths) == 1 and paths[0] is not None, "ambiguous path override")
+    return _scope_path(paths, allow_empty=True)
 
 
 def _resources(prefix, args, plural):
@@ -299,7 +322,7 @@ def _resources(prefix, args, plural):
         _options(args[1:], _RESOURCE_OPTIONS),
         "unsupported resources",
     )
-    path = prefix + "/" + _symbol(args[0])
+    path = prefix + _named_path(args)
     item = path + "/:id" if plural else path
     routes = {
         "show": [("GET", item)],
@@ -332,7 +355,9 @@ def _resources(prefix, args, plural):
         )
         actions = selected if key == "only" else actions - selected
     return [
-        (method, url, action) for action in actions for method, url in routes[action]
+        (method, url or "/", action)
+        for action in actions
+        for method, url in routes[action]
     ]
 
 
@@ -357,7 +382,7 @@ def ruby_declaration(call, wrappers=()):
         if kind == "scope":
             prefix += _scope_path(parent_args)
         else:
-            prefix += "/" + _symbol(parent_args[0])
+            prefix += _named_path(parent_args)
         if kind == "resources" and member != "collection":
             prefix += f"/:parent_{i}"
     if verb in ("resource", "resources"):
