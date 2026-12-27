@@ -1,5 +1,5 @@
 # Perturb one route or generated lookup rule at a time on synthetic apps.
-tests = ["test_inventory", "test_rails_routes", "test_source_conventions"]
+tests = ["test_inventory", "test_inventory_prefixes", "test_rails_routes", "test_source_conventions"]
 mutations = [
     ['scope', 'inventory', 'ignore positional paths', 'path = "/" + "/".join(parts)', 'path = "/" + parts[0]'],
     ['scope', 'inventory', 'accept conflicting scope paths', 'require(not nodes, "conflicting scope paths")', 'pass'],
@@ -24,9 +24,11 @@ mutations = [
     ['rails', 'inventory', 'invent an implicit nesting order', 'not path_scope or on == "nested"', 'True'],
     ['rails', 'inventory', 'ignore explicit nesting', '("collection", "member", "nested")', '("collection", "member")'],
     ['rails', 'inventory', 'allow unresolved nested wrappers', '"member", "nested", "draw"', '"member", "draw"'],
-    ['routes', 'inventory', 'drop a fixed segment prefix', 'marks[i] = match[1] + ":"', 'marks[i] = ":"'],
-    ['routes', 'inventory', 'conflate tail and segment wildcards', 'marks[i] = "*"', 'marks[i] = ":"'],
-    ['routes', 'inventory', 'accept a nonterminal tail', 'elif i == len(parts) - 1 and (', 'elif ('],
+    ['routes', 'inventory_patterns', 'drop a fixed segment prefix', 'marks[i] = match[1] + ":"', 'marks[i] = ":"'],
+    ['routes', 'inventory_patterns', 'lose a generated Go prefix', 'marks[i] = capture[1] + ":"', 'marks[i] = ":"'],
+    ['routes', 'inventory', 'allow a prefixed capture on ordinary Go registrations', 'prefixes=call.start_byte in prefixed', 'prefixes=True'],
+    ['routes', 'inventory_patterns', 'conflate tail and segment wildcards', 'marks[i] = "*"', 'marks[i] = ":"'],
+    ['routes', 'inventory_patterns', 'accept a nonterminal tail', 'elif i == len(parts) - 1 and (', 'elif ('],
     ['rails', 'rails_routes', 'admit a missing prefix', 'or not value.startswith(prefix)', 'or False'],
     ['rails', 'rails_routes', 'admit an empty prefixed value', 'or value == prefix', 'or False'],
     ['rails', 'rails_routes', 'assume all defaults get overwritten', 'path_defaults <= params.keys()', 'True'],
