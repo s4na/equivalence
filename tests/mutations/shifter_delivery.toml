@@ -1,4 +1,6 @@
 tests = [
+    "test_shifter_rails_delivery.RailsDelivery.test_entry_calls_local_helper",
+    "test_shifter_rails_delivery.RailsDelivery.test_method_calls_local_helper",
     "test_shifter_rails_delivery.RailsDelivery.test_package_helper_return_paths",
     "test_shifter_rails_delivery.RailsDelivery.test_nested_package_helpers",
     "test_shifter_rails_delivery.RailsDelivery.test_missing_package_helper",
@@ -28,6 +30,9 @@ tests = [
     "test_shifter_rails_delivery.RailsDelivery.test_redirect_runtime",
 ]
 mutations = [
+    ['dispatch', 'shifter_go_delivery', 'accept required arguments in an override', 'require(_accepts_no_arguments(body),', 'require(True,'],
+    ['helper', 'shifter_rails_helpers', 'skip ordinary entry functions', 'elif owner or label in', 'elif True or label in'],
+    ['helper', 'shifter_rails_helpers', 'skip methods on named receivers', 'if op not in {"invoke", "typed_call"}:', 'if op != "invoke":'],
     ['dispatch', 'shifter_go_delivery', 'ignore missing explicit self dispatch', 'if explicit and not self_dispatch:', 'if False:'],
     ['dispatch', 'shifter_go_delivery', 'use implicit head for an explicit receiver', 'method == "c.invoke"', 'True'],
     ['helper', 'shifter_rails_helpers', 'accept a bare return on one branch', 'if False in branches:', 'if False:'],
@@ -36,7 +41,7 @@ mutations = [
     ['helper', 'shifter_rails_helpers', 'trust a cycle or a previously failed check', 'require(self.linked[name],', 'require(True,'],
     ['helper', 'shifter_rails_helpers', 'ignore the missing helper name', 'self.arity.get(name) == len(args) - 2', 'True'],
     ['helper', 'shifter_rails_helpers', 'accept the wrong argument count', 'self.arity.get(name) == len(args) - 2', 'self.arity.get(name) is not None'],
-    ['helper', 'shifter_rails_helpers', 'use a helper from another package', 'and literal(args[0]) == ""', 'and True'],
+    ['helper', 'shifter_rails_helpers', 'use a helper from another package', 'if label.startswith("@helper"):', 'if not owner and label.startswith("@helper"):'],
     ['helper', 'shifter_rails_helpers', 'accept duplicate helper registrations', 'name not in self.arity', 'True'],
     ['helper', 'shifter_rails_helpers', 'accept an empty return value', 'and returns_value', 'and True'],
     ['helper', 'shifter_rails_delivery', 'miss a helper call in a closure', 'helpers.check(node)', 'pass'],
