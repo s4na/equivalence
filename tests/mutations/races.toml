@@ -29,8 +29,8 @@ mutations = [
     ['outcome', 'races', 'stop at the first serial outcome', 'for control in references.values():', 'for control in list(references.values())[:1]:'],
     ['report', 'races', 'trust a replaced initial digest', 'row.get("initial") == row["serial"][0]["initial"]', 'True'],
     ['report', 'races', 'trust the saved verdict', 'observation_key(row.get(k)) == observation_key(v)', 'True'],
-    ['comparison', 'flows', 'ignore conflicting behavior', 'if left["result"] != right["result"]:', 'if False:'],
-    ['comparison', 'flows', 'let two conflicts match', 'if not paths and left["result"] == "conflict":', 'if False:'],
-    ['comparison', 'flows', 'allow different initial fixtures', 'left["initial"] != right["initial"] or observation_key(', 'observation_key('],
-    ['comparison', 'flows', 'ignore a missing required layer', 'missing = [layer for layer in required if layer not in layers]', 'missing = []'],
+    ['comparison', 'flow_comparison', 'ignore conflicting behavior', 'if left["result"] != right["result"]:', 'if False:'],
+    ['comparison', 'flow_comparison', 'let two conflicts match', 'if not paths and left["result"] == "conflict":', 'if False:'],
+    ['comparison', 'flow_comparison', 'allow different initial fixtures', 'left["initial"] != right["initial"] or observation_key(', 'observation_key('],
+    ['comparison', 'flow_comparison', 'ignore a missing required layer', 'missing = [layer for layer in required if layer not in layers]', 'missing = []'],
 ]

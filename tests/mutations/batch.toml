@@ -11,6 +11,6 @@ mutations = [
     ['evidence', 'batches', 'allow inconsistent parent order', 'parents != sorted(parents)', 'False'],
     ['evidence', 'batches', 'accept incomplete service calls', 'if field == "calls":', 'if False:'],
     ['evidence', 'batches', 'trust an inconsistent final state', 'expected["state"] = _net_state(events)', 'expected["state"] = capture.get("state")'],
-    ['comparison', 'flows', 'compare different inputs', 'if observation_key(left["batch"]) != observation_key(right["batch"]):', 'if False:'],
-    ['comparison', 'flows', 'count matching failures as success', 'job["status"] == "failed" for job in left["jobs"]["events"]', 'False for job in left["jobs"]["events"]'],
+    ['comparison', 'flow_comparison', 'compare different inputs', 'if observation_key(left["batch"]) != observation_key(right["batch"]):', 'if False:'],
+    ['comparison', 'flow_layers', 'count matching failures as success', 'job["status"] == "failed" for job in left["jobs"]["events"]', 'False for job in left["jobs"]["events"]'],
 ]
