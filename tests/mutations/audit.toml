@@ -4,7 +4,7 @@ mutations = [
     ['model', 'rails_index', 'ignore local models', 'while owner:', 'while False:'],
     ['model', 'rails_index', 'skip enclosing namespaces', 'owner = owner.rpartition("::")[0]', 'owner = ""'],
     ['model', 'rails_index', 'resolve concerns relative to the module', 'action, seen, direct, host_name)', 'action, seen, direct, module[0])'],
-    ['model', 'rails_index', 'treat absolute names as relative', 'target = _name(keywords["class_name"])', 'target = _name(keywords["class_name"]).removeprefix("::")'],
+    ['model', 'rails_macros', 'treat absolute names as relative', 'target = _name(keywords["class_name"])', 'target = _name(keywords["class_name"]).removeprefix("::")'],
     ['endpoint', 'rails_audit', 'count guards as data', 'if node["kind"] == "input":', 'if True:'],
     ['endpoint', 'rails_audit', 'ignore query evidence', 'for q in row["queries"]:', 'for q in ():'],
     ['endpoint', 'rails_audit', 'ignore response paths', 'for out in row["outputs"]:', 'for out in ():'],
