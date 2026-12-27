@@ -48,13 +48,29 @@ class PlanChanges(unittest.TestCase):
         self.spec = {
             "route": self.spec["route"],
             "kind": "write",
-            "write": {"filter": {"line": 8, "root": "page"}},
+            "write": {"filter": {"line": 8, "column": 5, "root": "page"}},
         }
         other = deepcopy(self.spec)
         other["route"]["line"] = 23
         other["write"]["filter"]["line"] = 19
+        other["write"]["filter"]["column"] = 7
+        self.assertEqual(self.diff(other), [])
+        del other["write"]["filter"]["column"]
         self.assertEqual(self.diff(other), [])
         other["write"]["filter"]["root"] = "record"
+        self.assertEqual(
+            self.diff(other), [{"pattern": "route", "changed": ["filter"]}]
+        )
+
+    def test_permitted_key_named_column_still_matters(self):
+        field = {"key": "column", "kind": "scalar"}
+        self.spec = {
+            "route": self.spec["route"],
+            "kind": "write",
+            "write": {"filter": {"fields": [field], "column": 5}},
+        }
+        other = deepcopy(self.spec)
+        other["write"]["filter"]["fields"][0]["key"] = "size"
         self.assertEqual(
             self.diff(other), [{"pattern": "route", "changed": ["filter"]}]
         )

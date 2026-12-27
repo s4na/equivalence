@@ -24,7 +24,7 @@ def aspects(handler, endpoint, origin):
 
     # Source locations and original symbol names may move between builds.
     _take(route, "file", "line", "target")
-    _take(fields, "file", "line", "name", "method")
+    _take(fields, "file", "line", "column", "name", "method")
     groups = {
         "route": (handler, origin, route),
         "kind": spec.pop("kind"),
