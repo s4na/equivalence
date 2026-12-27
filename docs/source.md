@@ -151,8 +151,21 @@ Skipping a missing callback leaves a gap even if the action is excluded,
 unless the skip specifies `raise: false`.
 The reader applies literal `only` and `except` filters for the selected
 action. A before callback that always responds stops the trace before
-the action. Unresolved conditions, active after or around callbacks and
-unsupported declarations leave the result `unknown`.
+the action and its after callbacks.
+
+For one named condition such as `before_action :deny, if: :blocked?`,
+the reader follows the predicate and keeps both possible paths. If
+`deny` responds, only the path that skipped it reaches the action.
+A request value used by `blocked?` can then appear in an output's
+`guard_inputs` without being part of the response data. Named after
+callbacks run in reverse registration order on the successful path.
+Their possible writes appear in `queries`, separate from fields already
+rendered. An attempted second response leaves a gap.
+
+These conditional and after callbacks keep the result `unknown`.
+The reader cannot prove which branch ran or rule out an exception.
+It leaves a gap for active around callbacks, multiple or dynamic
+conditions and unresolved `with_options` defaults.
 
 `@request.body` marks raw bytes read from the request. An initial `@` in
 a parameter name is doubled. With an explicit `wrap_parameters` root and
