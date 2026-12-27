@@ -49,6 +49,90 @@ class RecordMutations(unittest.TestCase):
                 self.assertEqual(fields["/result"]["inputs"], ["id", "value"])
                 self.assertIn(write, fields["/result"]["paths"]["value"])
 
+    def test_rendered_record_includes_each_updated_column_as_a_candidate(self):
+        fields, (read, write) = self.update(
+            """
+              row.update!(params.expect(sample: [:value, :units]))
+              render json: row, status: :ok
+            """,
+            expected="unknown",
+        )
+        self.assertEqual(set(fields), {""})
+        result = fields[""]
+        self.assertEqual(result["inputs"], ["id", "sample.units", "sample.value"])
+        self.assertEqual(result["queries"], [read, write])
+        for name in ("sample.units", "sample.value"):
+            self.assertIn(write, result["paths"][name])
+
+    def test_record_json_tracks_the_latest_write_per_instance(self):
+        fields, (read, other, _, write) = self.update(
+            """
+              separate = Sample.find(params[:id])
+              current = row
+              row.update!(value: params[:initial])
+              row.update!(value: params[:replacement])
+              render json: { current: current, earlier: separate }
+            """,
+            expected="unknown",
+        )
+        self.assertEqual(fields["/current"]["inputs"], ["id", "replacement"])
+        self.assertEqual(fields["/current"]["queries"], [read, write])
+        self.assertEqual(fields["/earlier"]["inputs"], ["id"])
+        self.assertEqual(fields["/earlier"]["queries"], [other])
+
+    def test_record_json_respects_column_filters(self):
+        for options, inputs in (
+            ("only: [:value]", ["id", "value"]),
+            ("except: :units", ["id", "value"]),
+            ("only: %i[units], except: :units", ["id", "units"]),
+            ('except: ["value"]', ["id", "units"]),
+            ("only: []", ["id"]),
+            ("only: selected", ["id"]),
+            ("except: %w[units]", ["id", "value"]),
+            ("serializer: SampleSerializer", ["id"]),
+            ("**options", ["id"]),
+        ):
+            with self.subTest(options=options):
+                fields, (read, write) = self.update(
+                    f"""
+                      row.update!(value: params[:value], units: params[:units])
+                      render json: [row], {options}
+                    """,
+                    expected="unknown",
+                )
+                result = fields["/*"]
+                self.assertEqual(result["inputs"], inputs)
+                self.assertEqual(
+                    result["queries"], [read, write] if len(inputs) > 1 else [read]
+                )
+
+    def test_record_json_skips_hidden_or_unresolved_columns(self):
+        for model, render in (
+            ("def as_json(*); {}; end", "row"),
+            ("", "{ entry: row }, except: :entry"),
+            ("store_accessor :preferences, :value", "row, except: :preferences"),
+        ):
+            with self.subTest(model=model):
+                fields, (read, _) = self.update(
+                    f"row.update!(value: params[:value]); render json: {render}",
+                    model=model,
+                    expected="unknown",
+                )
+                (result,) = fields.values()
+                self.assertEqual(result["inputs"], ["id"])
+                self.assertEqual(result["queries"], [read])
+
+    def test_record_json_distinguishes_a_write_guard_from_the_value(self):
+        fields, _ = self.update(
+            """
+              row.update!(value: params[:value]) if params[:change]
+              render json: row
+            """,
+            expected="unknown",
+        )
+        self.assertEqual(fields[""]["inputs"], ["id", "value"])
+        self.assertEqual(fields[""]["guard_inputs"], ["change"])
+
     def test_direct_column_write_bypasses_custom_setter(self):
         for call, expected in (
             ("update!(value: params[:value])", "unknown"),
