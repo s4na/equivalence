@@ -8,6 +8,7 @@ from .model import require
 from .shifter import inspect_shifter
 from .shifter_native import reproduce_native
 from .shifter_project import reproduce_project
+from .shifter_schema import reproduce_schema
 
 
 def register(commands):
@@ -61,6 +62,14 @@ def register(commands):
     files.add_argument("--json", type=Path, required=True)
     files.set_defaults(handler=_reproduce)
 
+    schema = commands.add_parser(
+        "reproduce-shifter-schema",
+        help="compare reproduced SQLite declarations with the Rails schema without executing either",
+    )
+    for option in ("--source", "--root", "--shifter", "--ruby", "--json"):
+        schema.add_argument(option, type=Path, required=True)
+    schema.set_defaults(handler=_schema)
+
     native = commands.add_parser(
         "reproduce-shifter-native",
         help="reproduce a native Rails or Go server without running the application",
@@ -91,6 +100,16 @@ def _audit_options(args):
             "choose a separate report file",
         )
     return {"audit_gaps": args.audit_gaps, "evidence": args.evidence}
+
+
+def _schema(args):
+    _outside(args.json, args.root, args.source)
+    report = reproduce_schema(
+        args.root, args.shifter, source=args.source, ruby=args.ruby
+    )
+    output(args.json, json.dumps(report, indent=2) + "\n")
+    print(report["result"], report.get("files", 0))
+    return {"reproduced": 0, "different": 1, "unknown": 2}[report["result"]]
 
 
 def _native(args):

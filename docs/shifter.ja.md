@@ -185,7 +185,8 @@ equiv reproduce-shifter-native --shifter "$SHIFTER" --ruby "$ruby_bin" \
   --source "$source_dir" --root "$out/app" --json "$out/report.json"
 ```
 
-`reproduced 19 routes 5` が表示され、終了コードは 0 です。19 ファイルが一致し、登録は 5 件でした。
+表示例は `reproduced 26 routes 5` で、終了コードは 0 です。全ファイルが一致し、登録は 5 件でした。
+ファイル数は Shifter の版によって変わります。
 `shifter-native.json` の登録件数と `shifted/routes.json` の経路数を照合します。
 元ソースの非公開のコピーから再生成し、ディレクトリの構成と全ファイルの内容を比較します。
 JSON レポートには経路を特定できる情報を含めず、件数を `files` と `routes` に記録します。
@@ -202,13 +203,41 @@ equiv reproduce-shifter-native --shifter "$SHIFTER" \
   --source "$source_dir" --root "$out/app" --json "$out/report.json"
 ```
 
-`reproduced 20 routes 3` が表示され、終了コードは 0 です。Rails を生成した場合は
+表示例は `reproduced 22 routes 3` で、終了コードは 0 です。Rails を生成した場合は
 `routes.json` が出力先のルートにあり、レポートの `target` は `to-rails` になります。
 両方向とも、比較するファイルを決めるのは信頼できる Shifter の再生成結果です。
 
 下記の入力の上限が適用されます。生成したコードは非公開のまま保管してください。
 サーバーのビルドや実行はしません。元の経路をすべて検出したか、どの処理が呼ばれるか、
 処理の結果が一致するかは分かりません。
+
+## サーバーと切り離してスキーマを検査する
+
+`schema to-sqlite` に対応した信頼できる Shifter を使います。上と同じ絶対パスを `SHIFTER` に設定し、
+Shifter のルートで実行します。元ソース、新しい出力先、実行ファイル、新しいレポートは別々の場所に置きます。
+
+```sh
+out=$(mktemp -d)
+source_dir="$PWD/testdata/native-schema"
+ruby_bin=$(ruby -rrbconfig -e 'print RbConfig.ruby')
+"$SHIFTER" schema to-sqlite "$source_dir" "$out/db"
+equiv reproduce-shifter-schema --shifter "$SHIFTER" --ruby "$ruby_bin" \
+  --source "$source_dir" --root "$out/db" --json "$out/report.json"
+```
+
+`reproduced 1` が表示され、終了コードは 0 です。この例にはテーブル 2 個、ID を含む列 5 個、
+索引 1 個、外部キー 1 個があります。出力先に置けるのは `schema.sql` だけです。
+再生成したファイルの完全一致を確かめてから、Rails の宣言と SQL を別々に読み取ります。
+元ソースも SQL も実行しません。JSON の `source` と `generated` はそれぞれの総数です。
+`differences` には片側にしかない定義と、同じ名前で内容が違う定義の合計を種類別に記録します。
+列を移動すると、後続の列も位置が変わることがあります。
+
+- 毎回同じ定義が欠けても、差があれば `different 1` を返し、終了コードは 1 です。
+  列の順番、型、NULL の可否、既定値、主キー、索引の列と一意性、外部キーの動作、FTS5 の設定を比較します。
+- 再生成の失敗や未対応の宣言がある場合は `unknown` を返し、終了コードは 2 です。
+  Rails 8.0 から 8.2 または版指定なしで、単純な名前と 10 進数を使う静的なスキーマが対象です。
+  エスケープ、動的な式、一部の英語の複数形、任意の初期化処理には対応していません。
+  語形変化の設定があれば元のファイルも渡してください。DB の内容や実行時の制約は検証しません。
 
 ## 実装漏れとテスト漏れを調べる
 
@@ -221,6 +250,9 @@ equiv reproduce-shifter-native --shifter "$SHIFTER" \
 - `source` と `generated` には、見つからない経路の番号を `absent` に記録し、
   余分な候補、解釈できない宣言、重複を数えます。言語が違う場合や一覧を作れない場合も合格しません。
   Go の名前付きテーブルは別の方法で一覧を作れないため、判定を保留します。
+- Rails から Go への一括変換で片方でもスキーマがあれば、`schema` に上と同じ差分件数を記録します。
+  対応するファイルがない場合や読み取れない場合は `unavailable` が付きます。
+  差分や判定できない項目があれば、経路の結果を残したまま一括変換の判定を `unknown` とします。
 - `untested` は 2xx の正常応答を確認できていない経路です。記録を渡さなければ全経路が残ります。
   `failed_cases` は検査に失敗した件数、`unassigned_cases` は経路を一つに絞れなかった件数です。
 

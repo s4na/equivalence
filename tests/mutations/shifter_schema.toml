@@ -1,0 +1,26 @@
+# Matching file bytes and matching declaration counts are separate checks.
+tests = [
+    "test_shifter_schema.SchemaFiles.test_float_notation_and_exact_integer_defaults",
+    "test_shifter_native.NativeFiles.test_schema_gaps_survive_reproduction",
+    "test_shifter_schema.SchemaFiles.test_reports_counts_after_a_private_regeneration",
+    "test_shifter_schema.SchemaFiles.test_applies_the_source_inflections",
+    "test_shifter_schema.SchemaFiles.test_omitted_objects_are_differences_even_when_reproducible",
+    "test_shifter_schema.SchemaFiles.test_same_counts_do_not_hide_changed_definitions",
+    "test_shifter_schema.SchemaFiles.test_nonreproducible_output_is_unknown",
+    "test_shifter_schema.SchemaFiles.test_unsupported_source_or_sql_is_unknown",
+    "test_shifter_schema.SchemaFiles.test_extra_files_are_unknown_even_if_they_reproduce",
+]
+mutations = [
+    ['generated', 'schema_ddl', 'round exact integer defaults', 'if kind == "FLOAT" and ("." in value or "e" in value):', 'if kind == "FLOAT" and value != "NULL":'],
+    ['native', 'shifter_gaps', 'skip schema checks in native audit', 'if to_go and manifest is None:', 'if False:'],
+    ['native', 'shifter_schema', 'hide a missing script', 'and not (app / "schema.sql").exists()', 'or not (app / "schema.sql").exists()'],
+    ['source', 'schema_rails', 'ignore required columns', 'not _boolean(opts.get("null"), nullable)', 'False'],
+    ['source', 'shifter_schema', 'ignore the source inflections', 'if initializer.exists() else ""', 'if False else ""'],
+    ['generated', 'schema_ddl', 'accept an altered initialization guard', 'source.startswith(GUARD)', 'True'],
+    ['generated', 'schema_ddl', 'reverse compound index columns', 'return tuple(fields)', 'return tuple(reversed(fields))'],
+    ['comparison', 'schema_shape', 'ignore missing objects', 'values.keys() | right[k].keys()', 'values.keys() & right[k].keys()'],
+    ['comparison', 'schema_shape', 'compare only object names', 'values.get(name) != right[k].get(name)', 'name not in values or name not in right[k]'],
+    ['comparison', 'shifter_schema', 'accept equal counts as equal declarations', 'any(report["differences"].values())', 'report["source"] != report["generated"]'],
+    ['reproduction', 'shifter_source', 'trust an edited schema file', 'same_files(app, dest)', 'True'],
+    ['reproduction', 'shifter_schema', 'allow additional output files', 'list(app.iterdir()) == [app / "schema.sql"]', 'True'],
+]
