@@ -7,8 +7,8 @@ from .discovery import children, field, text
 from .model import Unsupported, require
 from .rails_builders import build_record
 from .rails_callbacks import validate
-from .rails_index import Index, literal_names
-from .rails_params import name_of, options, parameters
+from .rails_index import Index
+from .rails_params import name_of, parameters
 from .rails_presenters import (
     record_identity,
     reflected_name,
@@ -18,9 +18,8 @@ from .rails_presenters import (
 from .rails_queries import Relations
 from .rails_routes import resolve_route
 from .rails_search import search_operation
-from .rails_views import pointer, render_partial, render_view
+from .rails_views import render_view, response
 
-_NO_COLUMNS = ("only", ())
 _COLLECTION_READERS = {
     "size",
     "length",
@@ -48,24 +47,6 @@ def _block_args(node):
 
 def _instance(env):
     return {k: v for k, v in env.items() if k.startswith("@")}
-
-
-def _json_columns(args, opts):
-    """Active Model applies only before except. A dynamic filter may omit any column."""
-    if (
-        len(opts) != len(args)
-        or None in opts
-        or {"serializer", "each_serializer"} & opts.keys()
-    ):
-        return _NO_COLUMNS
-    for key in ("only", "except"):
-        if key not in opts or text(opts[key]) in ("nil", "false"):
-            continue
-        names = literal_names(opts[key])
-        if opts[key] is None or not all(names):
-            return _NO_COLUMNS
-        return (key, frozenset(names))
-    return None
 
 
 class _EndPath(Exception):
@@ -336,7 +317,7 @@ class Trace(Relations):
                     self.gap("request stream position unknown", node)
                 return self.emit("input", "@request.body", node)
             if receiver is None and name in ("render", "head", "respond_to"):
-                self.response(name, node, env)
+                response(self, name, node, env)
                 return None
             if name in ("find", "detect") and field(node, "block"):
                 result = reflection(self, node, env)
@@ -949,92 +930,6 @@ class Trace(Relations):
             guard = self.emit("guard", name, block, [source])
             return self.emit("wrapper", name, node, [initial, value, guard])
         return self.emit("wrapper", name, node, [value])
-
-    def response(self, name, node, env):
-        args = _args(node)
-        if name == "respond_to":
-            block = field(node, "block")
-            params = _block_args(block)
-            if len(params) != 1:
-                self.gap("dynamic respond_to", node)
-                return
-            for call in children(_body(block)):
-                if (
-                    text(field(call, "receiver")) == text(params[0])
-                    and text(field(call, "method")) == "json"
-                ):
-                    self.expr(_body(field(call, "block")), env)
-                    return
-            self.gap("no literal JSON format", node)
-            self.implicit = None
-            return
-        self.implicit = None
-        opts = options(args)
-        status = args[0] if name == "head" and args else opts.get("status")
-        self.emit("response", name, node, [self.expr(status, env)] if status else [])
-        if name == "head":
-            return
-        if "json" in opts:
-            self.json_value(opts["json"], env, "", _json_columns(args, opts))
-            return
-        if "partial" in opts:
-            render_partial(self, node, env, opts)
-            return
-        target = (
-            opts.get("template") or opts.get("action") or (args[0] if args else None)
-        )
-        view = name_of(target)
-        if not view:
-            self.gap("dynamic render target", node)
-            return
-        render_view(self, view if "/" in view else self.path + "/" + view, env)
-
-    def json_value(self, node, env, prefix, columns):
-        if node.type == "hash":
-            # A filtered hash first selects keys by Ruby type. Without that
-            # information we cannot tell if the record itself is included.
-            if columns:
-                columns = _NO_COLUMNS
-            for pair in children(node):
-                key = name_of(field(pair, "key"))
-                if not key:
-                    self.gap("dynamic JSON key", pair)
-                    continue
-                path = pointer(prefix, key)
-                if field(pair, "value"):
-                    self.json_value(field(pair, "value"), env, path, columns)
-                else:
-                    self.serialize(
-                        self.pair_value(pair, env), pair, path, columns=columns
-                    )
-            return
-        self.serialize(self.expr(node, env), node, prefix, columns=columns)
-
-    def serialize(self, value, node, prefix, guards=(), columns=None):
-        self.steps += 1
-        require(self.steps <= 30000, "expression limit exceeded")
-        if value in self.elements or value in self.fields:
-            guards = (*guards, *self.nodes[value].get("guards", ()))
-            if value in self.elements:
-                for item in self.elements[value]:
-                    self.serialize(item, node, prefix + "/*", guards, columns)
-            else:
-                if columns:
-                    columns = _NO_COLUMNS
-                for key, child in self.fields[value].items():
-                    self.serialize(child, node, pointer(prefix, key), guards, columns)
-            return
-        parents = [value, *guards]
-        if value in self.types or value is None:
-            self.gap("implicit serialization fields", node)
-        if (
-            self.writes
-            and value in self.types
-            and value not in self.many
-            and self.record_receiver(value)
-        ):
-            parents.extend(self.record_writes(value, columns))
-        self.emit("output", prefix, node, parents)
 
 
 def trace_rails(root, endpoint, *, wrappers=(), assigns=None):
