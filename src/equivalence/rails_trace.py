@@ -3,7 +3,6 @@
 import re
 from typing import NamedTuple
 
-from .discovery import children, field, text
 from .model import Unsupported, require
 from .rails_expressions import bind_arguments, call, evaluate
 from .rails_index import Index
@@ -11,6 +10,7 @@ from .rails_presenters import record_identity
 from .rails_queries import Relations
 from .rails_routes import resolve_route
 from .rails_views import render_view
+from .syntax import children, field, text
 
 
 def _args(node):
