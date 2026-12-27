@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict
 
-from .flows import ALL_LAYERS
+from .flow_fields import ALL_LAYERS
 from .model import require
 
 

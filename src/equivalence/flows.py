@@ -1,236 +1,42 @@
 """Compare request-scoped observations using stable, application-defined names."""
 
-import re
 from collections import Counter
 
 from . import batches, checkpoints, races, snapshots
 from . import contracts as acceptance
 from .contract_result import aggregate
+from .flow_fields import (
+    ALL_LAYERS,
+    EVIDENCE,
+    LAYERS,
+    call_labels,
+    changes,
+    timeline_calls,
+    valid_digest,
+)
+from .flow_layers import (
+    assess_layer,
+    compare_layer,
+    complete,
+    layer_names,
+    rails_diagnostics,
+    snapshot_gap,
+    verdict,
+)
 from .model import require
-from .rails_evidence import gaps as rails_gaps
 from .runtime import observation_key
 
-LAYERS = ("params", "redis", "search", "mysql", "assembly", "links", "http")
-
-
-def changes(a, b, path=""):
-    """Return JSON pointers. Preserve order, absence, nulls and JSON scalar types."""
-    if isinstance(a, dict) and isinstance(b, dict):
-        for key in sorted(a.keys() | b.keys()):
-            token = key.replace("~", "~0").replace("/", "~1")
-            child = f"{path}/{token}"
-            if key not in a or key not in b:
-                yield child
-            else:
-                yield from changes(a[key], b[key], child)
-    elif isinstance(a, list) and isinstance(b, list):
-        for index in range(max(len(a), len(b))):
-            child = f"{path}/{index}"
-            if index >= min(len(a), len(b)):
-                yield child
-            else:
-                yield from changes(a[index], b[index], child)
-    elif observation_key(a) != observation_key(b):
-        yield path
-
-
-EVIDENCE = ("state", "order", "timeline", "jobs", "sources", "delivery")
-ALL_LAYERS = LAYERS + EVIDENCE + ("races",)
-
-
-def _layers(left, right, required=()):
-    required = set(required)
-    for record in (left, right):
-        if record.get("profile") in (races.PROFILE, races.SERVICE_PROFILE):
-            required.add("races")
-            continue
-        if record.get("profile") == snapshots.PROFILE:
-            required.update(("http", "state"))
-        elif "profile" in record:
-            required.update(("mysql", "order", "state"))
-            required.add("jobs" if record["profile"] == batches.PROFILE else "http")
-            if record.get("projection") == "adapter":
-                required.update(LAYERS)
-            if record["profile"] == "mysql+sources":
-                required.add("sources")
-        elif record:
-            required.update(LAYERS)
-        required.update(record.keys())
-        required.update(record.get("issues", {}))
-    return [name for name in ALL_LAYERS if name in required]
-
-
-def _digest(value):
-    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
-
-
-def call_labels(mysql, services):
-    """Keep the names needed for ordinal lookup, without copying service results."""
-    if not isinstance(mysql, dict):
-        return None
-    labels = {"mysql": mysql.get("statements")}
-    for service, key in (("redis", "command"), ("search", "path")):
-        if service not in services:
-            continue
-        data = services[service]
-        if not isinstance(data, dict) or not isinstance(data.get("calls"), list):
-            return None
-        labels[service] = [
-            c.get(key) if isinstance(c, dict) else None for c in data["calls"]
-        ]
-    return labels
-
-
-def timeline_calls(capture):
-    if capture.get("projection") == "adapter":
-        return capture.get("timeline_calls")
-    return call_labels(capture.get("mysql"), capture)
-
-
-def _timeline_complete(capture):
-    # The nth occurrence of a service refers to its nth recorded call.
-    timeline = capture.get("timeline")
-    labels = timeline_calls(capture)
-    if not isinstance(timeline, dict) or not isinstance(labels, dict):
-        return False
-    events = timeline.get("events")
-    return (
-        {"mysql"} < labels.keys() <= {"mysql", "redis", "search"}
-        and isinstance(events, list)
-        and all(isinstance(name, str) and name in labels for name in events)
-        and all(
-            isinstance(calls, list) and all(isinstance(s, str) and s for s in calls)
-            for calls in labels.values()
-        )
-        and Counter(events)
-        == {name: len(calls) for name, calls in labels.items() if calls}
-    )
-
-
-def _complete(layer, capture):
-    data = capture.get(layer)
-    if not isinstance(data, dict):
-        return False
-    if capture.get("profile") == snapshots.PROFILE:
-        if layer == "state":
-            return acceptance.valid_state(data) and snapshots.covers(
-                snapshots.scope(capture), data
-            )
-        if layer != "http" or not data.keys() <= {"status", "body", "headers"}:
-            return False
-    if layer == "http":
-        return (
-            type(data.get("status")) is int
-            and 100 <= data["status"] < 600
-            and "body" in data
-        )
-    if (
-        layer == "mysql"
-        and "profile" in capture
-        and capture.get("projection") != "adapter"
-    ):
-        return isinstance(data.get("statements"), list) and all(
-            isinstance(sql, str) and sql for sql in data["statements"]
-        )
-    if layer == "timeline":
-        return not (
-            capture.get("issues", {}).keys()
-            & {"mysql", "redis", "search", "order", "jobs"}
-        ) and _timeline_complete(capture)
-    if layer == "jobs":
-        if not isinstance(data.get("foreground"), dict) or not isinstance(
-            data.get("events"), list
-        ):
-            return False
-        parents = Counter()
-        for index, job in enumerate(data["events"]):
-            if not isinstance(job, dict) or "parent" not in job:
-                return False
-            parent = job["parent"]
-            if not (
-                (parent is None or type(parent) is int and 0 <= parent < index)
-                and isinstance(job.get("kind"), str)
-                and job["kind"]
-                and isinstance(job.get("args"), (list, dict))
-                and job.get("status") in ("completed", "failed")
-                and type(job.get("attempts")) is int
-                and job["attempts"] > 0
-                and isinstance(job.get("state"), dict)
-                and "projection" not in job
-                and _complete("mysql", {**job, "profile": "mysql"})
-                and isinstance(job["mysql"].get("effects"), list)
-                and (
-                    ("timeline" not in capture and "timeline" not in job)
-                    or _timeline_complete(job)
-                )
-            ):
-                return False
-            parents[parent] += 1
-        for index, job in enumerate(data["events"]):
-            if "enqueues" in job and not checkpoints.complete_positions(
-                job, len(job["mysql"]["statements"]), parents[index]
-            ):
-                return False
-        if "enqueues" in data:
-            mysql = capture.get("mysql")
-            if (
-                capture.get("profile") == batches.PROFILE
-                or not isinstance(mysql, dict)
-                or not isinstance(mysql.get("statements"), list)
-                or not checkpoints.complete_positions(
-                    data, len(mysql["statements"]), parents[None]
-                )
-            ):
-                return False
-    if layer == "order":
-        return isinstance(data.get("events"), list)
-    return True
-
-
-def _verdict(paths, reasons):
-    if paths:
-        return {
-            "result": "different",
-            "paths": paths,
-            **({"reasons": reasons} if reasons else {}),
-        }
-    if reasons:
-        return {"result": "unknown", "reasons": reasons}
-    return {"result": "match", "paths": []}
-
-
-def _compare_layer(layer, left, right):
-    reasons = []
-    for side, capture in (("left", left), ("right", right)):
-        if layer in capture.get("issues", {}):
-            reasons.append(f"{side}: {capture['issues'][layer]}")
-        elif not _complete(layer, capture):
-            reasons.append(f"{side}: missing or incomplete observation")
-    paths = []
-    if not reasons:
-        if layer == "http" and left.get("profile") == snapshots.PROFILE:
-            return snapshots.http_changes(left[layer], right[layer], changes)
-        paths = list(changes(left[layer], right[layer]))
-        if layer == "jobs":
-            # Legacy recordings have no publication timing. Do not turn a
-            # difference in probe support into an application difference.
-            missing = [
-                p for p in paths if re.fullmatch(r"(?:/events/\d+)?/enqueues", p)
-            ]
-            if missing:
-                reasons.append("publication timing unavailable on one side")
-                paths = [p for p in paths if p not in missing]
-    elif layer == "http" and all(
-        isinstance(row.get("http"), dict) for row in (left, right)
-    ):
-        # Failed execution does not erase a concrete difference in status.
-        a, b = (row["http"].get("status") for row in (left, right))
-        if (
-            all(type(value) is int and 100 <= value < 600 for value in (a, b))
-            and a != b
-        ):
-            paths = ["/status"]
-    return paths, reasons
+__all__ = [
+    "ALL_LAYERS",
+    "EVIDENCE",
+    "LAYERS",
+    "call_labels",
+    "changes",
+    "compare_case",
+    "compare_layer",
+    "flows",
+    "timeline_calls",
+]
 
 
 def _trial_index(record, side, reasons):
@@ -240,7 +46,7 @@ def _trial_index(record, side, reasons):
         record.get("profile") != "mysql+sources"
         or not isinstance(data, dict)
         or not data
-        or not all(_digest(label) for label in data)
+        or not all(valid_digest(label) for label in data)
         or sorted(data) != trials
         or record.get("initial") in data
     ):
@@ -279,26 +85,19 @@ def _compare_trials(left, right):
             {**item, "profile": "mysql", "projection": left.get("projection")}
             for item in (x, y)
         ]
-        required = set(_layers(*pair)) | set(_layers(left, right))
+        required = set(layer_names(*pair)) | set(layer_names(left, right))
         for layer in ALL_LAYERS:
             if layer == "sources" or layer not in required:
                 continue
             if layer == "state" and layer not in x and layer not in y:
                 continue  # Earlier captures omitted empty deltas.
-            diff, gaps = _compare_layer(layer, *pair)
+            diff, gaps = compare_layer(layer, *pair)
             paths.extend(f"/{label}/{layer}{p}" for p in diff)
             reasons.extend(f"{label}/{layer}: {msg}" for msg in gaps)
         paths.extend(changes(x["source"], y["source"], f"/{label}/source"))
         if not any("http" in item.get("issues", {}) for item in pair):
             paths.extend(changes(x["paths"], y["paths"], f"/{label}/paths"))
-    return _verdict(paths, reasons)
-
-
-def _worker_calls(capture, layer):
-    return _complete("jobs", capture) and any(
-        isinstance(event.get(layer), dict) and event[layer].get("calls")
-        for event in capture["jobs"]["events"]
-    )
+    return verdict(paths, reasons)
 
 
 def _reads_only(capture):
@@ -330,27 +129,6 @@ def _impact(layers, left, right):
     return "implementation"
 
 
-def _snapshot_gap(left, right):
-    if not any(row.get("profile") == snapshots.PROFILE for row in (left, right)):
-        return None
-    columns = snapshots.scope(left)
-    if (
-        not columns
-        or columns != snapshots.scope(right)
-        or left.get("selection") != right.get("selection")
-        or not all(
-            acceptance.valid_request(row.get("request")) for row in (left, right)
-        )
-    ):
-        return "missing or incompatible snapshot scope, selection or request"
-    if all(
-        "state" not in row.get("issues", {}) and _complete("state", row)
-        for row in (left, right)
-    ) and not snapshots.same_start(left["state"], right["state"]):
-        return "conflicting initial rows"
-    return None
-
-
 def compare_case(left, right, *, required=()):
     require(
         isinstance(required, (list, tuple, set))
@@ -364,7 +142,7 @@ def compare_case(left, right, *, required=()):
             isinstance(issues, dict) and issues.keys() <= set(ALL_LAYERS),
             "expected issues keyed by layer",
         )
-    names = _layers(left, right, required)
+    names = layer_names(left, right, required)
     racing = any(
         "scenario" in row
         or "races" in row
@@ -399,19 +177,19 @@ def compare_case(left, right, *, required=()):
         paths = list(changes(left["serial"], right["serial"], "/serial"))
         if left["result"] != right["result"]:
             paths.append("/result")
-        layers = {"races": _verdict(paths, [])}
+        layers = {"races": verdict(paths, [])}
         for name in left["scenario"].get("targets", {}):
             a, b = (races.service_view(row, name) for row in (left, right))
             if observation_key(a["serial"][0]["state"]["before"]) != observation_key(
                 b["serial"][0]["state"]["before"]
             ):
                 return unknown("different starting service data")
-            layers[name] = _verdict(list(changes(a, b)), [])
+            layers[name] = verdict(list(changes(a, b)), [])
         if not paths and left["result"] == "conflict":
-            layers["races"] = _verdict([], ["a conflict was observed on both sides"])
+            layers["races"] = verdict([], ["a conflict was observed on both sides"])
         missing = [layer for layer in required if layer not in layers]
         for name in missing:
-            layers[name] = _verdict([], ["unavailable for concurrency trials"])
+            layers[name] = verdict([], ["unavailable for concurrency trials"])
         impact = _impact(layers, left, right)
         return {
             "result": "different" if impact == "behavior" else impact,
@@ -429,7 +207,7 @@ def compare_case(left, right, *, required=()):
             row.get("profile") == batches.PROFILE
             and not row.keys()
             & {"request", "http", "projection", "sources", "fixtures"}
-            and _complete("jobs", row)
+            and complete("jobs", row)
             and batches.consistent(row)
             for row in (left, right)
         ):
@@ -444,7 +222,7 @@ def compare_case(left, right, *, required=()):
     ):
         return unknown("missing or different request")
     if "profile" in left or "profile" in right:
-        if reason := _snapshot_gap(left, right):
+        if reason := snapshot_gap(left, right):
             return unknown(reason)
         if (
             not is_batch
@@ -457,63 +235,22 @@ def compare_case(left, right, *, required=()):
             return unknown("different or unsupported capture profiles")
         if left.get("projection", "sql") != right.get("projection", "sql"):
             return unknown("different MySQL projections")
-        if not _digest(left.get("initial")) or left["initial"] != right.get("initial"):
+        if not valid_digest(left.get("initial")) or left["initial"] != right.get(
+            "initial"
+        ):
             return unknown("missing or different initial database contents")
     elif any(key in record for record in (left, right) for key in EVIDENCE):
         return unknown("missing capture profile")
 
-    layers = {}
-    for layer in names:
-        if layer == "delivery":
-            from .delivery import compare_receipts
-
-            verdict = compare_receipts(left.get(layer), right.get(layer))
-            for side, capture in (("left", left), ("right", right)):
-                if layer in capture.get("issues", {}):
-                    verdict.setdefault("reasons", []).append(
-                        f"{side}: incomplete delivery"
-                    )
-                    if verdict["result"] == "match":
-                        verdict["result"] = "unknown"
-            layers[layer] = verdict
-            continue
-        if layer == "sources":
-            layers[layer] = _compare_trials(left, right)
-            continue
-        paths, reasons = _compare_layer(layer, left, right)
-        if (
-            is_batch
-            and layer == "jobs"
-            and not paths
-            and any(job["status"] == "failed" for job in left["jobs"]["events"])
-        ):
-            reasons.append("batch contains a failed job")
-        if (
-            not reasons
-            and layer in required
-            and layer in ("redis", "search", "params", "assembly", "links")
-        ):
-            for side, cap in (("left", left), ("right", right)):
-                data = cap[layer]
-                if not data or (
-                    layer in ("redis", "search")
-                    and "calls" in data
-                    and not data["calls"]
-                    and not _worker_calls(cap, layer)
-                ):
-                    reasons.append(f"{side}: empty required observation")
-            if reasons:
-                paths = []
-        layers[layer] = _verdict(paths, reasons)
-
-    diagnostics = {}
-    gaps = []
-    for side, capture in (("left", left), ("right", right)):
-        if "rails" in capture:
-            diagnostics[side] = capture["rails"]
-            gaps.extend(f"{side}: {gap}" for gap in rails_gaps(capture))
+    layers = {
+        name: _compare_trials(left, right)
+        if name == "sources"
+        else assess_layer(name, left, right, required=required, is_batch=is_batch)
+        for name in names
+    }
+    diagnostics, gaps = rails_diagnostics(left, right)
     if gaps:
-        layers["rails"] = _verdict([], gaps)
+        layers["rails"] = verdict([], gaps)
     results = {row["result"] for row in layers.values()}
     result = (
         "different"
@@ -541,23 +278,26 @@ def _variation(base, current):
         if field == "batch":
             return {"reason": "missing batch"}
         return {"reason": "missing request"}
-    if not _digest(base.get("initial")) or current.get("initial") != base["initial"]:
+    if (
+        not valid_digest(base.get("initial"))
+        or current.get("initial") != base["initial"]
+    ):
         return {"reason": "missing or different initial database contents"}
     if current.get("projection") != base.get("projection"):
         return {"reason": "incompatible projections"}
-    if reason := _snapshot_gap(base, current):
+    if reason := snapshot_gap(base, current):
         return {"reason": reason}
     if field == "batch" and any(
-        not _complete("jobs", record) or not batches.consistent(record)
+        not complete("jobs", record) or not batches.consistent(record)
         for record in (base, current)
     ):
         return {"reason": "incomplete batch evidence"}
     paths = list(changes(base[field], current[field], "/" + field))
     gaps = []
-    for layer in _layers(base, current):
+    for layer in layer_names(base, current):
         if layer == "sources":
             continue
-        diff, reasons = _compare_layer(layer, base, current)
+        diff, reasons = compare_layer(layer, base, current)
         paths.extend(f"/{layer}{path}" for path in diff)
         if reasons:
             gaps.append(layer)
@@ -569,13 +309,13 @@ def _publication(capture, target):
     # but cannot erase a verified violation in this execution.
     unknown = {"result": "unknown"}
     if (
-        not _digest(capture.get("initial"))
+        not valid_digest(capture.get("initial"))
         or capture.get("profile") not in ("mysql", batches.PROFILE)
         or capture.get("projection", "sql") != "sql"
         or capture.get("issues")
         or capture.keys() & {"scenario", "races"}
         or not all(
-            _complete(name, capture) for name in ("jobs", "mysql", "order", "state")
+            complete(name, capture) for name in ("jobs", "mysql", "order", "state")
         )
     ):
         return unknown
@@ -591,7 +331,7 @@ def _publication(capture, target):
     elif (
         "batch" in capture
         or not acceptance.valid_request(capture.get("request"))
-        or not _complete("http", capture)
+        or not complete("http", capture)
     ):
         return unknown
     return checkpoints.assess(capture, target)
@@ -602,7 +342,7 @@ def _contract_layers(record):
     if profile == snapshots.PROFILE and not snapshots.scope(record):
         return set()
     if (
-        not _digest(record.get("initial"))
+        not valid_digest(record.get("initial"))
         or profile not in ("mysql", batches.PROFILE, snapshots.PROFILE)
         or record.get("projection", "sql") != "sql"
         or record.keys() & {"races", "scenario"}
@@ -611,7 +351,7 @@ def _contract_layers(record):
     valid = {
         name
         for name in ("http", "mysql", "order", "jobs", "state")
-        if _complete(name, record) and name not in record.get("issues", {})
+        if complete(name, record) and name not in record.get("issues", {})
     }
     if profile == batches.PROFILE:
         if (
