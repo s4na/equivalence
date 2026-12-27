@@ -4,12 +4,12 @@ import re
 from typing import NamedTuple
 
 from .model import Unsupported, require
+from .rails_action_trace import run_action
 from .rails_expressions import bind_arguments, call, evaluate
 from .rails_index import Index
 from .rails_presenters import record_identity
 from .rails_queries import Relations
 from .rails_routes import resolve_route
-from .rails_views import render_view
 from .syntax import children, field, text
 
 
@@ -23,10 +23,6 @@ def _body(node):
 
 def _block_args(node):
     return children(field(node, "parameters"))
-
-
-def _instance(env):
-    return {k: v for k, v in env.items() if k.startswith("@")}
 
 
 class _EndPath(Exception):
@@ -53,6 +49,7 @@ class Trace(Relations):
         # None means every path already responded. Otherwise these guards
         # control whether Rails reaches the implicit view.
         self.implicit = ()
+        self.in_after = False
         self.steps = 0
 
     def constant(self, path):
@@ -76,28 +73,13 @@ class Trace(Relations):
         if target is None or action in self.controller.private:
             self.gap("no public controller action")
             return self.summary(route)
-        env = {}
-        for callback in self.controller.callbacks:
-            method = self.controller.methods.get(callback)
-            if method is None:
-                self.gap("unresolved callback: " + callback)
-            else:
-                self.invoke(callback, method, env, [], [])
-                if self.implicit is None:
-                    return self.summary(route)
-                # The next callback and action run only on paths which have
-                # not already sent a response.
-                self.guards.extend(self.implicit)
-                self.implicit = ()
-        self.invoke(action, target, env, [], [])
-        if self.implicit is not None:
-            self.guards.extend(self.implicit)
-            self.render_action(env)
+        run_action(self, action, target)
         return self.summary(route)
 
-    def render_action(self, env):
-        """The routed action chooses the template, even when a helper renders it."""
-        render_view(self, self.action_template, _instance(env))
+    @staticmethod
+    def instance_variables(env):
+        """Controller methods and templates share only instance variables."""
+        return {k: v for k, v in env.items() if k.startswith("@")}
 
     def invoke(self, name, method, env, args, values, receiver=None):
         if method.id in self.stack or len(self.stack) >= 20:
@@ -105,7 +87,7 @@ class Trace(Relations):
             return None
         self.stack[method.id] = name
         self.call_arguments[method.id] = _block_args(method)
-        local = _instance(env) if receiver is None else {"self": receiver}
+        local = self.instance_variables(env) if receiver is None else {"self": receiver}
         bind_arguments(self, local, self.call_arguments[method.id], args, values)
         self.exits.append([])
         depth = len(self.guards)
@@ -129,7 +111,12 @@ class Trace(Relations):
 
     def save_exit(self, value, env):
         self.exits[-1].append(
-            _Exit(value, self.writes.copy(), _instance(env), tuple(self.guards))
+            _Exit(
+                value,
+                self.writes.copy(),
+                self.instance_variables(env),
+                tuple(self.guards),
+            )
         )
 
     def identifier(self, name, node, env):

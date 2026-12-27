@@ -16,6 +16,11 @@ def pointer(prefix, key):
     return prefix + "/" + key.replace("~", "~0").replace("/", "~1")
 
 
+def render_action(ctx, env):
+    """The routed action selects the template, even when a helper renders it."""
+    render_view(ctx, ctx.action_template, ctx.instance_variables(env))
+
+
 def render_view(ctx, template, env, prefix=""):
     """Resolve one JSON view and its literal partials, isolating partial locals."""
     _View(ctx).render(template, env.copy(), prefix)
@@ -214,7 +219,7 @@ class _View:
                 self.stack[-1].rpartition("/")[0] if self.stack else self.ctx.path
             )
         template = (directory + "/" if directory else "") + "_" + name
-        local = {k: v for k, v in env.items() if k.startswith("@")}
+        local = self.ctx.instance_variables(env)
         options.pop("cached", None)
         alias = options.pop("as", None)
         source = options.pop("collection", None) or options.pop("object", None)
@@ -298,6 +303,9 @@ def _json_format(formats):
 
 
 def response(ctx, name, node, env):
+    if ctx.in_after:
+        ctx.gap("response inside an after callback", node)
+        return
     args = children(field(node, "arguments"))
     if name == "respond_to":
         block = field(node, "block")
@@ -340,7 +348,7 @@ def response(ctx, name, node, env):
         and ctx.controller
         and "render" not in ctx.controller.methods
     ):
-        ctx.render_action(env)
+        render_action(ctx, env)
         return
     target = opts.get("template") or opts.get("action") or (args[0] if args else None)
     view = name_of(target)
