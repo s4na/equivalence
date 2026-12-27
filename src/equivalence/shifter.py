@@ -85,7 +85,7 @@ def _plan(directory, doc, source_routes):
         checks = path_checks(endpoint, doc["origin"])
         if checks:
             row["path_checks"] = checks
-        sqlite = describe(endpoint)
+        sqlite = describe(endpoint, origin=doc["origin"])
         if sqlite is not None:
             if handler in disabled:
                 sqlite["write_disabled_status"] = disabled[handler]
