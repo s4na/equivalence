@@ -101,6 +101,18 @@ def generate(shifter, arguments, work, env):
     require(result.returncode == 0, "Shifter could not regenerate the output")
 
 
+def reproduced_files(inputs, arguments):
+    """Run one conversion in the snapshot and return a count only on an exact match."""
+    work = inputs.source.parent
+    dest = work / "regenerated"
+    generate(
+        inputs.shifter, [*arguments, dest], work, tool_environment(work, inputs.ruby)
+    )
+    app = inputs.apps[0]
+    require(same_files(app, dest), "source did not reproduce the generated files")
+    return sum(p.is_file() for p in app.rglob("*"))
+
+
 def reproduce(inputs, document, mode):
     """Return route evidence only after reproducing every generated file."""
     source = inputs.source

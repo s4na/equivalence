@@ -6,6 +6,7 @@ from pathlib import Path
 from .artifacts import output
 from .model import require
 from .shifter import inspect_shifter
+from .shifter_native import reproduce_native
 from .shifter_project import reproduce_project
 
 
@@ -59,6 +60,30 @@ def register(commands):
     )
     files.add_argument("--json", type=Path, required=True)
     files.set_defaults(handler=_reproduce)
+
+    native = commands.add_parser(
+        "reproduce-shifter-native",
+        help="reproduce a native Rails or Go server without running the application",
+    )
+    native.add_argument("--root", type=Path, required=True)
+    native.add_argument("--source", type=Path, required=True)
+    native.add_argument("--shifter", type=Path, required=True)
+    native.add_argument("--ruby", type=Path, help="required when reading Rails source")
+    native.add_argument("--json", type=Path, required=True)
+    native.set_defaults(handler=_native)
+
+
+def _native(args):
+    _outside(args.json, args.root, args.source)
+    report = reproduce_native(
+        args.root, args.shifter, source=args.source, ruby=args.ruby
+    )
+    output(args.json, json.dumps(report, indent=2) + "\n")
+    if report["result"] == "reproduced":
+        print("reproduced", report["files"], "routes", report["routes"])
+        return 0
+    print("unknown", 0)
+    return 2
 
 
 def _reproduce(args):
