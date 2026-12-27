@@ -1,0 +1,22 @@
+# Keep generation settings and original source evidence independent of generated files.
+tests = [
+    "test_shifter_production.ProductionReplay.test_production_only_applies_to_the_original_source",
+    "test_shifter_production.ProductionReplay.test_complete_and_partial_projects_replay_the_same_selection",
+    "test_shifter_production.ProductionReplay.test_reject_invalid_and_conflicting_selections_before_execution",
+    "test_shifter_production.ProductionReplay.test_constraints_must_name_distinct_whole_segments",
+    "test_shifter_native.NativeFiles.test_production_is_read_from_the_router_only",
+    "test_shifter_source.OriginalSource.test_independent_source_inventory_must_agree",
+    "test_shifter_source.OriginalSource.test_edited_missing_and_extra_files_invalidate_the_whole_project",
+    "test_shifter_source.OriginalSource.test_partial_project_and_generated_input_are_not_original_evidence",
+]
+mutations = [
+    ['production', 'shifter_options', 'accept conflicting selections', 'production == bool(flags)', 'True'],
+    ['production', 'shifter_source', 'repeat the flag on a return conversion', 'if production and index == 0 else []', 'if production else []'],
+    ['production', 'shifter_project', 'drop options on partial projects', '["project", *options, "--partial"]', '["project", "--partial"]'],
+    ['production', 'shifter_native', 'drop options on native output', '["native", *options, target, inputs.source]', '["native", target, inputs.source]'],
+    ['production', 'production_routes', 'select the opposite branch', 'test == "Rails.env.production?"', 'test != "Rails.env.production?"'],
+    ['routes', 'shifter_options', 'allow repeated numeric constraints', 'segments.remove(name)', 'pass'],
+    ['source', 'shifter', 'ignore the original registration set', 'source_routes == bindings.keys()', 'True'],
+    ['source', 'shifter_source', 'trust an edited output tree', 'same_files(inputs.apps[0], source)', 'True'],
+    ['source', 'shifter_source', 'accept a generated app as original source', 'not (source / "shifter.json").exists()', 'True'],
+]

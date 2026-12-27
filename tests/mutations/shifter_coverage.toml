@@ -1,0 +1,20 @@
+# A matching file tree does not certify that every handler is implemented.
+tests = [
+    "test_shifter_project.ProjectFiles.test_manual_route_before_generated_endpoint_counts_as_incomplete",
+    "test_shifter_project.ProjectFiles.test_unresolved_registration_can_be_absent_from_both_tables",
+    "test_shifter_project.ProjectFiles.test_rails_flow_counts_each_registered_route_without_promoting_it",
+    "test_shifter_project.ProjectFiles.test_only_unique_flow_claims_for_exact_manual_registrations_count",
+    "test_shifter_project.ProjectFiles.test_repeated_patterns_exclude_even_exact_matches_from_flow_counts",
+    "test_shifter_project.ProjectFiles.test_inconsistent_flow_claims_prevent_success_even_with_all_endpoints",
+    "test_shifter_project.ProjectFiles.test_no_counts_before_reproduction_or_for_inconsistent_bindings",
+]
+mutations = [
+    ['cli', 'cli_shifter', 'ignore strict endpoint checks', 'require_endpoints=args.require_endpoints,', 'require_endpoints=False,'],
+    ['coverage', 'shifter_coverage', 'hide manual registrations', '"manual": len(assignments) - endpoints', '"manual": 0'],
+    ['coverage', 'shifter_coverage', 'accept unresolved issues without a manual slot', 'if coverage["manual"] or coverage["issues"]:', 'if coverage["manual"]:'],
+    ['coverage', 'shifter_coverage', 'promote flow plans to complete endpoints', 'if coverage["manual"] or coverage["issues"]:', 'if coverage.get("remaining") != 0 and (coverage["manual"] or coverage["issues"]):'],
+    ['flow', 'shifter_coverage', 'accept a repeated claim', 'if claims[key] == 1:', 'if claims[key] >= 1:'],
+    ['flow', 'shifter_coverage', 'count ambiguous flow registrations', 'endpoint is None and patterns[pattern] == 1', 'endpoint is None'],
+    ['flow', 'shifter_coverage', 'ignore unbound flow plans', 'coverage["flow_routes"] != claims.total()', 'coverage["manual"] and coverage["flow_routes"] != claims.total()'],
+    ['registration', 'shifter_bindings', 'accept a different generated binding', 'observation_key(entry) == observation_key({**source, "target": handler})', 'True'],
+]

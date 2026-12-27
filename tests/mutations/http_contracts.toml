@@ -1,0 +1,17 @@
+# Agreement between implementations cannot excuse a shared contract violation.
+tests = [
+    "test_contract_ids.ContractIDs.test_each_side_uses_its_own_readings_without_changing_pair_comparison",
+    "test_contract_ids.ContractIDs.test_gaps_cannot_hide_known_disagreement",
+    "test_contract_ids.ContractIDs.test_require_concrete_ids_and_valid_evidence",
+    "test_contract_ids.ContractIDs.test_cli_detects_a_defect_shared_by_both_implementations",
+    "test_contracts.CaseContract.test_headers_must_match_the_entire_recorded_selection",
+]
+mutations = [
+    ['headers', 'contracts', 'replace actual headers with expected values', 'actual["headers"] = headers', 'actual["headers"] = snapshots.normalized_headers(spec["headers"])'],
+    ['headers', 'contracts', 'treat missing headers as a recorded empty map', 'record["http"].get("headers")', 'record["http"].get("headers", {})'],
+    ['identity', 'contract_ids', 'coerce numbers to strings', 'values.add(value)', 'values.add(str(value))'],
+    ['identity', 'contract_ids', 'accept booleans as IDs', 'type(value) is int', 'isinstance(value, int)'],
+    ['identity', 'contract_ids', 'ignore absent fields', 'gap = True', 'gap = False'],
+    ['identity', 'contract_ids', 'allow two different IDs in one group', 'len(values) > 1', 'len(values) > 2'],
+    ['identity', 'flow_contracts', 'reuse the first side for the second', '("right", right)', '("right", left)'],
+]
