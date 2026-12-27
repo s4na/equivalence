@@ -18,6 +18,8 @@ tests = [
     "test_shifter_ruby_declarations.RubyDeclarations.test_invalid_encoding",
 ]
 mutations = [
+    ['go', 'shifter_go_declarations', 'accept implicit lambda parameters', 'params is not None and [p.type', '[p.type'],
+    ['ruby', 'shifter_ruby_declarations', 'miss implicit module functions', ' and text(item) != "module_function"', ''],
     ['gate', 'shifter_delivery', 'ignore declarations with no route', '"declarations": declarations(source, app),', '"declarations": {},'],
     ['go', 'shifter_go_declarations', 'hide omitted functions', 'len(missing) - methods', '0'],
     ['go', 'shifter_go_declarations', 'hide omitted methods', '"missing_methods": methods', '"missing_methods": 0'],

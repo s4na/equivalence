@@ -121,7 +121,9 @@ def _signature(node, owner):
 def _matches(fn, signature):
     if fn is None or not children(field(field(fn, "body"), "body")):
         return False
-    return [p.type for p in children(field(fn, "parameters"))] == signature
+    # Omitting the list allows numbered parameters inside a Ruby lambda.
+    params = field(fn, "parameters")
+    return params is not None and [p.type for p in children(params)] == signature
 
 
 def _declarations(source):

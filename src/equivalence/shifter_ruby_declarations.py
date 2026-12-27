@@ -72,9 +72,12 @@ def _attributes(node, kind):
 def _check_expression(node):
     # A conditional definition, a nested def or a concern expanded into a
     # controller has no reliable owner in this direct-declaration comparison.
-    if node.type == "identifier":
-        require(text(node) not in _ATTRIBUTES, "missing attribute names")
     for item in walk(node):
+        if item.type == "identifier":
+            require(
+                text(item) not in _ATTRIBUTES and text(item) != "module_function",
+                "unsupported implicit declaration",
+            )
         require(
             item.type not in {"singleton_class", "alias", "undef"}
             and (

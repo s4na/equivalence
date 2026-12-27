@@ -66,6 +66,8 @@ func (m Meter) pause() {}
         self.entry.write_text("package sample\nfunc routes() {}\nfunc hidden() {}\n")
         self.register('register("", "other", ->() { register("", "hidden", ->() {}) })')
         self.check(functions=1)
+        self.register('register("", "hidden", -> { _1 })')
+        self.check(functions=1)
         self.register('register("", "hidden", ->() { nil })')
         self.check()
 

@@ -117,6 +117,8 @@ end""",
             "class Tag; def outer; def inner; end; end; end",
             "if enabled; class Hidden; end; end",
             "Tag = Class.new",
+            "module Codes; module_function; def code; end; end",
+            "module Codes; module_function if enabled; def code; end; end",
             "module Codes; extend ActiveSupport::Concern; def code; end; end",
         ):
             with self.subTest(example=example):
