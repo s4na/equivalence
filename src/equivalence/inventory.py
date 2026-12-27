@@ -232,13 +232,17 @@ def _scope_args(args):
     return args[:first], args[first:]
 
 
-def _scope_path(args, *, allow_empty=False):
-    positional, options = _scope_args(args)
-    nodes = [
+def _path_overrides(options):
+    return [
         field(a, "value")
         for a in options
         if text(field(a, "key")).removeprefix(":") == "path"
     ]
+
+
+def _scope_path(args, *, allow_empty=False):
+    positional, options = _scope_args(args)
+    nodes = _path_overrides(options)
     if positional:
         require(not nodes, "conflicting scope paths")
         parts = [
@@ -264,27 +268,22 @@ def _scope_path(args, *, allow_empty=False):
     return path
 
 
-def _named_path(args):
+def _named_path(args, *, namespace=False):
     """Only the URL changes. Keep the declared name for the controller and keys."""
     first = args[0]
     name = _symbol(first) if first.type == "simple_symbol" else literal(first)
     require(re.fullmatch(r"[a-zA-Z_]\w*", name), "unsupported resource name")
-    paths = [
-        field(arg, "value")
-        for arg in args[1:]
-        if text(field(arg, "key")).removeprefix(":") == "path"
-    ]
+    paths = _path_overrides(args[1:])
     if not paths:
         return "/" + name
     require(len(paths) == 1 and paths[0] is not None, "ambiguous path override")
+    if namespace and paths[0].type == "nil":
+        return ""
     return _scope_path(paths, allow_empty=True)
 
 
 def _resources(prefix, args, plural):
-    require(
-        _options(args[1:], _RESOURCE_OPTIONS),
-        "unsupported resources",
-    )
+    require(_options(args[1:], _RESOURCE_OPTIONS), "unsupported resources")
     path = prefix + _named_path(args)
     item = path + "/:id" if plural else path
     routes = {
@@ -372,7 +371,7 @@ def ruby_declaration(call, wrappers=(), *, production=False):
         if kind == "scope":
             prefix += _scope_path(parent_args)
         else:
-            prefix += _named_path(parent_args)
+            prefix += _named_path(parent_args, namespace=kind == "namespace")
         if kind == "resources" and member != "collection":
             prefix += f"/:parent_{i}"
     if verb in ("resource", "resources"):
