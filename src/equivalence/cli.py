@@ -25,7 +25,7 @@ from .rails_report import source_html, source_report
 from .rails_surface import rails_surface
 from .reconcile import reconcile
 from .recording import read_json, record_cases
-from .runtime import load_observations, observations, pixels, replay
+from .runtime import TRACE_LAYERS, load_observations, observations, pixels, replay
 
 
 def graph_details(item):
@@ -295,6 +295,19 @@ def output(path, data):
         stream.write(data)
 
 
+def _case_requirements(path):
+    if path is None:
+        return {}
+    data = load_observations(path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(data, dict)
+        or not data
+        or not all(isinstance(names, list) and names for names in data.values())
+    ):
+        raise Unsupported("expected per-case requirements")
+    return data
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="equiv")
     commands = parser.add_subparsers(dest="mode", required=True)
@@ -541,9 +554,10 @@ def main(argv=None):
                 metavar="KIND",
                 help="check one committed write transaction followed by one enqueue in this job or @request",
             )
+        if mode in ("flows", "traces"):
             cmd.add_argument(
                 "--require-layer",
-                choices=ALL_LAYERS,
+                choices=ALL_LAYERS if mode == "flows" else TRACE_LAYERS,
                 action="append",
                 default=[],
                 help="require this layer in every case, including when missing on both sides",
@@ -553,6 +567,7 @@ def main(argv=None):
                 type=Path,
                 help="JSON map of case names to required layers",
             )
+        if mode == "flows":
             cmd.add_argument(
                 "--expected",
                 type=Path,
@@ -900,20 +915,7 @@ def main(argv=None):
                 load_observations(path.read_text(encoding="utf-8"))
                 for path in (args.left, args.right)
             ]
-            requirements = {}
-            if args.requirements:
-                requirements = load_observations(
-                    args.requirements.read_text(encoding="utf-8")
-                )
-                if (
-                    not isinstance(requirements, dict)
-                    or not requirements
-                    or not all(
-                        isinstance(names, list) and names
-                        for names in requirements.values()
-                    )
-                ):
-                    raise Unsupported("expected per-case requirements")
+            requirements = _case_requirements(args.requirements)
             if args.expected:
                 labels = load_observations(args.expected.read_text(encoding="utf-8"))
                 if not isinstance(labels, dict) or not all(
@@ -1013,7 +1015,9 @@ def main(argv=None):
                 *(
                     load_observations(p.read_text(encoding="utf-8"))
                     for p in (args.left, args.right)
-                )
+                ),
+                required=args.require_layer,
+                requirements=_case_requirements(args.requirements),
             )
             counts = {}
             for item in rows:

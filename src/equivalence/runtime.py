@@ -109,27 +109,60 @@ def read_json(data):
     return parsed
 
 
-def observations(left, right):
+TRACE_LAYERS = (
+    "http",
+    "mysql",
+    "sqlite",
+    "redis",
+    "search",
+    "dom",
+    "visual",
+    "actions",
+)
+
+
+def observations(left, right, *, required=(), requirements=None):
     """Inputs are maps of synthetic case keys to ordered, normalized traces."""
-    layers = ("http", "mysql", "sqlite", "redis", "search", "dom", "visual", "actions")
     require(isinstance(left, dict) and isinstance(right, dict), "expected objects")
+    require(
+        isinstance(required, (list, tuple))
+        and all(layer in TRACE_LAYERS for layer in required),
+        "expected supported trace layers",
+    )
+    if requirements is None:
+        requirements = {}
+    require(
+        isinstance(requirements, dict)
+        and all(
+            isinstance(case, str)
+            and case
+            and isinstance(names, list)
+            and names
+            and all(name in TRACE_LAYERS for name in names)
+            for case, names in requirements.items()
+        ),
+        "expected nonempty per-case lists of supported trace layers",
+    )
 
     # Keep true, 1 and 1.0 distinct. Missing or null layers lack evidence.
     def normalized(values):
         return {
-            k: observation_key(values[k]) for k in layers if values.get(k) is not None
+            k: observation_key(values[k])
+            for k in TRACE_LAYERS
+            if values.get(k) is not None
         }
 
     rows = []
-    for case in sorted(left.keys() | right.keys()):
+    for case in sorted(left.keys() | right.keys() | requirements.keys()):
         a, b = left.get(case, {}), right.get(case, {})
         require(isinstance(a, dict) and isinstance(b, dict), "expected layer objects")
         supplied = a.keys() | b.keys()
-        require(supplied, "no layers")
-        keys = [layer for layer in layers if layer in supplied]
+        expected = supplied.union(required, requirements.get(case, ()))
+        require(expected, "no layers")
+        keys = [layer for layer in TRACE_LAYERS if layer in expected]
 
         results = verdict(normalized(a), normalized(b), keys)
-        if supplied.difference(layers):
+        if supplied.difference(TRACE_LAYERS):
             # Report the gap without disclosing arbitrary input keys.
             results["unsupported"] = "unknown"
         rows.append({"case": len(rows) + 1, "layers": results})
