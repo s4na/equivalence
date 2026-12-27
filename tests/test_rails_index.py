@@ -74,6 +74,50 @@ class RailsDeclarations(unittest.TestCase):
         )
         self.assertEqual(self.ctx.gaps, [])
 
+    def test_named_callbacks_resolve_in_registration_order_per_phase(self):
+        self.add(
+            "controllers/base_controller",
+            """
+            class BaseController < ActionController::Base
+              before_action :active, :superseded, :extra
+              prepend_before_action :first, :second
+              after_action :active
+            end
+            """,
+        )
+        self.add(
+            "controllers/concerns/wrapped",
+            """
+            module Wrapped
+              extend ActiveSupport::Concern
+              included { around_action :active }
+            end
+            """,
+        )
+        self.add(
+            "controllers/items_controller",
+            """
+            class ItemsController < BaseController
+              include Wrapped
+              self.before_action :late
+              self.skip_before_action :active, only: :show
+              before_action :superseded, only: :index
+              skip_before_action :extra, only: [:show, :index], except: :show
+              self.skip_after_action :active
+              skip_around_action :active
+            end
+            """,
+        )
+        for action, tail in (
+            ("show", ["late"]),
+            ("index", ["active", "late", "superseded"]),
+            ("new", ["active", "late"]),
+        ):
+            with self.subTest(action=action):
+                current = self.index.controller("items", action)
+                self.assertEqual(current.callbacks, ["second", "first", *tail])
+                self.assertEqual(self.ctx.gaps, [])
+
     def test_prepended_action_cannot_be_reported_as_fully_traced(self):
         (self.root / "config").mkdir()
         (self.root / "config/routes.rb").write_text(

@@ -380,6 +380,28 @@ class SourceTrace(unittest.TestCase):
         query = report["nodes"][report["queries"][0]["node"]]
         self.assertTrue(query["guards"])
 
+    def test_explicit_self_callback_and_named_skips_select_the_action(self):
+        self.controller("""
+          self.before_action :deny
+          self.skip_before_action :deny, only: :show
+          def index
+            render json: { count: Sample.where(kind: params[:type]).count }
+          end
+          def show
+            render json: { amount: Sample.find(params[:id]).volume }
+          end
+          private
+          def deny
+            head :forbidden
+          end
+        """)
+        denied = trace_rails(self.root, "GET /samples")
+        self.assertEqual(denied["queries"], [])
+        self.assertEqual(denied["outputs"], [])
+        read = trace_rails(self.root, "GET /samples/1")
+        self.assertEqual(read["result"], "traced", read["gaps"])
+        self.assertEqual(outputs(read)["/amount"]["inputs"], ["id"])
+
     def test_unconditional_callback_response_stops_the_action(self):
         self.controller("""
           before_action :deny
