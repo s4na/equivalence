@@ -1,10 +1,14 @@
 """Standalone integer proofs use the same input coverage and overflow rules as HTTP."""
 
+import json
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from equivalence.functions import compare_functions
+from equivalence import compare_functions
+from equivalence.cli import main
 from equivalence.model import Unsupported
 
 
@@ -112,3 +116,22 @@ class CalculationChecks(unittest.TestCase):
         linked = self.work / "link.go"
         linked.symlink_to(self.go)
         self.assertEqual(compare_functions(self.go, linked)["result"], "unknown")
+
+    def test_cli_selects_functions_and_reports_the_signed_argument(self):
+        self.evaluate("return x >= 17", "y > 17", result="bool")
+        report = self.work / "difference.json"
+        argv = ["compare-functions", "--left", str(self.go), "--right", str(self.ruby)]
+        with redirect_stdout(StringIO()) as log:
+            self.assertEqual(
+                main([*argv, "--function", "adjust", "--json", str(report)]), 1
+            )
+        self.assertEqual(json.loads(log.getvalue()), {"different": 1})
+        self.assertEqual(
+            json.loads(report.read_text())["functions"][0]["witness"], {"argument": 17}
+        )
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main([*argv, "--function", "absent"]), 2)
+            self.evaluate("return x + 1", "y + 1")
+            self.assertEqual(main([*argv, "--input-bits", "32"]), 0)
+            self.ruby.write_text("invalid syntax (")
+            self.assertEqual(main(argv), 2)
