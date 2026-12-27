@@ -105,3 +105,27 @@ end""",
         self.assertIn(
             "unresolved response status", [g["reason"] for g in dynamic["gaps"]]
         )
+
+        (root / controller).write_text(
+            files[controller]
+            .replace("render json: { label: device.name }, status: :ok", "finish(:ok)")
+            .replace(
+                "  def poll",
+                "  def finish(value) = render(json: {}, status: value)\n  def poll",
+            )
+        )
+        forwarded = run(
+            "forwarded",
+            2,
+            [
+                labels[3],
+                {
+                    "group": "status",
+                    "fact": [controller, "finish", "render", "ok"],
+                    "expected": True,
+                },
+            ],
+        )
+        self.assertEqual(forwarded["accuracy"]["overall"]["tp"], 1)
+        self.assertEqual(forwarded["accuracy"]["overall"]["unknown_positive"], 1)
+        self.assertEqual(forwarded["accuracy"]["mistakes"][0]["fact"][1], "finish")
