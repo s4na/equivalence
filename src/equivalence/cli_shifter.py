@@ -6,6 +6,7 @@ from pathlib import Path
 from .artifacts import output
 from .model import require
 from .shifter import inspect_shifter
+from .shifter_project import reproduce_project
 
 
 def register(commands):
@@ -37,16 +38,54 @@ def register(commands):
     command.add_argument("--json", type=Path, required=True)
     command.set_defaults(handler=_inspect)
 
+    files = commands.add_parser(
+        "reproduce-shifter-project",
+        help="check generated files, including partial projects, without checking behavior",
+    )
+    files.add_argument("--root", type=Path, required=True)
+    files.add_argument("--source", type=Path, required=True)
+    files.add_argument("--shifter", type=Path, required=True)
+    files.add_argument("--ruby", type=Path)
+    files.add_argument(
+        "--go-package", type=Path, help="HTTP package relative to source"
+    )
+    files.add_argument("--schema", type=Path, help="schema file relative to source")
+    files.add_argument("--sql-root", type=Path, help="SQL directory relative to source")
+    files.add_argument("--table", help="Go route table name")
+    files.add_argument("--json", type=Path, required=True)
+    files.set_defaults(handler=_reproduce)
 
-def _inspect(args):
+
+def _reproduce(args):
+    _outside(args.json, args.root, args.source)
+    report = reproduce_project(
+        args.root,
+        args.shifter,
+        source=args.source,
+        ruby=args.ruby,
+        package=args.go_package,
+        schema=args.schema,
+        sql_root=args.sql_root,
+        table=args.table,
+    )
+    output(args.json, json.dumps(report, indent=2) + "\n")
+    print(report["result"], report.get("files", 0))
+    return 0 if report["result"] == "reproduced" else 2
+
+
+def _outside(path, *roots):
     require(
         all(
-            not args.json.resolve().is_relative_to(root.resolve())
-            for root in (args.root, args.against, args.source)
+            not path.resolve().is_relative_to(root.resolve())
+            for root in roots
             if root is not None
         ),
         "write the report outside the inspected application",
     )
+
+
+def _inspect(args):
+    _outside(args.json, args.root, args.against, args.source)
     report = inspect_shifter(
         args.root,
         args.shifter,

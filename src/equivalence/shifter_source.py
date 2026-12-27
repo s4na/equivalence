@@ -1,4 +1,4 @@
-"""Reproduce a complete application or project with a trusted local generator."""
+"""Reproduce generated files with a trusted local generator."""
 
 import os
 import subprocess
@@ -54,7 +54,7 @@ def _source_routes(source, origin):
     return keys
 
 
-def _same_files(original, rebuilt):
+def same_files(original, rebuilt):
     if rebuilt.is_symlink() or not rebuilt.is_dir():
         return False
     files = {p.name: p for p in original.iterdir()}
@@ -63,7 +63,7 @@ def _same_files(original, rebuilt):
     for name, file in files.items():
         other = rebuilt / name
         if file.is_dir():
-            if not _same_files(file, other):
+            if not same_files(file, other):
                 return False
         elif (
             other.is_symlink()
@@ -75,7 +75,7 @@ def _same_files(original, rebuilt):
     return True
 
 
-def _environment(directory, ruby):
+def tool_environment(directory, ruby):
     path = os.defpath
     if ruby is not None:
         # Shifter invokes Ruby by name. Expose only the explicitly selected binary.
@@ -85,6 +85,20 @@ def _environment(directory, ruby):
         path = str(tools)
         require(os.pathsep not in path, "invalid temporary executable search path")
     return {"PATH": path, "TMPDIR": str(directory), "LC_ALL": "C.UTF-8"}
+
+
+def generate(shifter, arguments, work, env):
+    result = subprocess.run(
+        [shifter, *arguments],
+        cwd=work,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+        check=False,
+    )
+    require(result.returncode == 0, "Shifter could not regenerate the output")
 
 
 def reproduce(inputs, document, mode):
@@ -108,25 +122,13 @@ def reproduce(inputs, document, mode):
         directions.append(document["target"])
     routes = _source_routes(source, origin)
     work = source.parent
-    env = _environment(work, inputs.ruby)
+    env = tool_environment(work, inputs.ruby)
     for index, direction in enumerate(directions):
         destination = work / f"regenerated{index}"
-        result = subprocess.run(
-            [inputs.shifter, mode, direction, source, destination],
-            cwd=work,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=30,
-            check=False,
-        )
-        require(
-            result.returncode == 0, "Shifter could not regenerate the complete output"
-        )
+        generate(inputs.shifter, [mode, direction, source, destination], work, env)
         source = destination
     require(
-        _same_files(inputs.apps[0], source),
+        same_files(inputs.apps[0], source),
         "source did not reproduce the generated files",
     )
     return routes
