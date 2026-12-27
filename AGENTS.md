@@ -89,3 +89,6 @@ for the alternatives tested and the limits of the proposed comparison.
   measurements before and after a refactor and explain remaining tradeoffs.
   The metrics are signals for review. Avoid cosmetic file splits, forwarding
   layers and blanket exceptions just to lower a score.
+- Use `make report-modules FOCUS=equivalence.rails_trace` with the relevant
+  module name. Read its file and direct contracts first. Follow related
+  imports and callers as needed to verify the change.
