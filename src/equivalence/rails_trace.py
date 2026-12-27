@@ -29,7 +29,7 @@ class _EndPath(Exception):
     """An explicit return ended just this path through the current method."""
 
 
-class _Exit(NamedTuple):
+class _Path(NamedTuple):
     value: int | None
     writes: dict
     variables: dict
@@ -94,7 +94,8 @@ class Trace(Relations):
         self.exits.append([])
         depth = len(self.guards)
         try:
-            value = self.expr(_body(method), local)
+            tail = () if method.id == self.before_method else None
+            value = self.expr(_body(method), local, tail=tail)
             self.save_exit(value, local)
         except _EndPath:
             pass
@@ -117,7 +118,7 @@ class Trace(Relations):
 
     def save_exit(self, value, env):
         self.exits[-1].append(
-            _Exit(
+            _Path(
                 value,
                 self.writes.copy(),
                 self.instance_variables(env),
@@ -140,7 +141,7 @@ class Trace(Relations):
         self.gap("unresolved binding: " + name, node)
         return self.emit("unknown", name, node, [])
 
-    def expr(self, node, env):
+    def expr(self, node, env, *, tail=None):
         if node is None:
             return None
         self.steps += 1
@@ -155,13 +156,7 @@ class Trace(Relations):
             "argument_list",
             "parenthesized_statements",
         ):
-            value = None
-            for item in children(node):
-                if item.type in ("rescue", "ensure", "else"):
-                    self.gap("exception or alternate exit not followed", item)
-                    continue
-                value = self.expr(item, env)
-            return value
+            return self._sequence(children(node), env, tail)
         if kind == "return":
             if not self.exits:
                 self.gap("return outside a method", node)
@@ -181,7 +176,7 @@ class Trace(Relations):
             "and",
             "or",
         ):
-            return self.branch(node, env)
+            return self.branch(node, env, tail)
         if kind in ("assignment", "operator_assignment"):
             left = field(node, "left")
             if left.type == "instance_variable" and "self" in env:
@@ -219,8 +214,44 @@ class Trace(Relations):
             "if_modifier",
             "unless_modifier",
         ):
-            return self.branch(node, env)
+            return self.branch(node, env, tail)
         return evaluate(self, node, env)
+
+    def _sequence(self, items, env, tail=None):
+        value = None
+        for i, item in enumerate(items):
+            if item.type in ("rescue", "ensure", "else"):
+                self.gap("exception or alternate exit not followed", item)
+                continue
+            # A before callback can respond inside nested statement lists.
+            # Preserve the remaining statements, innermost first, by reference.
+            rest = tail
+            if tail is not None and i + 1 < len(items):
+                rest = ((items, i + 1), *tail)
+            value = self.expr(item, env, tail=rest)
+        return value
+
+    def _after_response(self, node, path, tail):
+        """Follow writes after a response, stopping at return or the callback end."""
+        if tail is None:
+            self.gap("conditional response within a callback expression", node)
+            return
+        if not tail:
+            return
+        self.gap("statements after a conditional callback response", node)
+        saved = self.implicit, self.writes, self.guards
+        self.implicit, self.writes, self.guards = None, path.writes, list(path.guards)
+        # Returns here cannot affect entry to the action. The response
+        # already rules out this entire path at the callback boundary.
+        self.exits.append([])
+        try:
+            for items, start in tail:
+                self._sequence(items[start:], path.variables)
+        except _EndPath:
+            pass
+        finally:
+            self.exits.pop()
+            self.implicit, self.writes, self.guards = saved
 
     def _super(self, node, env):
         current = next(reversed(self.stack), None)
@@ -278,7 +309,7 @@ class Trace(Relations):
                 if None in values:
                     self.gap("conditional binding: " + key, node)
 
-    def branch(self, node, env):
+    def branch(self, node, env, tail=None):
         values = []
         if node.type in ("binary", "operator_assignment"):
             # The left operand is evaluated once. Its value is returned when
@@ -298,7 +329,6 @@ class Trace(Relations):
         guards = []
         depth = len(self.guards)
         responses = []
-        states = []
         before_action = self.before_method is not None and self.before_method == next(
             reversed(self.stack)
         )
@@ -311,9 +341,10 @@ class Trace(Relations):
             local = env.copy()
             self.writes = before.copy()
             try:
-                values.append(self.expr(branch, local))
-                paths.append(local)
-                states.append(self.writes)
+                value = self.expr(branch, local, tail=tail)
+                paths.append(
+                    _Path(value, self.writes, local, tuple(self.guards), self.implicit)
+                )
                 responses.append(self.implicit)
             except _EndPath:
                 # A before callback joins explicit returns at its method exit.
@@ -327,16 +358,23 @@ class Trace(Relations):
             raise _EndPath
         if len(paths) < len(guards):
             self.guards.extend(dict.fromkeys(guards))
-        if before_action and self.implicit is not None and None in responses:
-            # A callback may end with a conditional response and no explicit
-            # return. Keep the responding branch out of the action's state.
-            continuing = [
-                i for i, response in enumerate(responses) if response is not None
-            ]
-            paths = [paths[i] for i in continuing]
-            states = [states[i] for i in continuing]
-        self.merge_writes(states, node, guards)
-        self.merge_locals(env, paths, node, guards)
+        if (
+            self.before_method is not None
+            and self.implicit is not None
+            and None in responses
+        ):
+            # A response prevents the action, but the callback keeps running.
+            if before_action:
+                for path in paths:
+                    if path.implicit is None:
+                        self._after_response(node, path, tail)
+                paths = [p for p in paths if p.implicit is not None]
+                self.guards.extend(self.implicit)
+            else:
+                self.gap("conditional response in a before callback helper", node)
+        values.extend(p.value for p in paths)
+        self.merge_writes([p.writes for p in paths], node, guards)
+        self.merge_locals(env, [p.variables for p in paths], node, guards)
         return self.emit("branch", node.type, node, [*values, *guards])
 
     def read_attribute(self, source, key, node, env):
