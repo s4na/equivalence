@@ -170,6 +170,35 @@ in individual libraries.
 It cannot establish that Shifter found every source route or that requests
 reach the expected handler. It never runs the server.
 
+## Reproduce native Go files from Rails
+
+Use a trusted Shifter checkout with `native to-go` and the synthetic
+`testdata/native` example. Run from the checkout root. Set `SHIFTER`
+to the absolute path of the matching executable and use a trusted Ruby
+on your PATH. Keep both tools and the new report outside both inputs.
+
+```sh
+out=$(mktemp -d)
+source_dir="$PWD/testdata/native"
+ruby_bin=$(ruby -rrbconfig -e 'print RbConfig.ruby')
+"$SHIFTER" native to-go "$source_dir" "$out/app"
+equiv reproduce-shifter-native --shifter "$SHIFTER" --ruby "$ruby_bin" \
+  --source "$source_dir" --root "$out/app" --json "$out/report.json"
+```
+
+Expect `reproduced 19 routes 5` with exit 0. All 19 files matched and the
+route table has five registrations. Equivalence
+checks the registration count in `shifter-native.json` against
+`shifted/routes.json`. It regenerates the output from a private source copy
+and compares all directory entries and file contents. The JSON report gives
+`files` and `routes` without identifying the routes. An inconsistent count,
+an added, edited or missing file, or a failed conversion gives `unknown 0`
+with exit 2 and no counts in the report.
+
+The same input limits below apply. Keep the generated code private. This
+check neither builds nor runs the server. It cannot establish whether every
+source route was found, which handler runs or how it behaves.
+
 ## HTTP and SQLite evidence
 
 Each row identifies a handler and its planned status. For SQLite reads

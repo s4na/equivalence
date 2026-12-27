@@ -156,6 +156,32 @@ HTTP メソッドとパスのパターンが同じ経路が複数ある場合は
 `unknown` となり、処理の件数は表示しません。個別のライブラリの要確認箇所は対象外です。
 元の経路をすべて検出したか、期待した処理が呼ばれるかは分かりません。サーバーも起動しません。
 
+## Rails から Go のサーバーを再生成して照合する
+
+`native to-go` に対応し、合成例の `testdata/native` がある信頼できる Shifter を使います。
+リポジトリのルートに移動し、同じ版の実行ファイルの絶対パスを `SHIFTER` に設定します。
+`PATH` 上の信頼できる Ruby を使い、両方の実行ファイルと新しいレポートは入力の外に置きます。
+
+```sh
+out=$(mktemp -d)
+source_dir="$PWD/testdata/native"
+ruby_bin=$(ruby -rrbconfig -e 'print RbConfig.ruby')
+"$SHIFTER" native to-go "$source_dir" "$out/app"
+equiv reproduce-shifter-native --shifter "$SHIFTER" --ruby "$ruby_bin" \
+  --source "$source_dir" --root "$out/app" --json "$out/report.json"
+```
+
+`reproduced 19 routes 5` が表示され、終了コードは 0 です。19 ファイルが一致し、登録は 5 件でした。
+`shifter-native.json` の登録件数と `shifted/routes.json` の経路数を照合します。
+元ソースの非公開のコピーから再生成し、ディレクトリの構成と全ファイルの内容を比較します。
+JSON レポートには経路を特定できる情報を含めず、件数を `files` と `routes` に記録します。
+件数の不一致、ファイルの追加、変更、欠落、変換の失敗があると `unknown 0` が表示され、
+終了コードは 2 です。その場合、レポートに件数は記録しません。
+
+下記の入力の上限が適用されます。生成したコードは非公開のまま保管してください。
+サーバーのビルドや実行はしません。元の経路をすべて検出したか、どの処理が呼ばれるか、
+処理の結果が一致するかは分かりません。
+
 ## HTTP と SQLite で確認できる内容
 
 経路ごとに処理先と予定のステータスを表示し、SQLite を読み書きする場合は
