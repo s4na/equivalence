@@ -310,11 +310,17 @@ def response(ctx, name, node, env):
     ctx.emit("response", name, node, [ctx.expr(status, env)] if status else [])
     if name == "head":
         return
+    standard_render = (
+        name == "render"
+        and "self" not in env
+        and ctx.controller
+        and "render" not in ctx.controller.methods
+    )
     if "json" in opts:
-        columns = json_columns(args, opts)
+        columns = json_columns(args, opts) if standard_render else NO_COLUMNS
         value = _json_value(ctx, opts["json"], env, "", columns)
         if (
-            name == "render"
+            standard_render
             and len(args) == len(opts)
             and opts.keys() <= {"json", "status", "only", "except"}
             and all(field(arg, "key").type == "hash_key_symbol" for arg in args)
@@ -330,14 +336,12 @@ def response(ctx, name, node, env):
         render_partial(ctx, node, env, opts)
         return
     if (
-        len(args) == 2
+        standard_render
+        and len(args) == 2
         and set(opts) == {"formats", "layout"}
         and all(field(a, "key").type == "hash_key_symbol" for a in args)
         and text(opts["layout"]) == "false"
         and not field(node, "block")
-        and "self" not in env
-        and ctx.controller
-        and "render" not in ctx.controller.methods
     ):
         render_action(ctx, env)
         return

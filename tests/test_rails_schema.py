@@ -165,6 +165,23 @@ class ImplicitFields(unittest.TestCase):
         for field in fields.values():
             self.assertEqual(field["inputs"], ["code", "id"])
 
+    def test_custom_renderer_does_not_supply_columns_or_writes(self):
+        fields = self.trace(
+            """
+        def render(**opts)
+          super(json: {hidden: true})
+        end
+        def update
+          row = Probe.find(params[:id])
+          row.update!(unit: params[:code])
+          render json: row, only: :unit
+        end
+        """,
+            "PATCH /probes/3",
+        )
+        self.assertEqual(set(fields), {""})
+        self.assertEqual(fields[""]["inputs"], ["id"])
+
     def test_custom_models_and_render_options_do_not_expand(self):
         for expression in (
             "Probe.select(:unit).first",
