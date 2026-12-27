@@ -229,6 +229,40 @@ The same input limits below apply. Keep the generated code private. This
 check neither builds nor runs the server. It cannot establish whether every
 source route was found, which handler runs or how it behaves.
 
+## Find missing implementations and tests
+
+Add `--audit-gaps` to either reproduction command for projects or native
+servers above. After matching the files, Equivalence reads the source
+and generated routes separately. It does not start either server.
+The JSON report uses one-based positions in `routes.json`:
+
+- `gaps.unimplemented` lists manual slots even when they have a flow plan.
+  `ambiguous` lists repeated patterns. `component_issues` sums part issues.
+- `source` and `generated` list `absent` routes and count extra, unresolved
+  and duplicate candidates. A language mismatch or an unavailable inventory
+  also blocks success. Named Go tables have no independent inventory.
+- `untested` lists routes without a passing 2xx case. Without recordings,
+  all routes remain here. `failed_cases` and `unassigned_cases` count
+  failed checks and cases without a unique route, respectively.
+
+To include recordings, use `--evidence cases.json` instead. Keep this local
+file separate from the inputs and report. Supply a regular JSON file of at
+most 4 MiB with exactly three objects, `source`, `generated` and `contracts`.
+Key each by the same case names (up to 4,096). Use the two applications'
+`http+state` observations and the [independent checks](jobs.md) accepted by
+`equiv flows`. For example, the `contracts` entry for a read returning no
+content can be `{"read":{"status":204,"body":""}}`. Require both status and
+body, plus expected `state` for writes. Both observations must agree with
+each other and with the checks. Expected redirects and client errors can
+pass checks but never cover a successful response.
+
+Use a plain ASCII request path without escapes, dot segments or a query
+string. Both requests must match a single registration with the same method.
+An ambiguous match earns no credit. Any gap gives `unknown` (exit 2).
+`reproduced` (exit 0) covers only these files, static candidates and supplied
+cases. The check cannot establish the origin of a recording, discover every
+dynamic route, verify actual dispatch or rule out untested branches.
+
 ## HTTP and SQLite evidence
 
 Each row identifies a handler and its planned status. For SQLite reads
