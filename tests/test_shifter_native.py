@@ -179,6 +179,7 @@ class NativeFiles(unittest.TestCase):
     def test_invalid_manifests_stop_before_running_the_tool(self):
         for changes in [
             {"format": "private"},
+            {"all_functions": True},
             {"target": "private"},
             {"routes": 0},
             {"routes": True},

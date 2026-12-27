@@ -211,6 +211,10 @@ equiv reproduce-shifter-native --shifter "$SHIFTER" \
 サーバーのビルドや実行はしません。元の経路をすべて検出したか、どの処理が呼ばれるか、
 処理の結果が一致するかは分かりません。
 
+`shifter-native.json` に `all_functions` が `true` と記録されていれば、
+再生成時に `--all-functions` を渡します。Go 入力専用の設定です。
+`--audit-gaps` を指定すれば、設定にかかわらず宣言と登録を独立に照合できます。
+
 ### 同一モジュールの Go 関数も含める
 
 `--package` を使える版の Shifter で、`--source` にモジュールのルートを指定します。

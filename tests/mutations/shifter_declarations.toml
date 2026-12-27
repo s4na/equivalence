@@ -1,4 +1,5 @@
 tests = [
+    "test_shifter_module.ModuleReplay.test_all_functions_requires_an_explicit_boolean",
     "test_shifter_gaps.GapAudit.test_native_repeated_missing_function",
     "test_shifter_go_delivery.GoDelivery.test_skipped_class_without_route",
     "test_shifter_go_declarations.GoDeclarations.test_unused_functions_and_methods_in_other_files",
@@ -18,6 +19,8 @@ tests = [
     "test_shifter_ruby_declarations.RubyDeclarations.test_invalid_encoding",
 ]
 mutations = [
+    ['replay', 'shifter_native', 'ignore the selected declaration scope', 'options.append("--all-functions")', 'pass'],
+    ['replay', 'shifter_native', 'accept a non-boolean scope', 'manifest["all_functions"] is True', 'manifest["all_functions"] == True'],
     ['go', 'shifter_go_declarations', 'accept implicit lambda parameters', 'params is not None and [p.type', '[p.type'],
     ['ruby', 'shifter_ruby_declarations', 'miss implicit module functions', ' and text(item) != "module_function"', ''],
     ['gate', 'shifter_delivery', 'ignore declarations with no route', '"declarations": declarations(source, app),', '"declarations": {},'],

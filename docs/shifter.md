@@ -230,6 +230,11 @@ The same input limits below apply. Keep the generated code private. This
 check neither builds nor runs the server. It cannot establish whether every
 source route was found, which handler runs or how it behaves.
 
+If Shifter recorded `all_functions` as `true` in `shifter-native.json`,
+Equivalence passes `--all-functions` to the trusted generator. This option
+requires Go input. Use `--audit-gaps` to compare declarations independently
+of the choice recorded in the manifest.
+
 ### Include local Go helpers
 
 When using a Shifter version that supports `--package`, pass the Go
