@@ -1,0 +1,18 @@
+tests = ["test_shifter_cases"]
+mutations = [
+    ['comparison', 'shifter_cases', 'credit a case despite different starting rows', 'row["result"] == "match"', 'True'],
+    ['contract', 'shifter_cases', 'accept a bug shared by both applications', 'row.get("contract", {}).get("result") == "match"', 'True'],
+    ['contract', 'shifter_cases', 'allow a status-only check', 'and "body" in spec', 'and True'],
+    ['contract', 'shifter_cases', 'accept writes without a state assertion', 'or "state" in spec', 'or True'],
+    ['contract', 'shifter_cases', 'allow matching server failures', 'spec["status"] < 500', 'spec["status"] < 600'],
+    ['coverage', 'shifter_cases', 'count a matching 404 as a successful example', 'spec["status"] < 300', 'spec["status"] < 500'],
+    ['coverage', 'shifter_cases', 'erase failures after any successful example', '"failed_cases": failed,', '"failed_cases": failed if untested else 0,'],
+    ['coverage', 'shifter_cases', 'assume every route has a test', 'set(range(1, len(routes) + 1))', 'set()'],
+    ['privacy', 'shifter_cases', 'reveal private labels in contract validation errors', 'raise Unsupported("invalid case evidence") from None', 'raise'],
+    ['assignment', 'shifter_case_paths', 'resolve overlapping registrations by order', 'if found is not None or any', 'if any'],
+    ['assignment', 'shifter_case_paths', 'trust only the source path', 'or path != right.get("path")', 'or False'],
+    ['assignment', 'shifter_case_paths', 'allow percent-encoded paths', 'A-Za-z0-9_.~@!+,=/-', 'A-Za-z0-9_.~@!+,=/%-'],
+    ['assignment', 'shifter_case_paths', 'drop numeric restrictions', 'if name in digits else slot', 'if False else slot'],
+    ['assignment', 'shifter_case_paths', 'forget extension restrictions', '"|".join(names)', 'r"[^/.]+"'],
+    ['assignment', 'shifter_case_paths', 'permit an empty tail unconditionally', 'if route.get("empty_tail") else ".+"', 'if True else ".+"'],
+]
