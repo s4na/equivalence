@@ -186,6 +186,8 @@ class RailsDelivery(unittest.TestCase):
             ("http", "res.status = code", "nil"),
             ("http", "res.body.write(data)", "nil"),
             ("rack", "mux[pattern.split] = fn", "nil"),
+            ("rack", "fn.call(res, env)", "fn.call(env, env)"),
+            ("rack", "fn.call(res, env)", "fn.call(res)"),
             ("rack", "[res.body.string]", "[]"),
         ):
             with self.subTest(name=name, before=before):

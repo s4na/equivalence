@@ -40,6 +40,13 @@ class MuxBinding(unittest.TestCase):
             with self.subTest(replacement=after):
                 self.check(self.source.replace(before, after), [1])
 
+    def test_default_mux_then_fresh_mux(self):
+        initial = _REGISTER.replace("call(m,", 'invoke("http",')
+        body = self.source.replace(_REGISTER, "").replace(
+            _CREATE, initial + "; " + _CREATE
+        )
+        self.check(body, [1])
+
     def test_alias_and_helper(self):
         source = self.source.replace(_REGISTER, 'copy = m; invoke("", "add", copy)')
         helper = (

@@ -33,6 +33,7 @@ class Mux:
     def __init__(self, inherited=None):
         self._aliases = dict([inherited]) if inherited else {}
         self._created = inherited is not None
+        self._default = False
 
     def _reference(self, expr):
         if expr.type == "identifier":
@@ -60,7 +61,7 @@ class Mux:
             _, rhs = _args(rhs)
         member = _fresh(rhs)
         if member is not None:
-            require(not self._created, "multiple mux instances")
+            require(not self._created and not self._default, "multiple mux instances")
             self._created = True
         else:
             member = self._reference(rhs)
@@ -81,6 +82,7 @@ class Mux:
     def register(self, receiver):
         if receiver is None:
             require(not self._created, "unrelated default mux")
+            self._default = True
         else:
             require(self._reference(receiver) == "", "registration on another mux")
 

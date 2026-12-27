@@ -139,7 +139,13 @@ def _runtime(app, factory):
         and _calls(build, "", "typed_call" if factory[0] else "invoke")
         and any(text(field(n, "right")) == "build_mux" for n in function_body(serve))
         and _calls(serve, "mux", "fetch")
-        and _calls(serve, "fn", "call")
+        and any(
+            _method(node) == "call"
+            and text(field(node, "receiver")) == "fn"
+            and len(_args(node)) == 2
+            and text(_args(node)[0]) == "res"
+            for node in function_body(serve)
+        )
         and _calls(serve, "res", "status")
         and _calls(serve, "res.body", "string"),
         "missing action dispatch",
