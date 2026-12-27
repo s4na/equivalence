@@ -52,7 +52,7 @@ class Index:
             else:
                 callbacks = ActionCallbacks(self.ctx, action)
                 self._load(source, members, callbacks, set())
-                members.callbacks = callbacks.before()
+                members.action_callbacks = callbacks.resolve()
         return members
 
     def model(self, name):
@@ -287,6 +287,23 @@ class Index:
                 return
         self.ctx.gap("unsupported Ruby ancestry change: " + method, node)
 
+    def _with_options(self, node):
+        # A block argument changes which receiver gets the defaults.
+        # Dynamic options can hide conditions or override a filter.
+        raw = children(field(node, "arguments"))
+        opts = options(raw)
+        if (
+            len(raw) != len(opts)
+            or field(field(node, "block"), "parameters")
+            or any(
+                field(arg, "key").type not in ("hash_key_symbol", "simple_symbol")
+                for arg in raw
+            )
+        ):
+            self.ctx.gap("unresolved with_options defaults", node)
+            return {None: None}
+        return opts
+
     def _declarations(
         self, body, *, singleton=None, module_body=False, defaults=None, depth=0
     ):
@@ -335,12 +352,11 @@ class Index:
                         depth=depth + 1,
                     )
                 elif method == "with_options" and block:
-                    opts = options(children(field(node, "arguments")))
                     yield from self._declarations(
                         block,
                         singleton=singleton,
                         module_body=module_body,
-                        defaults={**(defaults or {}), **opts},
+                        defaults={**(defaults or {}), **self._with_options(node)},
                         depth=depth + 1,
                     )
                 else:

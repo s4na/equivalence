@@ -4,12 +4,12 @@ import re
 from typing import NamedTuple
 
 from .model import Unsupported, require
+from .rails_action_trace import pending_response, run_action
 from .rails_expressions import bind_arguments, call, evaluate
 from .rails_index import Index
 from .rails_presenters import record_identity
 from .rails_queries import Relations
 from .rails_routes import resolve_route
-from .rails_views import render_view
 from .syntax import children, field, text
 
 
@@ -25,10 +25,6 @@ def _block_args(node):
     return children(field(node, "parameters"))
 
 
-def _instance(env):
-    return {k: v for k, v in env.items() if k.startswith("@")}
-
-
 class _EndPath(Exception):
     """An explicit return ended just this path through the current method."""
 
@@ -38,6 +34,7 @@ class _Exit(NamedTuple):
     writes: dict
     variables: dict
     guards: tuple
+    implicit: tuple | None
 
 
 class Trace(Relations):
@@ -53,6 +50,8 @@ class Trace(Relations):
         # None means every path already responded. Otherwise these guards
         # control whether Rails reaches the implicit view.
         self.implicit = ()
+        self.before_method = None
+        self.in_after = False
         self.steps = 0
 
     def constant(self, path):
@@ -76,28 +75,13 @@ class Trace(Relations):
         if target is None or action in self.controller.private:
             self.gap("no public controller action")
             return self.summary(route)
-        env = {}
-        for callback in self.controller.callbacks:
-            method = self.controller.methods.get(callback)
-            if method is None:
-                self.gap("unresolved callback: " + callback)
-            else:
-                self.invoke(callback, method, env, [], [])
-                if self.implicit is None:
-                    return self.summary(route)
-                # The next callback and action run only on paths which have
-                # not already sent a response.
-                self.guards.extend(self.implicit)
-                self.implicit = ()
-        self.invoke(action, target, env, [], [])
-        if self.implicit is not None:
-            self.guards.extend(self.implicit)
-            self.render_action(env)
+        run_action(self, action, target)
         return self.summary(route)
 
-    def render_action(self, env):
-        """The routed action chooses the template, even when a helper renders it."""
-        render_view(self, self.action_template, _instance(env))
+    @staticmethod
+    def instance_variables(env):
+        """Controller methods and templates share only instance variables."""
+        return {k: v for k, v in env.items() if k.startswith("@")}
 
     def invoke(self, name, method, env, args, values, receiver=None):
         if method.id in self.stack or len(self.stack) >= 20:
@@ -105,7 +89,7 @@ class Trace(Relations):
             return None
         self.stack[method.id] = name
         self.call_arguments[method.id] = _block_args(method)
-        local = _instance(env) if receiver is None else {"self": receiver}
+        local = self.instance_variables(env) if receiver is None else {"self": receiver}
         bind_arguments(self, local, self.call_arguments[method.id], args, values)
         self.exits.append([])
         depth = len(self.guards)
@@ -117,6 +101,10 @@ class Trace(Relations):
         exits = self.exits.pop()
         del self.guards[depth:]
         guards = sorted({guard for path in exits for guard in path.guards})
+        if method.id == self.before_method:
+            # A return exits this callback, but only a response halts the chain.
+            self.implicit = pending_response(guards, [path.implicit for path in exits])
+            exits = [path for path in exits if path.implicit is not None]
         self.merge_writes([path.writes for path in exits], method, guards)
         results = [path.value for path in exits if path.value is not None]
         if receiver is None:
@@ -129,7 +117,13 @@ class Trace(Relations):
 
     def save_exit(self, value, env):
         self.exits[-1].append(
-            _Exit(value, self.writes.copy(), _instance(env), tuple(self.guards))
+            _Exit(
+                value,
+                self.writes.copy(),
+                self.instance_variables(env),
+                tuple(self.guards),
+                self.implicit,
+            )
         )
 
     def identifier(self, name, node, env):
@@ -305,6 +299,9 @@ class Trace(Relations):
         depth = len(self.guards)
         responses = []
         states = []
+        before_action = self.before_method is not None and self.before_method == next(
+            reversed(self.stack)
+        )
         for branch, guard in alternatives:
             # Evaluating a predicate can itself invoke helpers and write a row.
             before = self.writes
@@ -317,21 +314,27 @@ class Trace(Relations):
                 values.append(self.expr(branch, local))
                 paths.append(local)
                 states.append(self.writes)
+                responses.append(self.implicit)
             except _EndPath:
-                pass
+                # A before callback joins explicit returns at its method exit.
+                if not before_action:
+                    responses.append(self.implicit)
             self.writes = before
-            responses.append(self.implicit)
             self.implicit = previous
             del self.guards[depth:]
-        if len(set(responses)) == 1:
-            self.implicit = responses[0]
-        else:
-            pending = [g for response in responses if response for g in response]
-            self.implicit = tuple(dict.fromkeys([*guards, *pending]))
+        self.implicit = pending_response(guards, responses)
         if not paths:
             raise _EndPath
         if len(paths) < len(guards):
             self.guards.extend(dict.fromkeys(guards))
+        if before_action and self.implicit is not None and None in responses:
+            # A callback may end with a conditional response and no explicit
+            # return. Keep the responding branch out of the action's state.
+            continuing = [
+                i for i, response in enumerate(responses) if response is not None
+            ]
+            paths = [paths[i] for i in continuing]
+            states = [states[i] for i in continuing]
         self.merge_writes(states, node, guards)
         self.merge_locals(env, paths, node, guards)
         return self.emit("branch", node.type, node, [*values, *guards])
