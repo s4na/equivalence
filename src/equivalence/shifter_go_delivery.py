@@ -347,6 +347,27 @@ def _responds(body, responses, delegate, depth):
     return None
 
 
+def _accepts_no_arguments(body):
+    # A subclass can override a zero-argument helper with a method
+    # requiring positional or keyword arguments. Check the selected body.
+    for statement in body:
+        if statement.type not in {"expression_statement", "short_var_declaration"}:
+            continue
+        for node in walk(statement):
+            if node.type != "call_expression":
+                continue
+            name = text(field(node, "function"))
+            if name not in {"checkArity", "splitKeywords"}:
+                continue
+            args = children(field(node, "arguments"))
+            if len(args) != 3 or text(args[0]) != "args":
+                return False
+            expected = "0" if name == "checkArity" else "[]string{}"
+            if text(args[1]) != expected:
+                return False
+    return True
+
+
 def _resolver(functions, methods, responses, self_dispatch):
     # An inherited action still invokes helpers on the original receiver.
     replies, active = {}, set()
@@ -370,6 +391,7 @@ def _resolver(functions, methods, responses, self_dispatch):
         require(_signature(fn, "(c*frame,args[]any)", "any"), "wrong action signature")
         body = function_body(fn)
         require(body, "empty function")
+        require(_accepts_no_arguments(body), "required method argument")
         active.add(key)
         try:
             # The generated dispatcher resolves instance methods before
