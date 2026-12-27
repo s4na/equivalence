@@ -1,0 +1,17 @@
+tests = [
+    "test_shifter_gaps.GapAudit.test_required_error_case_deleted_from_both_runs",
+    "test_shifter_gaps.GapAudit.test_native_plan_implies_audit_and_rejects_unplanned_cases",
+    "test_shifter_gaps.GapAudit.test_invalid_plan_stays_private",
+    "test_shifter_plan",
+]
+mutations = [
+    ['gate', 'shifter_project', 'skip the project audit when only a plan is supplied', 'or evidence is not None or test_plan is not None', 'or evidence is not None'],
+    ['gate', 'shifter_native', 'skip the native audit when only a plan is supplied', 'or evidence is not None or test_plan is not None', 'or evidence is not None'],
+    ['coverage', 'shifter_cases', 'forget cases removed from both recordings', 'generated = evidence["generated"].keys()', '''generated = evidence["generated"].keys()
+    plan = {k: v for k, v in plan.items() if k in source or k in generated}'''],
+    ['coverage', 'shifter_cases', 'accept a recording on just one side as present', 'plan.keys() - (source & generated)', 'plan.keys() - (source | generated)'],
+    ['coverage', 'shifter_cases', 'hide unplanned cases recorded on just one side', '(source | generated) - plan.keys()', '(source & generated) - plan.keys()'],
+    ['plan', 'shifter_cases', 'allow recordings to include contracts alongside a plan', 'evidence.keys() == {"source", "generated"}', 'evidence.keys() >= {"source", "generated"}'],
+    ['plan', 'shifter_cases', 'allow a plan without a request', '{"request", "status", "body"} <= spec.keys()', '{"status", "body"} <= spec.keys()'],
+    ['contract', 'shifter_cases', 'ignore a request mismatch shared by both applications', '"contracts": plan}', '"contracts": {k: {f: v for f, v in spec.items() if f != "request"} for k, spec in plan.items()}}'],
+]
