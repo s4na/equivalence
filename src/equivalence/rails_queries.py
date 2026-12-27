@@ -5,12 +5,11 @@ import re
 from .discovery import field, text
 from .rails_association_writes import AssociationWrites
 from .rails_attributes import read_property
-from .rails_builders import arguments, store_members
+from .rails_builders import arguments
 from .rails_callbacks import prepare_write
 from .rails_params import name_of
+from .rails_persistence import _DIRECT_WRITES, _SAVED, capture_write, prepare_attributes
 
-# Branch-local persistence state, separate from staged columns and @associations.
-_SAVED = "@@saved"
 _RELATION = {
     "where",
     "not",
@@ -94,8 +93,6 @@ _WRITES = {
 }
 
 
-_DIRECT_WRITES = {"update_column", "update_columns", "update_all"}
-_ASSIGNMENTS = {"create", "create!", "update", "update!"} | _DIRECT_WRITES
 _SAVE = {"save", "validation", "commit", "rollback"}
 _CALLBACK_EVENTS = {
     "create": _SAVE | {"create", "initialize"},
@@ -324,43 +321,9 @@ class Relations(AssociationWrites):
         info = self.index.model(model)
         receiver = self.relation_base(method, node, receiver, args)
         record = self.origins.get(receiver, receiver)
-        if (
-            method in _ASSIGNMENTS
-            and len(values) == 1
-            and args[0].type != "pair"
-            and values[0] in self.alternatives_by_key
-        ):
-            predicates = {}
-            for name, candidate in self.alternatives_by_key[values[0]].items():
-                column = self.column_name(info, name, node)
-                previous = self.writes.get(
-                    (record, column), self.initializers.get(record, {}).get(column)
-                )
-                if candidate in self.optional_values and previous is not None:
-                    candidate = self.emit("merge", name, node, [previous, candidate])
-                predicates[name] = candidate
-        first_save = (
-            record in self.initializers
-            and (record, _SAVED) not in self.writes
-            and (
-                (method in ("save", "save!") and not args)
-                or method in ("update", "update!")
-            )
+        first_save, predicates = prepare_attributes(
+            self, info, record, method, node, args, values, predicates
         )
-        if first_save:
-            assignments = predicates
-            predicates = self.initializers[record].copy()
-            # A previous valid? can change the attributes that validation
-            # sees when Rails runs it again for the insert.
-            predicates.update(
-                (column, value)
-                for (origin, column), value in self.writes.items()
-                if origin == record and not column.startswith("@")
-            )
-            # Instance update assigns the new values before calling save.
-            for name, value in assignments.items():
-                column, value = self.pending_column(info, name, value, node)
-                predicates[column] = value
         lifecycle = "create" if first_save else method
         handled = prepare_write(self, info, lifecycle, node, receiver, predicates)
         if handled or first_save:
@@ -380,14 +343,7 @@ class Relations(AssociationWrites):
             [selection if method == "reload" or first_save else receiver, *values],
         )
         if method == "reload":
-            # reload returns self. Preserve the latest possible write to
-            # each attribute independently, including through aliases.
-            self.origins[key] = record
-            for (origin, column), previous in self.writes.items():
-                if record == origin:
-                    self.writes[record, column] = self.emit(
-                        "attribute", column, node, [key, previous]
-                    )
+            self._reload(record, key, node)
         if method == "update_column":
             column = name_of(args[0]) if args else None
             if column and len(args) == 2:
@@ -404,17 +360,42 @@ class Relations(AssociationWrites):
             if method in _RELATION
             else "read"
         )
-        self.queries.append(
-            {
-                "node": key,
-                "model": model,
-                "operation": method,
-                "kind": kind,
-                "receiver": receiver,
-                "arguments": args_by_name,
-                "inputs": self.inputs(values),
-                "receiver_inputs": self.inputs([selection]),
-            }
+        query = {
+            "node": key,
+            "model": model,
+            "operation": method,
+            "kind": kind,
+            "receiver": receiver,
+            "arguments": args_by_name,
+            "inputs": self.inputs(values),
+            "receiver_inputs": self.inputs([selection]),
+        }
+        self.queries.append(query)
+        self._result_type(query, record, args, values)
+        if kind == "write":
+            capture_write(
+                self, query, record, selection, node, values, predicates, first_save
+            )
+        if method in ("ids", "pluck"):
+            return self._projection(method, key, args, node)
+        return key
+
+    def _reload(self, record, key, node):
+        # reload returns self. Preserve the latest possible write to
+        # each attribute independently, including through aliases.
+        self.origins[key] = record
+        for (origin, column), previous in self.writes.items():
+            if record == origin:
+                self.writes[record, column] = self.emit(
+                    "attribute", column, node, [key, previous]
+                )
+
+    def _result_type(self, query, record, args, values):
+        key, method, model, kind = (
+            query["node"],
+            query["operation"],
+            query["model"],
+            query["kind"],
         )
         if method not in _SCALARS and method not in _DIRECT_WRITES | {
             "save",
@@ -435,82 +416,20 @@ class Relations(AssociationWrites):
             self.many.add(key)
         if kind == "relation" and method != "unscoped" and record in self.collections:
             self.collections[key] = self.collections[record]
-        if kind == "write":
-            self.capture_collection_write(record, key, method, model, values, node)
-            if record in self.initializers and method in (
-                "save",
-                "save!",
-                "update",
-                "update!",
-            ):
-                self.writes[record, _SAVED] = key
-        if kind == "write" and record in self.ambiguous_origins:
-            self.gap("ambiguous record origin for write", node)
-        if kind == "write" and (method == "update_all" or method not in _ASSIGNMENTS):
-            # A relation-wide write does not refresh already loaded objects.
-            # Preserve possible values on that relation without claiming a reload.
-            self.gap("unverified record state after " + method, node)
-        if method in _ASSIGNMENTS or first_save:
-            if method in ("create", "create!"):
-                record = key
-                self.created[key] = selection
-            if predicates and not any(k.isdigit() for k in predicates):
-                info = self.index.model(model)
-                for name, value in predicates.items():
-                    # A constructor already projected an assigned object to
-                    # its foreign key. Keep the object for subsequent reads.
-                    related = self.assigned_objects.get(value) if first_save else None
-                    column = self.column_name(info, name, node)
-                    if info and method not in _DIRECT_WRITES:
-                        setter = info.methods.get(name + "=") or info.methods.get(
-                            column + "="
-                        )
-                        if setter:
-                            self.gap("untraced custom attribute setter", setter)
-                        elif column in info.belongs_to:
-                            column, value, related = self.assigned_key(
-                                info, column, value, node
-                            )
-                    attribute = self.written_attribute(
-                        column, node, key, selection, value
-                    )
-                    self.writes[record, column] = attribute
-                    if info and column in info.stores and value in self.fields:
-                        self.fields[attribute] = self.fields[value]
-                    for reader, member in store_members(
-                        self, info, record, column, value, node
-                    ):
-                        derived = self.written_attribute(
-                            reader, node, key, selection, member
-                        )
-                        self.writes[record, reader] = derived
-                        if member in self.fields:
-                            self.fields[derived] = self.fields[member]
-                    if related is not None:
-                        self.assigned_objects[attribute] = related
-                        if (
-                            related in self.initializers
-                            and (related, _SAVED) not in self.writes
-                        ):
-                            self.gap("unverified autosave of associated record", node)
-            else:
-                self.gap("unresolved attribute write", node)
-        if method in ("ids", "pluck"):
-            # A query yields an unknown number of rows. For multiple
-            # columns each row is itself an array of projected values.
-            if method == "pluck" and (
-                not args or any(name_of(a) is None for a in args)
-            ):
-                self.gap("dynamic projection shape", node)
-            item = key
-            if method == "pluck" and len(args) > 1:
-                item = self.emit("transform", "projected row", node, [key])
-                self.elements[item] = (key,)
-            guard = self.emit("guard", "query rows", node, [key])
-            rows = self.emit("transform", "projection", node, [item, guard])
-            self.elements[rows] = (item,)
-            return rows
-        return key
+
+    def _projection(self, method, key, args, node):
+        # A query yields an unknown number of rows. For multiple
+        # columns each row is itself an array of projected values.
+        if method == "pluck" and (not args or any(name_of(a) is None for a in args)):
+            self.gap("dynamic projection shape", node)
+        item = key
+        if method == "pluck" and len(args) > 1:
+            item = self.emit("transform", "projected row", node, [key])
+            self.elements[item] = (key,)
+        guard = self.emit("guard", "query rows", node, [key])
+        rows = self.emit("transform", "projection", node, [item, guard])
+        self.elements[rows] = (item,)
+        return rows
 
     def pairs(self, entries, env):
         args = {}
