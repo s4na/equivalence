@@ -7,6 +7,7 @@ from sqlglot import ErrorLevel, exp
 from sqlglot.errors import SqlglotError
 
 from .model import Unsupported, require
+from .shifter_responses import http_status
 
 
 def _statement(sql, arguments, *, write):
@@ -29,11 +30,6 @@ def _statement(sql, arguments, *, write):
         "unsupported SQLite operation or parameter count",
     )
     return parsed[0].key
-
-
-def http_status(code):
-    require(type(code) is int and 200 <= code <= 599, "invalid generated HTTP status")
-    return code
 
 
 def _error(reply):

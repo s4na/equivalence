@@ -9,7 +9,7 @@ from .shifter_bundle import verified_bundles
 from .shifter_diff import aspects, changes
 from .shifter_guards import disabled_statuses
 from .shifter_path_checks import path_checks
-from .shifter_sqlite import describe, http_status
+from .shifter_sqlite import describe
 
 _SCOPE = "Static plan and handler candidates only. Dispatch and runtime behavior are unobserved."
 
@@ -43,7 +43,7 @@ def _plan(directory, doc, source_routes):
             "pattern": pattern,
             "handler": handler,
             "kind": endpoint["kind"],
-            "status": http_status(endpoint.get("status")),
+            "status": endpoint["status"],
         }
         checks = path_checks(endpoint, doc["origin"])
         if checks:

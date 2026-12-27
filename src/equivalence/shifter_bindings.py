@@ -3,8 +3,7 @@
 from .inventory_patterns import route_pattern
 from .model import require
 from .observation_json import observation_key, read_json
-
-_KINDS = ("list", "one", "write", "exec", "json", "empty", "text", "rails_health")
+from .shifter_responses import validate_response
 
 
 def planned_bindings(directory, document, *, partial=False):
@@ -49,10 +48,10 @@ def planned_bindings(directory, document, *, partial=False):
             handler, endpoint = f"endpoint{index}", endpoints[index]
             require(
                 isinstance(endpoint, dict)
-                and endpoint.get("kind") in _KINDS
                 and observation_key(source) == observation_key(endpoint.get("route")),
                 "unresolved generated binding",
             )
+            validate_response(endpoint, document.get("origin"))
             index += 1
         require(
             observation_key(entry) == observation_key({**source, "target": handler}),

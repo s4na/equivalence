@@ -122,6 +122,68 @@ class GeneratedBindings(unittest.TestCase):
         self.assertNotEqual(args[3], self.root)
         self.assertFalse(args[3].exists())
 
+    def check_response_difference(self, change):
+        self.sample()
+        original = self.run.return_value
+        other = Path(self.enterContext(TemporaryDirectory())).resolve()
+        change()
+        with patch.object(self, "root", other):
+            self.sample("to-rails")
+        self.run.side_effect = [original, self.run.return_value]
+        report = inspect_shifter(self.root, self.tool, against=other)
+        self.assertEqual(report["result"], "plan_difference")
+        self.assertEqual(
+            report["differences"],
+            [{"pattern": "GET /items/:", "changed": ["response"]}],
+        )
+        self.assertNotIn("private", json.dumps(report))
+
+    def redirect(self, destination):
+        self.route.update(target=destination, path_style="rails")
+        self.router["routes"][0]["path_style"] = "rails"
+        self.plan["endpoints"] = [
+            {"kind": "rails_redirect", "status": 301, "route": self.route}
+        ]
+
+    def test_redirect_destination_is_not_an_ignored_handler_name(self):
+        self.redirect("redirect:301:/private-old/:id")
+        self.check_response_difference(
+            lambda: self.redirect("redirect:301:/private-new/:id")
+        )
+
+    def test_unbound_redirect_parameter_is_unknown(self):
+        self.redirect("redirect:301:/private/:other")
+        self.sample()
+        self.unknown()
+
+    def go_object(self, fields):
+        self.plan["origin"] = "go"
+        self.plan["endpoints"] = [
+            {
+                "kind": "go_json_object",
+                "status": 200,
+                "route": self.route,
+                "content_type": "application/json",
+                "json_object": fields,
+            }
+        ]
+
+    def test_go_json_field_order_matters_even_with_identical_values(self):
+        fields = [{"name": "private", "utc": True}, {"name": "count", "literal": 1}]
+        self.go_object(fields)
+        self.check_response_difference(fields.reverse)
+
+    def test_go_json_clock_differs_from_a_literal(self):
+        self.go_object([{"name": "when", "utc": True}])
+        self.check_response_difference(
+            lambda: self.go_object([{"name": "when", "literal": "private"}])
+        )
+
+    def test_go_json_duplicate_clock_is_unknown(self):
+        self.go_object([{"name": "first", "utc": True}, {"name": "other", "utc": True}])
+        self.sample()
+        self.unknown()
+
     def test_path_error_message_differences_do_not_reveal_the_message(self):
         self.plan["origin"] = "go"
         response = {"status": 400, "message": "invalid number"}
