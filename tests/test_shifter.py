@@ -30,7 +30,17 @@ class GeneratedBindings(unittest.TestCase):
         self.plan = {
             "origin": "rails",
             "routes": [self.route],
-            "endpoints": [{"kind": "one", "route": self.route, "status": 200}],
+            "endpoints": [
+                {
+                    "kind": "one",
+                    "route": self.route,
+                    "status": 200,
+                    "sql": "SELECT size FROM things WHERE id = ?",
+                    "args": [{"name": "id", "kind": "string"}],
+                    "fields": [{"name": "size", "kind": "integer"}],
+                    "missing_status": 404,
+                }
+            ],
             "issues": [],
         }
         self.router = {
@@ -68,6 +78,16 @@ class GeneratedBindings(unittest.TestCase):
             [], 0, json.dumps(self.plan)
         )
 
+    def counterpart(self, status=200):
+        self.sample()
+        original = self.run.return_value
+        other = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.plan["endpoints"][0]["status"] = status
+        with patch.object(self, "root", other):
+            self.sample("to-rails")
+        self.run.side_effect = [original, self.run.return_value]
+        return other
+
     def inspect(self):
         return inspect_shifter(self.root, self.tool)
 
@@ -83,7 +103,19 @@ class GeneratedBindings(unittest.TestCase):
         self.assertEqual(result["result"], "candidates")
         self.assertEqual(
             result["routes"],
-            [{"pattern": "GET /items/:", "handler": "endpoint0", "kind": "one"}],
+            [
+                {
+                    "pattern": "GET /items/:",
+                    "handler": "endpoint0",
+                    "kind": "one",
+                    "status": 200,
+                    "sqlite": {
+                        "operation": "select",
+                        "path_bindings": 1,
+                        "missing_status": 404,
+                    },
+                }
+            ],
         )
         args = self.run.call_args.args[0]
         self.assertEqual(args[:3], [self.tool, "app", "to-rails"])
@@ -188,3 +220,60 @@ class GeneratedBindings(unittest.TestCase):
         with redirect_stdout(StringIO()):
             self.assertEqual(main([*args, str(unknown)]), 2)
         self.assertEqual(json.loads(unknown.read_text())["result"], "unknown")
+
+    def test_reverse_target_is_comparable_without_a_runtime_verdict(self):
+        report = inspect_shifter(self.root, self.tool, against=self.counterpart())
+        self.assertEqual(report["result"], "candidates")
+        self.assertEqual(report["differences"], [])
+        self.assertEqual(report["target"], "to-go")
+        self.assertEqual(report["against"]["target"], "to-rails")
+        self.assertEqual(self.run.call_count, 2)
+
+    def test_untrusted_second_input_cannot_authorize_the_first_invocation(self):
+        other = self.counterpart()
+        tool = other / "tool"
+        tool.write_text("do not run")
+        tool.chmod(0o700)
+        link = Path(self.enterContext(TemporaryDirectory())) / "linked"
+        link.hardlink_to(tool)
+        for executable in (tool, link):
+            report = inspect_shifter(self.root, executable, against=other)
+            self.assertEqual(report["result"], "unknown")
+            self.assertEqual(report["routes"], [])
+        self.run.assert_not_called()
+
+    def test_no_partial_results_when_second_verification_fails(self):
+        other = self.counterpart(202)
+        self.run.return_value.returncode = 1
+        report = inspect_shifter(self.root, self.tool, against=other)
+        self.assertEqual(report["result"], "unknown")
+        self.assertEqual(report["routes"], [])
+        self.assertNotIn("differences", report)
+
+    def test_cli_refuses_second_input_as_output_and_reports_plan_changes(self):
+        other = self.counterpart(202)
+        args = [
+            "inspect-shifter",
+            "--root",
+            str(self.root),
+            "--shifter",
+            str(self.tool),
+            "--against",
+            str(other),
+            "--json",
+        ]
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            main([*args, str(other / "report.json")])
+        self.run.assert_not_called()
+        report = Path(self.enterContext(TemporaryDirectory())) / "report.json"
+        with redirect_stdout(StringIO()) as log:
+            self.assertEqual(main([*args, str(report)]), 1)
+        self.assertEqual(log.getvalue(), "plan_difference 1\n")
+        raw = report.read_text()
+        self.assertNotIn("SELECT", raw)
+        self.assertNotIn("things", raw)
+        self.assertNotIn("source.rb", raw)
+        self.assertEqual(
+            json.loads(raw)["differences"],
+            [{"pattern": "GET /items/:", "changed": ["response"]}],
+        )

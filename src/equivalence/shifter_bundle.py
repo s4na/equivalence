@@ -108,28 +108,39 @@ def _verify(tool, directory, direction, document):
     )
 
 
-@contextmanager
-def verified_bundle(root, executable):
-    """Yield the same private input copy used for both independent checks."""
+def _application(root, tool):
     root = Path(root)
     require(
         not root.is_symlink() and root.is_dir(), "expected an application directory"
     )
     root = root.resolve(strict=True)
-    tool = Path(executable)
-    require(tool.is_absolute(), "expected an absolute Shifter executable path")
-    tool = tool.resolve(strict=True)
     require(
-        tool.is_file() and os.access(tool, os.X_OK) and not tool.is_relative_to(root),
+        not tool.is_relative_to(root),
         "expected a trusted executable outside the application",
     )
     require(
         not Path(gettempdir()).resolve().is_relative_to(root),
         "temporary directory inside application",
     )
+    return root
+
+
+@contextmanager
+def verified_bundles(roots, executable):
+    """Reject links to the tool in either input before running any inspection."""
+    tool = Path(executable)
+    require(tool.is_absolute(), "expected an absolute Shifter executable path")
+    tool = tool.resolve(strict=True)
+    require(
+        tool.is_file() and os.access(tool, os.X_OK), "expected a Shifter executable"
+    )
+    roots = [_application(root, tool) for root in roots]
     with TemporaryDirectory() as temporary:
-        directory = Path(temporary) / "app"
-        _snapshot(root, directory, tool)
-        document, direction = _manifest(directory)
-        _verify(tool, directory, direction, document)
-        yield directory, document
+        snapshots = []
+        for index, root in enumerate(roots):
+            directory = Path(temporary) / f"app{index}"
+            _snapshot(root, directory, tool)
+            snapshots.append((directory, *_manifest(directory)))
+        for directory, document, direction in snapshots:
+            _verify(tool, directory, direction, document)
+        yield [(directory, document) for directory, document, _ in snapshots]
