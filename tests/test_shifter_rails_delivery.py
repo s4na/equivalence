@@ -424,7 +424,7 @@ class RailsDelivery(unittest.TestCase):
                 self.edit(name, old, new)
                 self.assertEqual(self.missing(), [1])
 
-    def test_one_of_two_handlers_removed(self):
+    def second_handler(self):
         self.routes.append(
             {"method": "POST", "path": "/next", "target": "func@main.go:6:2"}
         )
@@ -444,9 +444,97 @@ class RailsDelivery(unittest.TestCase):
     register("", "attach", ->(x) {
       call(x, "HandleFunc", "POST /next", ->(w, r) { call(w, "WriteHeader", 201) })""",
         )
+
+    def test_one_of_two_handlers_removed(self):
+        self.second_handler()
         self.assertEqual(self.missing(), [])
         self.edit("lib/actions.rb", 'call(w, "WriteHeader", 201)', "nil")
         self.assertEqual(self.missing(), [2])
+
+    def test_missing_package_helper(self):
+        self.second_handler()
+        registration = 'register("", "@helper1", ->(v) { return v; nil })'
+        self.edit(
+            "lib/actions.rb",
+            'call(w, "WriteHeader", 204)',
+            'call(w, "Write", cast("[]byte", invoke("", "@helper1", "blue")))',
+        )
+        path = self.app / "lib" / "actions.rb"
+        source = path.read_text()
+        for replacement in (
+            "",
+            registration.replace("@helper1", "@helper2"),
+            registration.replace('""', '"Other"'),
+            registration.replace("->(v)", "->(v, x)"),
+            registration.replace("return v", "nil"),
+            registration.replace("return v", "if v; return v; end"),
+            registration.replace("return v", "return nil"),
+            registration.replace("return v", "return nil; return v"),
+            registration.replace("return v", "unused = ->() { return v }"),
+            registration + "\n" + registration,
+        ):
+            with self.subTest(replacement=replacement):
+                path.write_text(source)
+                self.edit(
+                    "lib/actions.rb",
+                    'register("", "serve"',
+                    replacement + '\n    register("", "serve"',
+                )
+                self.assertEqual(self.missing(), [1])
+
+    def test_repeated_package_helper(self):
+        self.second_handler()
+        self.edit(
+            "lib/actions.rb",
+            'register("", "serve"',
+            """register("", "@helper1", ->(v) {
+      value, err = invoke("url", "QueryUnescape", v)
+      if err != nil
+        return v
+      end
+      return value
+      nil
+    })
+    """
+            + 'register("", "serve"',
+        )
+        first = 'invoke("", "@helper1", "blue")'
+        second = 'invoke("", "@helper1", "green")'
+        self.edit(
+            "lib/actions.rb",
+            'call(w, "WriteHeader", 204)',
+            f'call(w, "Write", {first}); call(w, "Write", {second})',
+        )
+        self.assertEqual(self.missing(), [])
+        path = self.app / "lib" / "actions.rb"
+        source = path.read_text()
+        for replacement in (
+            'invoke("", "@helper1")',
+            'invoke("", "@helper1", "green", "extra")',
+            'invoke("other", "@helper1", "green")',
+            'other.invoke("", "@helper1", "green")',
+            'invoke("", "@helper2", "green")',
+        ):
+            with self.subTest(replacement=replacement):
+                path.write_text(source)
+                self.edit("lib/actions.rb", second, replacement)
+                self.assertEqual(self.missing(), [1])
+
+    def test_shared_package_helper(self):
+        self.second_handler()
+        for status in (201, 204):
+            self.edit(
+                "lib/actions.rb",
+                f'call(w, "WriteHeader", {status})',
+                f'call(w, "WriteHeader", invoke("", "@helper4", {status}))',
+            )
+        self.assertEqual(self.missing(), [1, 2])
+        self.edit(
+            "lib/actions.rb",
+            'register("", "serve"',
+            'register("", "@helper4", ->(v) { return v; nil })\n    register("", "serve"',
+        )
+        self.assertEqual(self.missing(), [])
 
     def test_root_wildcard(self):
         self.routes[0]["path"] = "/*parts"

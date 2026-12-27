@@ -78,6 +78,9 @@ def register(commands):
     native.add_argument("--source", type=Path, required=True)
     native.add_argument("--shifter", type=Path, required=True)
     native.add_argument("--ruby", type=Path, help="required when reading Rails source")
+    native.add_argument(
+        "--package", help="Go entry package relative to a module supplied as --source"
+    )
     native.add_argument("--json", type=Path, required=True)
     native.set_defaults(handler=_native)
     for parser in (files, native):
@@ -142,6 +145,7 @@ def _native(args):
         args.shifter,
         source=args.source,
         ruby=args.ruby,
+        package=args.package,
         **_audit_options(args),
     )
     output(args.json, json.dumps(report, indent=2) + "\n")

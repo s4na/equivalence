@@ -1,0 +1,19 @@
+tests = ["test_shifter_module"]
+mutations = [
+    ['cli', 'cli_shifter', 'discard the entry package argument', 'package=args.package,', 'package=None,'],
+    ['replay', 'shifter_native', 'omit the package when reproducing the module', 'options.extend(["--package", package])', 'options.extend([])'],
+    ['replay', 'shifter_native', 'pass the entry directory without its helper packages', '["native", *options, target, inputs.source]', '["native", *options, target, entry]'],
+    ['audit', 'shifter_native', 'count registrations in the module root', 'audit(report, app, entry, evidence,', 'audit(report, app, inputs.source, evidence,'],
+    ['direction', 'shifter_native', 'pass a Go package when reading Rails', 'require(target == "to-rails",', 'require(True,'],
+    ['source', 'shifter_native', 'allow nested modules', 'not (entry / "go.mod").exists()', 'True'],
+    ['source', 'shifter_native', 'pass an option instead of a path', 'and not package.startswith("-")', 'and True'],
+    ['source', 'shifter_native', 'accept a vendored dependency as the entry', 'and part != "vendor"', 'and True'],
+    ['source', 'shifter_native', 'treat a generated application as the entry', '(entry / name).exists()', 'False'],
+    ['source', 'shifter_native', 'accept a missing directory', 'require(entry.is_dir(),', 'require(True,'],
+    ['router', 'shifter_native', 'ignore the module declaration', '    _check_module(source)', '    pass'],
+    ['router', 'shifter_native', 'allow a missing Go version', 'module and seen_version and not in_block', 'module and not in_block'],
+    ['router', 'shifter_native', 'accept duplicate Go versions', 'not seen_version and len(values)', 'len(values)'],
+    ['router', 'shifter_native', 'replay method patterns with the legacy mux', 'int(match[1]) >= 22', 'int(match[1]) >= 21'],
+    ['router', 'shifter_native', 'permit a runtime override of routing semantics', '"tool", "ignore"}', '"tool", "ignore", "godebug"}'],
+    ['router', 'shifter_native', 'parse quoted tokens as ordinary declarations', 'not any(quote in line for quote', 'not any(False for quote'],
+]

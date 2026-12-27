@@ -230,6 +230,34 @@ The same input limits below apply. Keep the generated code private. This
 check neither builds nor runs the server. It cannot establish whether every
 source route was found, which handler runs or how it behaves.
 
+### Include local Go helpers
+
+When using a Shifter version that supports `--package`, pass the Go
+module root as `--source` and use the same relative entry directory for
+both commands. Use `.` for a server at the module root. Try the same
+synthetic input with the tools and variables above.
+
+```sh
+out=$(mktemp -d)
+"$SHIFTER" native --package . to-rails "$source_dir" "$out/app"
+equiv reproduce-shifter-native --shifter "$SHIFTER" --package . \
+  --source "$source_dir" --root "$out/app" --json "$out/report.json"
+```
+
+Expect `reproduced 23 routes 3` with the current example. The source
+limits apply to the entire module. Only the entry package contributes
+registrations to the independent audit. Use a clean relative path such
+as `cmd/paint`. Keep it within one module and outside vendor directories.
+The check requires a single explicit Go version of 1.22 or later in a
+plain, unquoted `go.mod` of up to 1 MiB. It rejects `godebug` settings.
+It cannot verify a workspace, source directives or environment overrides.
+
+For direct calls to generated local helpers, `--audit-gaps` also checks for
+a unique definition, matching argument counts and an explicit return path.
+An absent or empty function leaves the calling handler unresolved. Variadic
+arguments, splats and complex control flow may also remain unresolved.
+Record the results separately to check the returned values.
+
 ## Check a schema without the server
 
 Use a trusted Shifter version with `schema to-sqlite`. From the Shifter

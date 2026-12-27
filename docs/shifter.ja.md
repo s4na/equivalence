@@ -211,6 +211,29 @@ equiv reproduce-shifter-native --shifter "$SHIFTER" \
 サーバーのビルドや実行はしません。元の経路をすべて検出したか、どの処理が呼ばれるか、
 処理の結果が一致するかは分かりません。
 
+### 同一モジュールの Go 関数も含める
+
+`--package` を使える版の Shifter で、`--source` にモジュールのルートを指定します。
+両方のコマンドに、サーバーがあるディレクトリの相対パスを渡します。
+ルート直下にある場合は `.` です。上のツールと変数で、同じ合成例を試せます。
+
+```sh
+out=$(mktemp -d)
+"$SHIFTER" native --package . to-rails "$source_dir" "$out/app"
+equiv reproduce-shifter-native --shifter "$SHIFTER" --package . \
+  --source "$source_dir" --root "$out/app" --json "$out/report.json"
+```
+
+この例の表示は `reproduced 23 routes 3` です。入力の上限はモジュール全体に適用します。
+経路の独立検査では、指定したパッケージの登録だけを数えます。
+`cmd/paint` のように相対パスを指定し、別のモジュールや vendor ディレクトリには入らないでください。
+1 MiB 以下の `go.mod` に引用符を使わず、Go 1.22 以降の版を一つ明示します。`godebug` の指定は拒否します。
+ワークスペース、ソース内の指示、環境変数による動作の変更は確認できません。
+
+`--audit-gaps` は生成した補助関数への直接呼び出しで、定義が一つあること、引数の数、値を返す経路も検査します。
+関数が欠けていたり、中身が空だったりすると、呼び出し元のハンドラーを未解決とします。
+可変長引数、引数展開、複雑な分岐も未解決になることがあります。戻り値の確認には実行記録を使います。
+
 ## サーバーと切り離してスキーマを検査する
 
 `schema to-sqlite` に対応した信頼できる Shifter を使います。上と同じ絶対パスを `SHIFTER` に設定し、
