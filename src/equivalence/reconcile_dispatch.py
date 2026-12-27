@@ -6,8 +6,8 @@ from . import go_boundaries, snapshots
 from .contracts import valid_request, valid_state
 from .flows import ALL_LAYERS
 from .model import Unsupported
+from .observation_json import observation_key
 from .rails_routes import resolve_route
-from .runtime import observation_key
 
 
 def _supported(record):

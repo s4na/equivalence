@@ -7,7 +7,7 @@ from queue import Empty, Queue
 from threading import Thread
 from time import monotonic
 
-from .runtime import read_json
+from .observation_json import read_json
 
 
 @contextmanager

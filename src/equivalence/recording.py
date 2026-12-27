@@ -7,8 +7,8 @@ from . import recording_plan
 from .delivery import receiver
 from .driver import driver
 from .fixtures import explore, plan_trials
+from .observation_json import read_json
 from .recording_target import Target as _Target
-from .runtime import read_json
 from .samples import Sample, observe, stable_record, with_sources
 from .state import MySQLSnapshot, fingerprint, mysql_reader
 

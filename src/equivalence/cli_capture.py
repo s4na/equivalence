@@ -9,9 +9,9 @@ from .artifacts import output
 from .cli_html import report_html
 from .follow import follow
 from .generate import generate
+from .observation_json import read_json
 from .parallel import run_cases
 from .recording import record_cases
-from .runtime import read_json
 
 
 def register_follow(commands):

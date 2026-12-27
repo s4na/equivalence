@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from .bindings import statement_bindings
 from .flow_fields import ALL_LAYERS, call_labels, changes
 from .model import require
-from .runtime import observation_key
+from .observation_json import observation_key
 from .sql import analyze
 from .state import delta, fingerprint, source_changes
 

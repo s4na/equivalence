@@ -3,8 +3,8 @@
 from sqlglot import exp
 
 from . import batches
+from .observation_json import observation_key
 from .publication import verdict
-from .runtime import observation_key
 from .sql import analyze, parse
 
 

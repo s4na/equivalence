@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from . import race_scope
 from .model import Unsupported
-from .runtime import read_json
+from .observation_json import read_json
 
 _LOCAL = "127.0.0.1"
 _TIMEOUT = 10

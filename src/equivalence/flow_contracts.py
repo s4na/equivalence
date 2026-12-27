@@ -5,7 +5,7 @@ from . import contracts as acceptance
 from .contract_result import aggregate
 from .flow_fields import changes, valid_digest
 from .flow_layers import complete
-from .runtime import observation_key
+from .observation_json import observation_key
 
 
 def publication(capture, target):

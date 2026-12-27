@@ -3,7 +3,7 @@
 from . import batches, snapshots
 from .contract_result import aggregate
 from .model import require
-from .runtime import observation_key
+from .observation_json import observation_key
 from .sql import analyze
 
 

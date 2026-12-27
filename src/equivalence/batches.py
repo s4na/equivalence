@@ -1,6 +1,6 @@
 """A standalone batch starts with one named job and has no HTTP envelope."""
 
-from .runtime import observation_key
+from .observation_json import observation_key
 
 PROFILE = "mysql+batch"
 

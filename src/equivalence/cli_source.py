@@ -5,10 +5,10 @@ from pathlib import Path
 
 from .artifacts import output
 from .inventory import inventory
+from .observation_json import read_json
 from .rails_audit import audit_rails, source_accuracy
 from .rails_report import source_html, source_report
 from .rails_surface import rails_surface
-from .runtime import read_json
 
 
 def register_inspection(commands):

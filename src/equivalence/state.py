@@ -6,7 +6,7 @@ import re
 import subprocess
 from binascii import unhexlify
 
-from .runtime import observation_key
+from .observation_json import observation_key
 
 # PRIMARY in KEY_COLUMN_USAGE distinguishes a real primary key from a unique
 # index that the server may report as PRI in COLUMNS.COLUMN_KEY.

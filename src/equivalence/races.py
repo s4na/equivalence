@@ -5,7 +5,7 @@ from itertools import permutations
 
 from . import race_scope, service_state
 from .batches import _net_state, descriptor
-from .runtime import observation_key
+from .observation_json import observation_key
 from .sql import analyze
 
 PROFILE = "mysql+races"
