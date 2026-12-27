@@ -70,6 +70,7 @@ class Trace(Relations):
             )
         self.path = route["controller"]
         action = route["action"]
+        self.action_template = self.path + "/" + action
         self.controller = self.index.controller(self.path, action)
         target = self.controller.methods.get(action)
         if target is None or action in self.controller.private:
@@ -91,8 +92,12 @@ class Trace(Relations):
         self.invoke(action, target, env, [], [])
         if self.implicit is not None:
             self.guards.extend(self.implicit)
-            render_view(self, self.path + "/" + action, env)
+            self.render_action(env)
         return self.summary(route)
+
+    def render_action(self, env):
+        """The routed action chooses the template, even when a helper renders it."""
+        render_view(self, self.action_template, _instance(env))
 
     def invoke(self, name, method, env, args, values, receiver=None):
         if method.id in self.stack or len(self.stack) >= 20:

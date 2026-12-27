@@ -184,6 +184,82 @@ class RequestBoundaries(unittest.TestCase):
                 self.assertTrue({"page", "setting"} <= set(row["guard_inputs"]))
             self.assertEqual(report["result"], "unknown")
 
+    def trace_action(self, render, view, *, extra=""):
+        return self.trace(
+            f"""
+              def index
+                @rows = Probe.where(group: params[:code]).order(:id)
+                deliver
+              end
+              private
+              def deliver
+                local = params[:other]
+                {render}
+              end
+              {extra}
+            """,
+            extra={
+                "app/views/probes/index.json.jbuilder": view,
+                "app/views/probes/_chip.json.jbuilder": """
+                    json.extract! chip, :id
+                    json.size chip.width
+                """,
+            },
+        )
+
+    def test_explicit_json_format_uses_the_routed_action(self):
+        for render, view in (
+            (
+                "render formats: [:json], layout: false",
+                'json.array! @rows, partial: "probes/chip", as: :chip',
+            ),
+            (
+                "render(layout: false, formats: :json)",
+                "json.array!(@rows) { |t| json.extract! t, :id; json.size t.width }",
+            ),
+        ):
+            with self.subTest(render=render):
+                report = self.trace_action(render, view)
+                self.assertEqual(report["result"], "traced", report["gaps"])
+                queries = report["queries"]
+                self.assertEqual([q["operation"] for q in queries], ["where", "order"])
+                fields = outputs(report)
+                self.assertEqual(set(fields), {"/*/id", "/*/size"})
+                for field, column in (("/*/id", "id"), ("/*/size", "width")):
+                    row = fields[field]
+                    self.assertEqual(row["queries"], [q["node"] for q in queries])
+                    self.assertEqual(row["inputs"], ["code"])
+                    path = [report["nodes"][n] for n in row["paths"]["code"]]
+                    self.assertIn(
+                        column, [n["label"] for n in path if n["kind"] == "attribute"]
+                    )
+
+    def test_view_cannot_see_a_controller_local(self):
+        report = self.trace_action(
+            "render formats: [:json], layout: false", "json.x local"
+        )
+        self.assertEqual(report["result"], "unknown")
+        self.assertEqual(report["outputs"][0]["inputs"], [])
+
+    def test_unsupported_render_does_not_guess_the_action(self):
+        literal = "render formats: [:json], layout: false"
+        for render, extra in (
+            ("render :index, formats: [:html], layout: false", ""),
+            ("render formats: [:html], layout: false", ""),
+            ("render formats: [:json, :html], layout: false", ""),
+            ("render formats: params[:format], layout: false", ""),
+            ("render formats: [:json], layout: pick", ""),
+            (literal + ", variants: :compact", ""),
+            (literal + ", **opts", ""),
+            (literal + ", formats: [:json]", ""),
+            (literal + " do; end", ""),
+            (literal, "def render(**opts); end"),
+        ):
+            with self.subTest(render=render, extra=extra):
+                report = self.trace_action(render, "json.x @rows.count", extra=extra)
+                self.assertEqual(report["result"], "unknown")
+                self.assertEqual(report["outputs"], [])
+
     def test_inline_partial_requires_an_alias(self):
         report = self.trace(
             "def index; @rows = Probe.all; end",
