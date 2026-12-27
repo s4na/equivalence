@@ -1,4 +1,6 @@
 tests = [
+    "test_shifter_rails_delivery.RailsDelivery.test_package_helper_return_paths",
+    "test_shifter_rails_delivery.RailsDelivery.test_nested_package_helpers",
     "test_shifter_rails_delivery.RailsDelivery.test_missing_package_helper",
     "test_shifter_rails_delivery.RailsDelivery.test_repeated_package_helper",
     "test_shifter_rails_delivery.RailsDelivery.test_shared_package_helper",
@@ -25,6 +27,10 @@ tests = [
     "test_shifter_rails_delivery.RailsDelivery.test_redirect_runtime",
 ]
 mutations = [
+    ['helper', 'shifter_rails_helpers', 'accept a bare return on one branch', 'if False in branches:', 'if False:'],
+    ['helper', 'shifter_rails_helpers', 'stop after just one branch returns', 'if all(branches):', 'if any(branches):'],
+    ['helper', 'shifter_rails_helpers', 'skip transitive references', 'self._references(self.functions[name])', 'iter(())'],
+    ['helper', 'shifter_rails_helpers', 'trust a cycle or a previously failed check', 'require(self.linked[name],', 'require(True,'],
     ['helper', 'shifter_rails_helpers', 'ignore the missing helper name', 'self.arity.get(name) == len(args) - 2', 'True'],
     ['helper', 'shifter_rails_helpers', 'accept the wrong argument count', 'self.arity.get(name) == len(args) - 2', 'self.arity.get(name) is not None'],
     ['helper', 'shifter_rails_helpers', 'use a helper from another package', 'and literal(args[0]) == ""', 'and True'],
