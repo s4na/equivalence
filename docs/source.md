@@ -192,7 +192,8 @@ or through an `ApplicationRecord` declaring only `primary_abstract_class`.
 The table name must be the underscored model name plus `s`. The reader
 recognizes a single `create_table` with a default ID, literal scalar columns
 and optional timestamps. It follows direct `find`, `find_by`, `find_by!`,
-`create!`, `all`, `where` and `order` calls. It skips projections, custom
+`create!`, `all`, `where` and `order` calls. Only `all` and `create!`
+can supply fields without arguments. It skips projections, custom
 models and unsupported table declarations. The schema may be stale and
 runtime settings may change the JSON, so these candidates keep the same gap.
 

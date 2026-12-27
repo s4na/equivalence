@@ -126,6 +126,12 @@ class ImplicitFields(unittest.TestCase):
                     set(self.trace("def index; render json: Probe.all; end")), {""}
                 )
 
+    def test_a_missing_lookup_argument_cannot_produce_record_fields(self):
+        for method in ("find", "find_by", "find_by!", "where", "order"):
+            with self.subTest(method=method):
+                rows = self.trace(f"def index; render json: Probe.{method}; end")
+                self.assertEqual(set(rows), {""})
+
     def test_custom_models_and_render_options_do_not_expand(self):
         for expression in (
             "Probe.select(:unit).first",

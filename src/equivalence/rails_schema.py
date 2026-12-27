@@ -35,7 +35,11 @@ def schema_columns(ctx, value):
     if method == "create!":
         if any(key.isdigit() for key in query["arguments"]):
             return {}
-    elif method not in ("find", "find_by", "find_by!", "order", "all", "where"):
+    elif method != "all" and (
+        method not in ("find", "find_by", "find_by!", "order", "where")
+        or not query["arguments"]
+    ):
+        # An argumentless where returns a WhereChain.
         return {}
     return _declarations(ctx, query["model"])
 
