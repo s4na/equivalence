@@ -8,7 +8,12 @@ from tree_sitter import Node
 from .discovery import field
 from .rails_builders import build_record
 from .rails_callbacks import validate
-from .rails_collections import array_call, collection_call, unresolved_container
+from .rails_collections import (
+    array_call,
+    block_call,
+    collection_call,
+    unresolved_container,
+)
 from .rails_params import name_of
 from .rails_presenters import reflected_name, route_arguments
 from .rails_search import search_operation
@@ -65,7 +70,7 @@ def dispatch(ctx, env, call):
         ctx.gap("unresolved record attribute lookup", node)
         return ctx.emit("unknown", name, node, [source, *values])
     if block:
-        return ctx.block(node, env, name, source, values, block)
+        return block_call(ctx, env, call)
     search = search_operation(ctx, node, name, source, args, values)
     if search is not None:
         return search

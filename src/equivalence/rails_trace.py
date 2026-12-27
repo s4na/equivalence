@@ -345,23 +345,6 @@ class Trace(Relations):
                 return record_identity(self, source, info, key, node, env)
         return self.property(source, key, node)
 
-    def iteration_source(self, source, node):
-        """Resolve a retained relation when it is consumed, before the block runs."""
-        origin = self.origins.get(source, source)
-        if origin in self.collections:
-            return self.refresh_collection(source, origin, node)
-        return source
-
-    def collection_item(self, value, node):
-        if value in self.many:
-            item = self.emit("binding", "element", node, [value])
-            self.many.discard(item)
-            return item
-        if value not in self.elements:
-            return value
-        guards = self.nodes[value].get("guards", ())
-        return self.emit("binding", "element", node, [*self.elements[value], *guards])
-
     def collection_guard(self, source, node):
         # The source determines multiplicity even for a constant block.
         # For a known array only its guards affect the number of items.
@@ -372,66 +355,30 @@ class Trace(Relations):
         )
         return self.emit("guard", "iteration", node, controls)
 
-    def block(self, node, env, name, source, values, block):
-        if source in self.fields and name != "tap":
-            # A hash yields pairs, not records. Unknown destructuring must
-            # not expand the whole hash under every block parameter.
-            self.gap("unsupported hash block: " + name, block)
-            return self.emit("unknown", name, node, [source, *values])
-        local = env.copy()
-        params = _block_args(block)
-        if name != "tap" and source in self.elements and not self.elements[source]:
-            if name in ("inject", "reduce"):
-                return values[0] if values else self.emit("literal", "nil", node)
-            return source
-        if name in (
-            "map",
-            "sort_by",
-            "group_by",
-            "filter",
-            "collect",
-            "each",
-            "select",
-            "reject",
-            "reduce",
-            "inject",
-            "tap",
-        ):
-            if name != "tap":
-                source = self.iteration_source(source, block)
-            for i, param in enumerate(params):
-                parent = (
-                    values[0]
-                    if i == 0 and name in ("inject", "reduce") and values
-                    else source
-                    if name == "tap"
-                    else self.collection_item(source, param)
-                )
-                local[text(param)] = self.emit("binding", text(param), param, [parent])
-        else:
-            self.gap("block result assumed: " + name, node)
+    def evaluate_block(self, block, env, local, source, *, tap):
+        """Join the possible exits and captured state of one block invocation."""
         before = self.writes.copy()
         previous = self.implicit
         depth = len(self.guards)
         try:
             value = self.expr(_body(block), local)
         except _EndPath:
-            if name == "tap":
+            if tap:
                 raise
             self.gap("conditional return from an iteration", block)
             self.writes = before
             self.implicit = previous
             del self.guards[depth:]
-            return source
-        shadowed = {text(param) for param in params}
+            return False, None
+        shadowed = {text(param) for param in _block_args(block)}
         captured = {
             key: value_id
             for key, value_id in local.items()
             if key not in shadowed and (key in env or key.startswith("@"))
         }
-        if name == "tap":
+        if tap:
             env.update(captured)
-            return source
+            return True, value
         # A collection can be empty. Join changes to pre-existing bindings
         # and records with the state before any iteration.
         del self.guards[depth:]
@@ -443,32 +390,7 @@ class Trace(Relations):
             if previous != self.implicit:
                 self.gap("conditional response from an iteration", block)
                 self.implicit = previous
-        if name in ("sort_by", "reject", "select", "filter"):
-            # These blocks select or order existing rows. Their return value
-            # controls membership or position, not the attributes of each row.
-            guard = self.emit("guard", name, block, [value])
-            result = self.emit("wrapper", name, node, [source, guard])
-            # Enumerable returns an array here. A later iteration over this
-            # snapshot must not pick up writes to the original association.
-            if self.origins.get(result) in self.collections:
-                self.origins.pop(result)
-            return result
-        if name == "each":
-            return source
-        if name in ("map", "collect"):
-            guard = self.collection_guard(source, block)
-            return self.emit("wrapper", name, node, [value, guard])
-        if name == "group_by":
-            self.gap("dynamic grouped JSON keys", block)
-            guard = self.emit("guard", name, block, [value])
-            return self.emit("transform", name, node, [source, guard])
-        if name in ("inject", "reduce"):
-            # With no block invocation Ruby returns the seed, or the sole
-            # element for an unseeded reduction of a one-element collection.
-            initial = values[0] if values else self.collection_item(source, node)
-            guard = self.emit("guard", name, block, [source])
-            return self.emit("wrapper", name, node, [initial, value, guard])
-        return self.emit("wrapper", name, node, [value])
+        return True, value
 
 
 def trace_rails(root, endpoint, *, wrappers=(), assigns=None):

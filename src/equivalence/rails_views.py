@@ -4,6 +4,7 @@ import re
 
 from .discovery import children, field, literal, text
 from .model import Unsupported, require
+from .rails_collections import collection_item, iteration_source
 from .rails_index import literal_names
 from .rails_params import name_of, options
 
@@ -140,7 +141,7 @@ class _View:
 
         if method == "array!" and len(args) == 1 and not options and not block:
             # Known arrays carry their own dimensions into serialization.
-            value = self.ctx.iteration_source(self.ctx.expr(args[0], env), node)
+            value = iteration_source(self.ctx, self.ctx.expr(args[0], env), node)
             if value not in self.ctx.elements:
                 prefix += "/*"
             _serialize(self.ctx, value, node, prefix)
@@ -162,7 +163,7 @@ class _View:
             return
         value = self.ctx.expr(args[0], env) if args else None
         if collection:
-            value = self.ctx.iteration_source(value, node)
+            value = iteration_source(self.ctx, value, node)
         if block:
             local = env.copy()
             params = children(field(block, "parameters"))
@@ -171,7 +172,7 @@ class _View:
                     self.ctx.gap("unsupported JSON collection binding", node)
                     return
                 self.ctx.guards.append(self.ctx.collection_guard(value, node))
-                value = self.ctx.collection_item(value, node)
+                value = collection_item(self.ctx, value, node)
                 self.bind(local, text(params[0]), value, params[0])
             self.visit(field(block, "body"), local, prefix)
             if args:
@@ -179,7 +180,7 @@ class _View:
         elif len(args) > 1:
             if collection:
                 self.ctx.guards.append(self.ctx.collection_guard(value, node))
-                value = self.ctx.collection_item(value, node)
+                value = collection_item(self.ctx, value, node)
             # Supports json.(row, :a, :b), extract!, and array! with keys.
             for arg in args[1:]:
                 key = name_of(arg)
@@ -259,9 +260,9 @@ class _View:
                 collection = True
                 prefix += "/*"
             if collection and arg is source:
-                value = self.ctx.iteration_source(value, arg)
+                value = iteration_source(self.ctx, value, arg)
                 guard = self.ctx.collection_guard(value, arg)
-                value = self.ctx.collection_item(value, arg)
+                value = collection_item(self.ctx, value, arg)
             self.bind(local, key, value, arg)
         if guard is not None:
             self.ctx.guards.append(guard)

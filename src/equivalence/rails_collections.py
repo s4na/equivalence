@@ -2,7 +2,7 @@
 
 import re
 
-from .discovery import text
+from .discovery import children, field, text
 
 _COLLECTION_READERS = {
     "size",
@@ -32,7 +32,7 @@ def collection_call(ctx, env, call):
         if not args and not call.block and name in _COLLECTION_READERS:
             # These consumers can use an already loaded association.
             # Reflect candidate changes without inventing a SQL call.
-            current = ctx.iteration_source(source, node)
+            current = iteration_source(ctx, source, node)
             return ctx.emit("transform", name, node, [current])
     if (
         source in ctx.many
@@ -40,9 +40,9 @@ def collection_call(ctx, env, call):
         and not args
         and not call.block
     ):
-        relation = ctx.iteration_source(source, node)
+        relation = iteration_source(ctx, source, node)
         result = ctx.emit("transform", name, node, [relation])
-        ctx.elements[result] = (ctx.collection_item(relation, node),)
+        ctx.elements[result] = (collection_item(ctx, relation, node),)
         return result
     if source is not None and ctx.nodes[source]["kind"] == "proxy" and name == "owner":
         proxy = ctx.nodes[source]["parents"][0]
@@ -117,3 +117,94 @@ def _array_lookup(ctx, source, node, name, args, values):
             return ctx.emit("literal", "nil", node)
     ctx.gap("unresolved collection index", node)
     return ctx.emit("unknown", name, node, [source, *values])
+
+
+def iteration_source(ctx, source, node):
+    """Resolve a retained relation when it is consumed, before the block runs."""
+    origin = ctx.origins.get(source, source)
+    if origin in ctx.collections:
+        return ctx.refresh_collection(source, origin, node)
+    return source
+
+
+def collection_item(ctx, value, node):
+    if value in ctx.many:
+        item = ctx.emit("binding", "element", node, [value])
+        ctx.many.discard(item)
+        return item
+    if value not in ctx.elements:
+        return value
+    guards = ctx.nodes[value].get("guards", ())
+    return ctx.emit("binding", "element", node, [*ctx.elements[value], *guards])
+
+
+def block_call(ctx, env, call):
+    """Bind element parameters and project the result of a collection block."""
+    node, name, source, _, values = call
+    block = call.block
+    if source in ctx.fields and name != "tap":
+        # A hash yields pairs, not records. Unknown destructuring must
+        # not expand the whole hash under every block parameter.
+        ctx.gap("unsupported hash block: " + name, block)
+        return ctx.emit("unknown", name, node, [source, *values])
+    local = env.copy()
+    params = children(field(block, "parameters"))
+    if name != "tap" and source in ctx.elements and not ctx.elements[source]:
+        if name in ("inject", "reduce"):
+            return values[0] if values else ctx.emit("literal", "nil", node)
+        return source
+    if name in (
+        "map",
+        "sort_by",
+        "group_by",
+        "filter",
+        "collect",
+        "each",
+        "select",
+        "reject",
+        "reduce",
+        "inject",
+        "tap",
+    ):
+        if name != "tap":
+            source = iteration_source(ctx, source, block)
+        for i, param in enumerate(params):
+            parent = (
+                values[0]
+                if i == 0 and name in ("inject", "reduce") and values
+                else source
+                if name == "tap"
+                else collection_item(ctx, source, param)
+            )
+            local[text(param)] = ctx.emit("binding", text(param), param, [parent])
+    else:
+        ctx.gap("block result assumed: " + name, node)
+    completed, value = ctx.evaluate_block(block, env, local, source, tap=name == "tap")
+    if not completed or name == "tap":
+        return source
+    if name in ("sort_by", "reject", "select", "filter"):
+        # These blocks select or order existing rows. Their return value
+        # controls membership or position, not the attributes of each row.
+        guard = ctx.emit("guard", name, block, [value])
+        result = ctx.emit("wrapper", name, node, [source, guard])
+        # Enumerable returns an array here. A later iteration over this
+        # snapshot must not pick up writes to the original association.
+        if ctx.origins.get(result) in ctx.collections:
+            ctx.origins.pop(result)
+        return result
+    if name == "each":
+        return source
+    if name in ("map", "collect"):
+        guard = ctx.collection_guard(source, block)
+        return ctx.emit("wrapper", name, node, [value, guard])
+    if name == "group_by":
+        ctx.gap("dynamic grouped JSON keys", block)
+        guard = ctx.emit("guard", name, block, [value])
+        return ctx.emit("transform", name, node, [source, guard])
+    if name in ("inject", "reduce"):
+        # With no block invocation Ruby returns the seed, or the sole
+        # element for an unseeded reduction of a one-element collection.
+        initial = values[0] if values else collection_item(ctx, source, node)
+        guard = ctx.emit("guard", name, block, [source])
+        return ctx.emit("wrapper", name, node, [initial, value, guard])
+    return ctx.emit("wrapper", name, node, [value])
