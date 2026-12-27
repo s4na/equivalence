@@ -9,6 +9,7 @@ from .discovery import discover
 from .link import verify_rails as inspect_bindings
 from .lower import Lower
 from .model import Unsupported, require
+from .proof import compare_exits, different_terms
 from .route_keys import parse_endpoint
 
 
@@ -30,48 +31,12 @@ def domain(graphs):
 def different(a, b):
     if a.status != b.status or a.fields.keys() != b.fields.keys():
         return z3.BoolVal(True)
-    terms = []
-    for name, v in a.fields.items():
-        other = b.fields[name]
-        if v.value.sort() != other.value.sort():
-            return z3.BoolVal(True)
-        terms.append(v.value != other.value)
-    return z3.Or(*terms)
+    return z3.Or(*[different_terms(v, b.fields[name]) for name, v in a.fields.items()])
 
 
 def prove(graphs, ranges):
-    solver = z3.Solver()
-    solver.set(timeout=2500)
-    for name, bounds in ranges.items():
-        if bounds:
-            if bounds[0] > bounds[1]:
-                return {"result": "unknown", "reason": "empty shared domain"}
-            solver.add(z3.Int(name) >= bounds[0], z3.Int(name) <= bounds[1])
     left, right = graphs
-    for graph in graphs:
-        # An absent exit would otherwise drop that input from the product.
-        complete = z3.Or(*(guard for guard, _ in graph.exits))
-        if solver.check(z3.Not(complete)) != z3.unsat:
-            return {"result": "unknown", "reason": "unverified response coverage"}
-    solver.add(
-        z3.Or(
-            *[
-                z3.And(a, b, different(x, y))
-                for a, x in left.exits
-                for b, y in right.exits
-            ]
-        )
-    )
-    answer = solver.check()
-    if answer == z3.unsat:
-        return {"result": "equivalent"}
-    if answer != z3.sat:
-        return {"result": "unknown", "reason": "solver inconclusive"}
-    model = solver.model()
-    witness = {
-        k: model.eval(z3.Int(k), model_completion=True).as_long() for k in ranges
-    }
-    return {"result": "different", "witness": witness}
+    return compare_exits(left.exits, right.exits, ranges, different)
 
 
 def expression_nodes(roots):
