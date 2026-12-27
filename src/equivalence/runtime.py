@@ -1,13 +1,26 @@
 """Opt-in local GET replay and offline comparison of application observations."""
 
-import json
-from decimal import Decimal, InvalidOperation
 from http.client import HTTPConnection, HTTPException
 from urllib.parse import urlencode
 
 from .model import Unsupported, require
+from .observation_json import load_observations, observation_key, read_json
 from .route_keys import route_key
 from .trace_requirements import TRACE_LAYERS, TraceRequirements
+
+__all__ = [
+    "TRACE_LAYERS",
+    "TraceRequirements",
+    "load_observations",
+    "observation_key",
+    "observations",
+    "pixels",
+    "read_json",
+    "replay",
+    "request",
+    "url_for",
+    "verdict",
+]
 
 
 def url_for(label, inputs):
@@ -63,51 +76,6 @@ def replay(report, ports):
             except (OSError, HTTPException, Unsupported, UnicodeError):
                 cases.append({"http": "unknown"})
         row["http"] = cases or [{"http": "unknown"}]
-
-
-def load_observations(source):
-    def unique(pairs):
-        obj = dict(pairs)
-        require(len(obj) == len(pairs), "duplicate observation key")
-        return obj
-
-    def number(token):
-        try:
-            result = Decimal(token)
-        except InvalidOperation as exc:
-            raise Unsupported("invalid observation number") from exc
-        require(result.is_finite(), "non-finite observation")
-        return result
-
-    return json.loads(
-        source, parse_float=number, parse_constant=number, object_pairs_hook=unique
-    )
-
-
-def observation_key(value):
-    """Preserve JSON types while comparing decimals without binary rounding."""
-    if isinstance(value, dict):
-        return (
-            "object",
-            tuple((k, observation_key(v)) for k, v in sorted(value.items())),
-        )
-    if isinstance(value, (list, tuple)):
-        return ("array", tuple(observation_key(v) for v in value))
-    if isinstance(value, (float, Decimal)):
-        number = Decimal(str(value))
-        require(number.is_finite(), "non-finite observation")
-        return ("decimal", number)
-    return ("scalar", json.dumps(value, allow_nan=False))
-
-
-def read_json(data):
-    # JSON serialization must preserve the input, including numeric precision.
-    parsed = json.loads(data)
-    require(
-        observation_key(load_observations(data)) == observation_key(parsed),
-        "inexact JSON number",
-    )
-    return parsed
 
 
 def observations(left, right, *, required=(), requirements=None, fields=()):
