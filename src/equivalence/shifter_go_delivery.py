@@ -272,18 +272,18 @@ def _action(binding, route, parents, methods):
         and _paths(binding, route),
         "mismatched action",
     )
-    visited, selected = set(), None
+    lineage, selected = [], None
     while owner not in {_API, _BASE}:
-        require(owner not in visited and len(visited) < 128, "invalid ancestry")
-        visited.add(owner)
+        require(owner not in lineage and len(lineage) < 128, "invalid ancestry")
+        lineage.append(owner)
         if selected is None:
             selected = methods.get((owner, action))
         owner = parents[owner]
     require(selected and selected[1] == "true", "missing public action")
-    return selected[0], owner
+    return selected[0], owner, tuple(lineage)
 
 
-def _direct_reply(statement, responses):
+def _direct_reply(statement, responses, delegate, depth):
     # The emitter puts a response call directly in a return or assignment.
     if statement.type == "return_statement":
         expressions = children(only(children(statement)))
@@ -295,34 +295,68 @@ def _direct_reply(statement, responses):
     if call.type != "call_expression" or text(field(call, "function")) != "c.invoke":
         return False
     args = children(field(call, "arguments"))
+    if len(args) != 3 or args[2].type != "nil":
+        return False
+    action = literal(args[0])
+    if args[1].type == "nil" and statement.type == "return_statement":
+        return delegate(action, depth + 1)
     return (
-        len(args) == 3
-        and literal(args[0]) in responses
+        action in responses
         and text(field(args[1], "type")) == "[]any"
         and len(children(field(args[1], "body"))) == 1
-        and args[2].type == "nil"
     )
 
 
-def _responds(body, responses, depth=0):
+def _responds(body, responses, delegate, depth):
     # A render in an unused closure, dead code or one arm is insufficient.
     require(depth < 128, "nested response")
     for node in body:
         if node.type == "if_statement":
             branches = [
-                _responds(statements(field(node, arm)), responses, depth + 1)
+                _responds(statements(field(node, arm)), responses, delegate, depth + 1)
                 for arm in ("consequence", "alternative")
             ]
             if False in branches:
                 return False
             if all(branches):
                 return True
-        elif _direct_reply(node, responses):
+        elif _direct_reply(node, responses, delegate, depth):
             return True
         elif node.type == "return_statement":
             return False
     # A branch without a return can continue after the conditional.
     return None
+
+
+def _resolver(functions, methods, responses):
+    # An inherited action still invokes helpers on the original receiver.
+    replies, active = {}, set()
+
+    def resolve(lineage, name, depth=0):
+        key = (lineage, name)
+        require(key not in active and depth < 128, "cyclic or deep delegation")
+        if key in replies:
+            return replies[key]
+
+        def delegate(action, nested):
+            # c.invoke is an implicit send, so the selected helper may be private.
+            for owner in lineage:
+                if (owner, action) in methods:
+                    return resolve(lineage, methods[owner, action][0], nested)
+            return False
+
+        fn = functions["", name]
+        require(_signature(fn, "(c*frame,args[]any)", "any"), "wrong action signature")
+        body = function_body(fn)
+        require(body, "empty function")
+        active.add(key)
+        try:
+            replies[key] = _responds(body, responses, delegate, depth)
+            return replies[key]
+        finally:
+            active.remove(key)
+
+    return resolve
 
 
 def missing_go_handlers(app: Path, routes: list[dict]) -> list[int]:
@@ -335,7 +369,7 @@ def missing_go_handlers(app: Path, routes: list[dict]) -> list[int]:
     except _UNREADABLE:
         return list(range(1, len(routes) + 1))
     views = _views(app) if html else set()
-    replies = {}
+    resolve = _resolver(functions, methods, responses)
     missing = []
     for position, route in enumerate(routes, 1):
         try:
@@ -345,20 +379,11 @@ def missing_go_handlers(app: Path, routes: list[dict]) -> list[int]:
                 if rack and _rack(binding, verb):
                     continue
             else:
-                name, base = _action(binding, route, parents, methods)
+                name, base, lineage = _action(binding, route, parents, methods)
                 if base == _BASE and verb not in {"GET", "HEAD"}:
                     missing.append(position)
                     continue
-                if name not in replies:
-                    fn = functions["", name]
-                    require(
-                        _signature(fn, "(c*frame,args[]any)", "any"),
-                        "wrong action signature",
-                    )
-                    body = function_body(fn)
-                    require(body, "empty function")
-                    replies[name] = _responds(body, responses)
-                if replies[name] or (base == _BASE and target in views):
+                if resolve(lineage, name) or (base == _BASE and target in views):
                     continue
         except _UNREADABLE:
             pass

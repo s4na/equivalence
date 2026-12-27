@@ -134,6 +134,29 @@ class GoDelivery(unittest.TestCase):
         )
         self.assertEqual(self.gaps(), [1])
 
+    def test_delegated_reply(self):
+        reply = 'return c.invoke("head", []any{204}, nil)'
+        call = 'return c.invoke("finish", nil, nil)'
+        registered = (
+            'v.method("PrintsController", "finish", false, false, nativeMethod2)'
+        )
+        delegated = _ACTIONS.replace(reply, f"if !ok {{ {reply} }}; {call}").replace(
+            "func install(v *vm) {", "func install(v *vm) {\n " + registered
+        )
+        helper = "func nativeMethod2(c *frame, args []any) any { " + reply + " }"
+        self.actions.write_text(delegated + helper)
+        self.assertEqual(self.gaps(), [])
+        for broken in [
+            delegated,
+            delegated + helper.replace(reply, call),
+            delegated + helper.replace(reply, 'return c.invoke("index", nil, nil)'),
+            delegated + helper.replace(reply, "return nil"),
+            delegated.replace(registered, "") + helper,
+        ]:
+            with self.subTest(change=broken[-60:]):
+                self.actions.write_text(broken)
+                self.assertEqual(self.gaps(), [1])
+
     def test_uninstalled_program(self):
         self.dispatch.write_text(_DISPATCH.replace("install(v)", "// install(v)"))
         self.assertEqual(self.gaps(), [1, 2, 3])
