@@ -5,32 +5,14 @@ from typing import NamedTuple
 
 from .discovery import children, field, text
 from .model import Unsupported, require
-from .rails_builders import build_record
-from .rails_callbacks import validate
+from .rails_calls import Call, dispatch
+from .rails_collections import append_items
 from .rails_index import Index
 from .rails_params import name_of, parameters
-from .rails_presenters import (
-    record_identity,
-    reflected_name,
-    reflection,
-    route_arguments,
-)
+from .rails_presenters import record_identity, reflection
 from .rails_queries import Relations
 from .rails_routes import resolve_route
-from .rails_search import search_operation
 from .rails_views import render_view, response
-
-_COLLECTION_READERS = {
-    "size",
-    "length",
-    "empty?",
-    "any?",
-    "none?",
-    "one?",
-    "many?",
-    "blank?",
-    "present?",
-}
 
 
 def _args(node):
@@ -74,17 +56,6 @@ class Trace(Relations):
         # control whether Rails reaches the implicit view.
         self.implicit = ()
         self.steps = 0
-
-    def geared_pagination(self):
-        """Check for the library without loading Bundler or evaluating a Gemfile."""
-        lock = self.root / "Gemfile.lock"
-        if lock.is_symlink() or not lock.is_file():
-            return False
-        with lock.open("rb") as stream:
-            data = stream.read(1024 * 1024)
-        return bool(
-            re.search(rb"(?m)^    geared_pagination \([0-9][^\r\n)]*\)\r?$", data)
-        )
 
     def constant(self, path):
         if "::" in path:
@@ -383,7 +354,7 @@ class Trace(Relations):
                 source = self.expr(field(node, "left"), env)
                 item = self.expr(field(node, "right"), env)
                 if source in self.elements:
-                    return self.append_items(node, source, [item])
+                    return append_items(self, node, source, [item])
                 self.gap("possible mutation with <<", node)
                 return self.emit("transform", op, node, [source, item])
             operands = [
@@ -537,274 +508,13 @@ class Trace(Relations):
                 return record_identity(self, source, info, key, node, env)
         return self.property(source, key, node)
 
-    def record_presence(self, source, info, node):
-        # Active Support returns the same object when present. A wrapper
-        # shares its column writes even if the alias predates the update.
-        if any(
-            name in info.methods or name in info.delegates
-            for name in ("present?", "blank?", "empty?")
-        ):
-            self.gap("custom record presence check", node)
-        return self.emit("wrapper", "presence", node, [source])
-
-    def append_items(self, node, source, items):
-        # Keep candidate JSON fields on aliases of the same literal array.
-        # General mutations can depend on control flow and are not replayed.
-        self.gap("mutable array contents are approximate", node)
-        array = self.elements[source]
-        if isinstance(array, list) and not self.guards:
-            for item in items:
-                if self.elements.get(item) is not array:
-                    array.append(item)
-        return source
-
-    def array_lookup(self, source, node, name, args, values):
-        items = self.elements[source]
-        guards = self.nodes[source].get("guards", ())
-        token = text(args[0]) if len(args) == 1 else ""
-        if name in ("first", "last") and not args:
-            token = "0" if name == "first" else "-1"
-        if (
-            isinstance(items, list)
-            and not guards
-            and re.fullmatch(r"-?(0|[1-9][0-9]{0,15})", token)
-        ):
-            index = int(token)
-            if -len(items) <= index < len(items):
-                return self.emit("return", name, node, [items[index]])
-            if name != "fetch":
-                return self.emit("literal", "nil", node)
-        self.gap("unresolved collection index", node)
-        return self.emit("unknown", name, node, [source, *values])
-
     def call(self, node, env, name, source, args):
-        block = field(node, "block")
         if source is not None:
             result = parameters(self, node, name, source, args, env)
             if result is not None:
                 return result
         values = [self.expr(a, env) for a in args]
-        info = self.index.model(self.types[source]) if source in self.types else None
-        origin = self.origins.get(source, source)
-        if origin in self.collections:
-            owner, relation = self.collections[origin]
-            owner_info = self.index.model(self.types[owner])
-            extension = owner_info.extensions[relation].get(name)
-            if extension is not None:
-                return self.invoke(name, extension, env, args, values, source)
-            if name == "proxy_association" and not args:
-                return self.emit("proxy", name, node, [origin])
-            if not args and not block and name in _COLLECTION_READERS:
-                # These consumers can use an already loaded association.
-                # Reflect candidate changes without inventing a SQL call.
-                current = self.iteration_source(source, node)
-                return self.emit("transform", name, node, [current])
-        if (
-            source in self.many
-            and name in ("to_a", "to_ary", "records")
-            and not args
-            and not block
-        ):
-            relation = self.iteration_source(source, node)
-            result = self.emit("transform", name, node, [relation])
-            self.elements[result] = (self.collection_item(relation, node),)
-            return result
-        if (
-            source is not None
-            and self.nodes[source]["kind"] == "proxy"
-            and name == "owner"
-        ):
-            proxy = self.nodes[source]["parents"][0]
-            owner, _ = self.collections[proxy]
-            value = self.emit("return", name, node, [owner])
-            self.owner_references[value] = proxy
-            return value
-        if info and self.record_receiver(source):
-            if name in info.methods:
-                return self.invoke(name, info.methods[name], env, args, values, source)
-            if not args and not block:
-                if name in info.delegates or name in ("to_key", "to_param"):
-                    return self.read_attribute(source, name, node, env)
-                if name == "presence":
-                    return self.record_presence(source, info, node)
-        if info and name == "public_send" and len(values) == 1 and not block:
-            reader = reflected_name(self, values[0])
-            if reader in info.reflections and reader not in info.private:
-                return self.read_attribute(source, reader, node, env)
-        if source in self.elements and name in ("push", "append", "<<"):
-            return self.append_items(node, source, values)
-        if source in self.elements and name == "sort" and not args and not block:
-            result = self.emit("wrapper", name, node, [source])
-            self.elements[result] = tuple(self.elements[source])
-            return result
-        if source in self.elements and name in (
-            "[]",
-            "fetch",
-            "at",
-            "dig",
-            "first",
-            "last",
-        ):
-            return self.array_lookup(source, node, name, args, values)
-        if source in self.types and name in (
-            "[]",
-            "read_attribute",
-            "_read_attribute",
-            "read_attribute_before_type_cast",
-            "read_attribute_for_database",
-        ):
-            key = name_of(args[0]) if len(args) == 1 else None
-            if key is not None and self.record_receiver(source):
-                return self.property(source, key, node)
-            self.gap("unresolved record attribute lookup", node)
-            return self.emit("unknown", name, node, [source, *values])
-        if block:
-            return self.block(node, env, name, source, values, block)
-        search = search_operation(self, node, name, source, args, values)
-        if search is not None:
-            return search
-        if source in self.fields or source in self.elements:
-            # Calls on containers may mutate every alias. Only replay a
-            # definite clear of a literal container, never a conditional one.
-            self.gap("unresolved container operation: " + name, node)
-            if name == "clear" and not args and not self.guards:
-                items = self.fields.get(source, self.elements.get(source))
-                if isinstance(items, (dict, list)):
-                    items.clear()
-                    self.literal_keys.get(source, {}).clear()
-                    return source
-            return self.emit("unknown", name, node, [source, *values])
-        if field(node, "receiver") is None and source is None:
-            # The library stores the relation behind @page.records. Like an
-            # explicit assignment, this cannot establish which rows were paged.
-            if (
-                name == "set_page_and_extract_portion_from"
-                and name not in self.assigns
-                and self.controller
-                and name not in self.controller.methods
-                and args
-                and args[0].type != "pair"
-                and all(
-                    a.type == "pair"
-                    and name_of(field(a, "key")) in ("per_page", "ordered_by")
-                    for a in args[1:]
-                )
-                and self.geared_pagination()
-            ):
-                key = self.inferred_assignments[name] = "@page"
-                # Page selection controls membership, not column values.
-                if "current_page_param" not in self.controller.methods:
-                    page = self.emit("input", "page", node)
-                else:
-                    page = self.invoke(
-                        "current_page_param",
-                        self.controller.methods["current_page_param"],
-                        env,
-                        [],
-                        [],
-                    )
-                guard = self.emit("guard", "pagination", node, [page, *values[1:]])
-                values = [values[0], guard]
-            elif name in self.assigns:
-                key = self.assigns[name]
-            else:
-                key = None
-            if key:
-                self.gap("assumed helper assignment: " + name, node)
-                env[key] = self.emit("binding", key, node, values)
-                return env[key]
-            if self.controller and name in self.controller.methods:
-                return self.invoke(
-                    name, self.controller.methods[name], env, args, values
-                )
-        if source in self.types:
-            if info and name in info.class_methods:
-                if not args and self.record_receiver(source):
-                    return self.read_attribute(source, name, node, env)
-                kind, decl = info.class_methods[name]
-                if kind == "method":
-                    return self.invoke(name, decl, env, args, values, source)
-                if kind == "scope":
-                    body = self.invoke(name, decl, env, args, values, source)
-                    value = self.emit("scope", name, node, [source, body])
-                    self.types[value] = self.types[source]
-                    if body in self.many:
-                        self.many.add(value)
-                    return value
-                if kind == "enum" and info.record and not args:
-                    column, _ = info.enums[name]
-                    result = self.operation("where", decl, source, [], [])
-                    self.queries[-1]["enum"] = {column: name}
-                    return self.emit("scope", name, node, [result])
-                self.gap("unresolved named scope: " + name, decl)
-                return self.emit("unknown", name, node, [source, *values])
-            if (
-                info
-                and info.record
-                and name in ("build", "new")
-                and not self.record_receiver(source)
-            ):
-                return build_record(self, info, name, node, source, args, values)
-            query = (
-                self.operation(name, node, source, args, values)
-                if info and info.record
-                else None
-            )
-            if query is not None:
-                return query
-            if info and name in info.methods:
-                return self.invoke(name, info.methods[name], env, args, values, source)
-            if (
-                info
-                and not args
-                and (name in info.delegates or name in ("to_key", "to_param"))
-            ):
-                return self.read_attribute(source, name, node, env)
-            if info and info.record and name == "valid?" and not args:
-                return validate(self, info, source, node)
-            if info and info.record and name == "presence" and not args:
-                # Associations and elements of a relation can supply typed
-                # receivers even without an explicit record lookup.
-                return self.record_presence(source, info, node)
-        # Kernel conversion functions use their argument, not implicit self.
-        if (
-            name in ("Array", "String", "Integer", "Float")
-            and not field(node, "receiver")
-            and len(args) == 1
-        ):
-            return self.emit("transform", name, node, values)
-        if (
-            source is not None
-            and not args
-            and name
-            not in ("to_i", "to_s", "strip", "downcase", "upcase", "to_f", "presence")
-        ):
-            return self.property(source, name, node)
-        if source is None and (name == "url_for" or name.endswith(("_url", "_path"))):
-            values = route_arguments(self, name, values, node, env)
-        if name not in (
-            "url_for",
-            "to_s",
-            "to_i",
-            "to_f",
-            "strip",
-            "split",
-            "downcase",
-            "upcase",
-            "presence",
-            "[]",
-            "fetch",
-            "include?",
-            "dig",
-        ) and not name.endswith(("_url", "_path")):
-            self.gap("unresolved call: " + name, node)
-        result = self.emit("transform", name, node, [source, *values])
-        if name == "split" and source is not None:
-            guard = self.emit("guard", "split size", node, [result])
-            parts = self.emit("transform", "parts", node, [result, guard])
-            self.elements[parts] = (result,)
-            return parts
-        return result
+        return dispatch(self, env, Call(node, name, source, args, values))
 
     def iteration_source(self, source, node):
         """Resolve a retained relation when it is consumed, before the block runs."""
