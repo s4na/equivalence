@@ -46,6 +46,8 @@ def aspects(handler, endpoint, origin):
         "zero_rows": _take(command, "zero_rows"),
         "json_input": _take(command, "input"),
         "record": _take(record, "action", "table", "record", "path_key"),
+        # All presence rules share the same failure response, regardless of order.
+        "validation": sorted(record.pop("required_strings", [])),
         "filter": fields,
     }
     require(not spec and not command and not record, "unsupported endpoint options")

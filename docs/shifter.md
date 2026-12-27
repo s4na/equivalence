@@ -154,6 +154,18 @@ responses for missing rows or zero affected rows. A write needs a recognized
 disabled-write check returning 503 in the generated code. This check
 cannot tell whether an operator enabled writes.
 
+For a Rails create or update with presence checks, `sqlite.required_strings`
+counts the text columns that must have a value. A blank value, including
+whitespace alone, gives `sqlite.validation_status` **422**. Before saving
+an update, the handler checks the submitted changes together with the
+existing row. Omitted fields keep their values. The plan cannot tell
+whether a particular row will pass.
+
+`--against` reports a change to the set of required columns as `validation`,
+even when the count stays the same. It omits the names and ignores their
+order. Changes to permitted input still appear as `filter`. An empty list,
+duplicate names or a name that does not identify a text column gives `unknown`.
+
 For a Rails collection that first checks a parent by ID,
 `sqlite.parent_lookup` describes the extra SELECT. Its `segment` is the
 path position, counting from 1 including fixed parts. The first argument
