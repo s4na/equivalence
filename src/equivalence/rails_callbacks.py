@@ -1,8 +1,8 @@
 """Follow simple, unconditional model callback declarations in lifecycle order."""
 
-from .discovery import children, field, text, walk
 from .rails_builders import store_members
 from .rails_params import name_of
+from .syntax import children, field, text, walk
 
 
 def assignment(info, declaration):

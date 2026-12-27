@@ -7,10 +7,10 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .discovery import children, field, text, walk
 from .model import require
 from .rails_graph import Evidence
 from .rails_index import Index, _definitions
+from .syntax import children, field, text, walk
 
 _CONSTANT = re.compile(r"(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*", re.ASCII)
 _RECURRING = "config/recurring.yml"

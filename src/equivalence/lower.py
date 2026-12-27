@@ -4,8 +4,8 @@ import re
 
 import z3
 
-from .discovery import children, field, literal, text
 from .model import Graph, Reply, Term, Unsupported, binary, require
+from .syntax import children, field, literal, text
 
 
 def only(items):
@@ -256,61 +256,68 @@ class Lower:
         )
         return Reply(status or 200, self.obj(only(args), env, owner))
 
+    def _parse_argument(self, call, rhs, error, env, tail):
+        """Follow the successful decimal parse path and check its error guard."""
+        args = children(field(rhs, "arguments"))
+        bits = 64
+        if call == "strconv.ParseInt":
+            require(
+                len(args) == 3
+                and text(args[1]) == "10"
+                and text(args[2]) in ("8", "16", "32", "64"),
+                "non-decimal parse",
+            )
+            bits = int(text(args[2]))
+        else:
+            require(len(args) == 1, "invalid parse")
+        value = self.graph.read(self.argument(args[0]), bits, 64)
+        if error != "_":
+            require(
+                error not in env and error not in (self.writer, self.request),
+                "shadowed parse error",
+            )
+            require(
+                tail
+                and tail[0].type == "if_statement"
+                and not field(tail[0], "initializer")
+                and not field(tail[0], "alternative")
+                and re.sub(r"\s", "", text(field(tail[0], "condition")))
+                == error + "!=nil",
+                "unmodeled parse error",
+            )
+            tail = tail[1:]
+        return value, tail
+
+    def _bind(self, n, env, owner, tail):
+        """Extend just this branch's local bindings and return the remaining statements."""
+        names = [field(n, "left")] if self.ruby else children(field(n, "left"))
+        rhs = field(n, "right") if self.ruby else only(children(field(n, "right")))
+        require(all(v.type == "identifier" for v in names), "unsupported binding")
+        key = text(names[0])
+        require(
+            key != "params" if self.ruby else key not in (self.writer, self.request),
+            "shadowed request binding",
+        )
+        require(key not in env and key != "_", "reassigned local")
+        call = text(field(rhs, "function"))
+        if not self.ruby and call in ("strconv.Atoi", "strconv.ParseInt"):
+            require(owner is None and len(names) == 2, "unsupported parse")
+            value, tail = self._parse_argument(call, rhs, text(names[1]), env, tail)
+        else:
+            require(len(names) == 1, "multiple assignment")
+            value = self.expr(rhs, env, owner or self.ep.handler)
+            if not self.ruby and value.bounds and not value.width:
+                value = value.typed(64)
+        return {**env, key: value}, tail
+
     def block(self, seq, env, guard, owner=None, status=None):
         self.consume()
         require(seq, "missing return")
         n, *tail = seq
         fn = owner or self.ep.handler
         if n.type in ("assignment", "short_var_declaration"):
-            names = [field(n, "left")] if self.ruby else children(field(n, "left"))
-            rhs = field(n, "right") if self.ruby else only(children(field(n, "right")))
-            require(all(v.type == "identifier" for v in names), "unsupported binding")
-            key = text(names[0])
-            require(
-                key != "params"
-                if self.ruby
-                else key not in (self.writer, self.request),
-                "shadowed request binding",
-            )
-            require(key not in env and key != "_", "reassigned local")
-            call = text(field(rhs, "function"))
-            if not self.ruby and call in ("strconv.Atoi", "strconv.ParseInt"):
-                require(owner is None and len(names) == 2, "unsupported parse")
-                args = children(field(rhs, "arguments"))
-                bits = 64
-                if call == "strconv.ParseInt":
-                    require(
-                        len(args) == 3
-                        and text(args[1]) == "10"
-                        and text(args[2]) in ("8", "16", "32", "64"),
-                        "non-decimal parse",
-                    )
-                    bits = int(text(args[2]))
-                else:
-                    require(len(args) == 1, "invalid parse")
-                value = self.graph.read(self.argument(args[0]), bits, 64)
-                error = text(names[1])
-                if error != "_":
-                    require(
-                        error not in env and error not in (self.writer, self.request),
-                        "shadowed parse error",
-                    )
-                    require(
-                        tail
-                        and tail[0].type == "if_statement"
-                        and not field(tail[0], "initializer")
-                        and not field(tail[0], "alternative")
-                        and re.sub(r"\s", "", text(field(tail[0], "condition")))
-                        == error + "!=nil",
-                        "unmodeled parse error",
-                    )
-                    tail = tail[1:]
-            else:
-                require(len(names) == 1, "multiple assignment")
-                value = self.expr(rhs, env, fn)
-                if not self.ruby and value.bounds and not value.width:
-                    value = value.typed(64)
-            return self.block(tail, {**env, key: value}, guard, owner, status)
+            bindings, rest = self._bind(n, env, owner, tail)
+            return self.block(rest, bindings, guard, owner, status)
         if n.type in ("if", "if_statement"):
             require(not field(n, "initializer"), "if initializer")
             test = self.expr(field(n, "condition"), env, fn).boolean()

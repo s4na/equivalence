@@ -9,9 +9,9 @@ from pathlib import Path
 import tree_sitter_ruby
 from tree_sitter import Language, Parser
 
-from .discovery import field as child
-from .discovery import text, walk
 from .graph_paths import SERVICES
+from .syntax import field as child
+from .syntax import text, walk
 
 
 class RubySites:

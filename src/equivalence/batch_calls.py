@@ -6,9 +6,9 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from .discovery import children, field, literal, text, walk
 from .model import Unsupported
 from .rails_params import name_of
+from .syntax import children, field, literal, text, walk
 
 _LOOPS = {"find_each", "find_in_batches", "in_batches"}
 ACTIONS = {

@@ -3,8 +3,8 @@
 from dataclasses import dataclass
 from dataclasses import field as factory
 
-from .discovery import field, text
 from .rails_names import _name
+from .syntax import field, text
 
 
 @dataclass
