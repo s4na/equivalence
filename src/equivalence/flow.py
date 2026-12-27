@@ -11,7 +11,7 @@ from tree_sitter import Language, Parser
 
 from .discovery import field as child
 from .discovery import text, walk
-from .graphs import SERVICES
+from .graph_paths import SERVICES
 
 
 class RubySites:
@@ -247,26 +247,7 @@ class Execution:
             if e.get("in_body"):
                 self.writes.append(i)
         elif kind == "operation":
-            owner = self.nodes[f.site]
-            if e["text"].startswith("redis:"):
-                command = e["text"].split(":", 1)[1]
-                self.nodes[i].update(text=command, effects=["redis"])
-                self.link(f.site, i, "argument", "client call")
-                if values.get("argument", "").startswith("s:"):
-                    self.nodes[i]["fingerprint"] = redis_key(
-                        command, values["argument"]
-                    )
-                return
-            owner.setdefault("effects", []).append(e["text"])
-            arguments = sorted(
-                (varname(k), v)
-                for k, v in {**f.reads, **values}.items()
-                if v.startswith(("bytes:", "n:", "s:"))
-            )
-            if arguments:
-                owner["fingerprint"] = hashlib.sha256(
-                    str(arguments).encode()
-                ).hexdigest()
+            self._operation(i, e, f, values)
         elif kind == "write":
             self.writes.append(i)
             self.link(f.site, i, "data", "write site")
@@ -300,7 +281,7 @@ class Execution:
                 if any(v and v in args for v in values.values()):
                     self.link(j, i, "argument", "lookup")
         elif kind == "loaded" and self.finders:
-            start, queries = self.finders.pop()
+            _start, queries = self.finders.pop()
             for j in queries:
                 self.link(j, i, "result", "finder")
             if values["record"]:
@@ -314,26 +295,50 @@ class Execution:
             if values["value"]:
                 f.returned.append((i, [values["value"]]))
         elif kind in SERVICES or kind == "redis":
-            if kind == "search" and values.get("$query"):
-                self.searches[values["$query"]] = i
-            if kind == "mysql" and self.relations:
-                self.relations[-1][1].append(i)
-            if kind == "redis" and values.get("key", "").startswith("s:"):
-                self.nodes[i]["fingerprint"] = redis_key(e["text"], values["key"])
-            if kind == "redis" and e.get("outcome"):
-                self.nodes[i]["outcome"] = e["outcome"]
-            if kind == "redis" and values.get("value"):
-                f.returned.append((i, [values["value"]]))
-            self.nodes[i]["effects"] = [kind]
-            if e.get("fingerprint"):
-                self.nodes[i]["fingerprint"] = e["fingerprint"]
-            if kind == "mysql" and self.finders:
-                start, queries = self.finders[-1]
-                self.link(start, i, "argument", "finder scope")
-                queries.append(i)
-            for key, v in f.reads.items():
-                if v and v in values.values():
-                    self.link(f.site, i, "argument", varname(key))
+            self._service(i, e, f, values)
+
+    def _operation(self, i, e, f, values):
+        """Attribute client calls and their argument signatures to the owning site."""
+        owner = self.nodes[f.site]
+        if e["text"].startswith("redis:"):
+            command = e["text"].split(":", 1)[1]
+            self.nodes[i].update(text=command, effects=["redis"])
+            self.link(f.site, i, "argument", "client call")
+            if values.get("argument", "").startswith("s:"):
+                self.nodes[i]["fingerprint"] = redis_key(command, values["argument"])
+            return
+        owner.setdefault("effects", []).append(e["text"])
+        arguments = sorted(
+            (varname(k), v)
+            for k, v in {**f.reads, **values}.items()
+            if v.startswith(("bytes:", "n:", "s:"))
+        )
+        if arguments:
+            owner["fingerprint"] = hashlib.sha256(str(arguments).encode()).hexdigest()
+
+    def _service(self, i, e, f, values):
+        """Link a service result to its query, finder and observed inputs."""
+        kind = e["phase"]
+        if kind == "search" and values.get("$query"):
+            self.searches[values["$query"]] = i
+        if kind == "mysql" and self.relations:
+            self.relations[-1][1].append(i)
+        if kind == "redis" and values.get("key", "").startswith("s:"):
+            self.nodes[i]["fingerprint"] = redis_key(e["text"], values["key"])
+        if kind == "redis" and e.get("outcome"):
+            self.nodes[i]["outcome"] = e["outcome"]
+        if kind == "redis" and values.get("value"):
+            f.returned.append((i, [values["value"]]))
+        self.nodes[i]["effects"] = [kind]
+        if e.get("fingerprint"):
+            self.nodes[i]["fingerprint"] = e["fingerprint"]
+        if kind == "mysql" and self.finders:
+            start, queries = self.finders[-1]
+            self.link(start, i, "argument", "finder scope")
+            queries.append(i)
+        for key, v in f.reads.items():
+            if v and v in values.values():
+                self.link(f.site, i, "argument", varname(key))
 
     def consume(self, e):
         phase = e["phase"]
