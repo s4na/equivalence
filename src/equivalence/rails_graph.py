@@ -146,46 +146,7 @@ class Evidence:
             types = {self.types[p] for p in data if p in self.types}
             if len(types) == 1:
                 self.types[key] = types.pop()
-            if len(data) == 1 and data[0] in self.fields:
-                self.fields[key] = self.fields[data[0]]
-                if data[0] in self.literal_keys:
-                    self.literal_keys[key] = self.literal_keys[data[0]]
-            if len(data) == 1 and data[0] in self.elements:
-                self.elements[key] = self.elements[data[0]]
-            if len(data) == 1 and data[0] in self.alternatives_by_key:
-                self.alternatives_by_key[key] = self.alternatives_by_key[data[0]]
-            if (
-                key in self.fields
-                or key in self.elements
-                or key in self.alternatives_by_key
-            ):
-                # Expanding a container skips its aliases. Retain their guards
-                # without pulling the other fields into every leaf.
-                inherited = self.nodes[data[0]].get("guards", ())
-                if inherited:
-                    item["guards"] = list(dict.fromkeys([*guards, *inherited]))
-            elif len(data) > 1 and any(
-                p in self.fields or p in self.elements or p in self.alternatives_by_key
-                for p in data
-            ):
-                self.gap("ambiguous structured value", node)
-                if kind in ("branch", "merge", "return") and all(
-                    p in self.fields or p in self.alternatives_by_key for p in data
-                ):
-                    # Only writes consume these candidates. They do not
-                    # establish the shape of a JSON object on every path.
-                    choices = [
-                        self.fields.get(p, self.alternatives_by_key.get(p))
-                        for p in data
-                    ]
-                    merged = self.alternatives_by_key[key] = {}
-                    for name in sorted(set().union(*choices)):
-                        values = [choice.get(name) for choice in choices]
-                        merged[name] = self.emit(
-                            "branch", name, node, [*values, *guards]
-                        )
-                        if None in values or self.optional_values.intersection(values):
-                            self.optional_values.add(merged[name])
+            self._inherit_shape(key, node)
             if key in self.types:
                 origins = {self.origins.get(p, p) for p in data}
                 if len(origins) == 1:
@@ -206,6 +167,50 @@ class Evidence:
         if kind == "output":
             self.outputs.append(key)
         return key
+
+    def _inherit_shape(self, key, node):
+        """Aliases retain their container and guards. Branches may have different keys."""
+        item = self.nodes[key]
+        data = item["parents"]
+        guards = item.get("guards", ())
+        if len(data) == 1 and data[0] in self.fields:
+            self.fields[key] = self.fields[data[0]]
+            if data[0] in self.literal_keys:
+                self.literal_keys[key] = self.literal_keys[data[0]]
+        if len(data) == 1 and data[0] in self.elements:
+            self.elements[key] = self.elements[data[0]]
+        if len(data) == 1 and data[0] in self.alternatives_by_key:
+            self.alternatives_by_key[key] = self.alternatives_by_key[data[0]]
+        if (
+            key in self.fields
+            or key in self.elements
+            or key in self.alternatives_by_key
+        ):
+            # Expanding a container skips its aliases. Retain their guards
+            # without pulling the other fields into every leaf.
+            inherited = self.nodes[data[0]].get("guards", ())
+            if inherited:
+                item["guards"] = list(dict.fromkeys([*guards, *inherited]))
+        elif len(data) > 1 and any(
+            p in self.fields or p in self.elements or p in self.alternatives_by_key
+            for p in data
+        ):
+            self.gap("ambiguous structured value", node)
+            if item["kind"] in ("branch", "merge", "return") and all(
+                p in self.fields or p in self.alternatives_by_key for p in data
+            ):
+                self._merge_write_candidates(key, node, data, guards)
+
+    def _merge_write_candidates(self, key, node, data, guards):
+        # Only writes consume these candidates. They do not
+        # establish the shape of a JSON object on every path.
+        choices = [self.fields.get(p, self.alternatives_by_key.get(p)) for p in data]
+        merged = self.alternatives_by_key[key] = {}
+        for name in sorted(set().union(*choices)):
+            values = [choice.get(name) for choice in choices]
+            merged[name] = self.emit("branch", name, node, [*values, *guards])
+            if None in values or self.optional_values.intersection(values):
+                self.optional_values.add(merged[name])
 
     def ancestors(self, roots, *, guards=False, skip=()):
         pending = list(roots)
