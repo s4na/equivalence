@@ -1,0 +1,24 @@
+tests = [
+    "test_shifter_gaps.GapAudit.test_identical_missing_program_despite_complete_evidence",
+    "test_shifter_native.NativeFiles.test_schema_gaps_survive_reproduction",
+    "test_shifter_go_delivery.GoDelivery.test_private_shadow",
+    "test_shifter_go_delivery.GoDelivery.test_uninstalled_program",
+    "test_shifter_go_delivery.GoDelivery.test_view_omissions",
+    "test_shifter_go_delivery.GoDelivery.test_delegated_reply",
+    "test_shifter_go_delivery.GoDelivery.test_partial_reply",
+    "test_shifter_rails_delivery.RailsDelivery.test_wrong_binding",
+    "test_shifter_rails_delivery.RailsDelivery.test_wrong_target",
+    "test_shifter_rails_delivery.RailsDelivery.test_empty_handler",
+]
+mutations = [
+    ['gate', 'shifter_delivery', 'trust a repeated omission of the Rails program', 'handlers(app, routes)', 'handlers(app, routes) if to_go else []'],
+    ['gate', 'shifter_delivery', 'trust a repeated omission of Go methods', 'handlers(app, routes)', '[] if to_go else handlers(app, routes)'],
+    ['dispatch', 'shifter_go_delivery', 'accept a private override', 'selected and selected[1] == "true"', 'selected'],
+    ['dispatch', 'shifter_go_delivery', 'skip runtime installation', '"install" in _calls(dispatch["", "runtimeFor"])', 'True'],
+    ['views', 'shifter_go_delivery', 'accept an empty renderer', '"out.WriteString" in _calls(fn)', 'True'],
+    ['delivery', 'shifter_go_delivery', 'skip the delegated method', 'return delegate(action, depth + 1)', 'return True'],
+    ['delivery', 'shifter_go_delivery', 'accept a single responding arm', 'if False in branches:', 'if False:'],
+    ['dispatch', 'shifter_rails_delivery', 'ignore Rails binding target', 'bindings[key] == route["target"]', 'True'],
+    ['dispatch', 'shifter_rails_delivery', 'allow a replacement handler', 'shape == _normalize(route["target"])', 'shape != ""'],
+    ['delivery', 'shifter_rails_delivery', 'accept an empty handler lambda', 'require(responds, "missing response")', 'require(True, "missing response")'],
+]
