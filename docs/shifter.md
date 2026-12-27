@@ -106,6 +106,20 @@ responses for missing rows or zero affected rows. A write needs a recognized
 disabled-write check returning 503 in the generated code. This check
 cannot tell whether an operator enabled writes.
 
+For a Go lookup that checks a signed decimal integer before querying,
+`path_checks` lists the checks in execution order. Each `go_int64` check
+identifies the path segment, the status on invalid input and the SQL
+argument positions that use the parsed integer. Positions start at 1
+and count static segments too. For example, on `/items/:area/:id`,
+`"segment": 2` with `"bindings": [3]` means that the area supplies the
+third argument. A separate use of its raw string does not count as an
+integer binding. A missing, duplicate or unused check leaves the result
+`unknown`.
+
+A change in check order, status or error message appears as
+`path_checks` in `differences`. A change in SQL argument order appears
+as `bindings`. Neither label discloses the error message.
+
 `--against` aligns normalized route patterns. It compares the origin
 language, order, capture names, defaults, response data, column types,
 record filters, SQL text, argument order, JSON input rules and error

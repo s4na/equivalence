@@ -30,6 +30,7 @@ def aspects(handler, endpoint, origin):
         "kind": spec.pop("kind"),
         "response": _take(spec, "status", "body", "content_type"),
         "sqlite_sql": (_take(spec, "sql"), _take(command, "sql")),
+        "path_checks": _take(spec, "path_checks"),
         "bindings": (_take(spec, "args"), _take(command, "bindings")),
         "columns": _take(spec, "fields"),
         "missing": _take(spec, "missing", "missing_status"),
