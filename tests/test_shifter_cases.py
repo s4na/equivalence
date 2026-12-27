@@ -126,6 +126,26 @@ class ShifterCases(unittest.TestCase):
                 del data["source"]["one"]["state"]
                 self.check(routes, data, [1], failed=1)
 
+    def test_only_scoped_snapshots_supply_recordings(self):
+        data = bundle()
+        for side in ("source", "generated"):
+            record = data[side]["one"]
+            del record["scope"]
+            record.update(
+                profile="mysql", mysql={"statements": []}, order={"events": []}
+            )
+        self.check([route()], data, [1], failed=1)
+
+    def test_read_that_writes_also_needs_an_expectation(self):
+        delta = {"bins": {"7": {"before": None, "after": {"size": 1}}}}
+        for method in ("GET", "HEAD", "OPTIONS"):
+            data = bundle(method=method)
+            for side in ("source", "generated"):
+                data[side]["one"]["state"] = delta
+            self.check([route(method=method)], data, [1], failed=1)
+            data["contracts"]["one"]["state"] = delta
+            self.check([route(method=method)], data, [])
+
     def test_a_pass_never_erases_other_failures(self):
         data = bundle()
         for side in data.values():

@@ -252,7 +252,7 @@ Key each by the same case names (up to 4,096). Use the two applications'
 `http+state` observations and the [independent checks](jobs.md) accepted by
 `equiv flows`. For example, the `contracts` entry for a read returning no
 content can be `{"read":{"status":204,"body":""}}`. Require both status and
-body, plus expected `state` for writes. Both observations must agree with
+body, plus expected `state` for writes and any read that changed rows. Both observations must agree with
 each other and with the checks. Expected redirects and client errors can
 pass checks but never cover a successful response.
 

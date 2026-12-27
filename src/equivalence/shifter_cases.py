@@ -1,5 +1,6 @@
 """Count Shifter routes with a passing, independently checked HTTP example."""
 
+from . import snapshots
 from .flows import flows
 from .model import Unsupported, require
 from .shifter_case_paths import route_matchers, route_ordinal
@@ -31,15 +32,23 @@ def _observations(source, generated, contracts):
         raise Unsupported("invalid case evidence") from None
 
 
-def _passed(row, spec, request):
+def _passed(row, spec, left, right):
+    request = left.get("request")
     return (
         row["result"] == "match"
         and row.get("contract", {}).get("result") == "match"
+        and left.get("profile") == right.get("profile") == snapshots.PROFILE
         and "body" in spec
         and "status" in spec
         and 200 <= spec["status"] < 500
         and isinstance(request, dict)
-        and (request.get("method") in ("GET", "HEAD", "OPTIONS") or "state" in spec)
+        and (
+            (
+                request.get("method") in ("GET", "HEAD", "OPTIONS")
+                and left.get("state") == {}
+            )
+            or "state" in spec
+        )
     )
 
 
@@ -52,7 +61,11 @@ def case_coverage(routes, evidence):
         require(
             isinstance(evidence, dict)
             and evidence.keys() == {"source", "generated", "contracts"}
-            and all(isinstance(side, dict) for side in evidence.values()),
+            and all(
+                isinstance(side, dict)
+                and all(isinstance(case, dict) for case in side.values())
+                for side in evidence.values()
+            ),
             "invalid case bundle",
         )
         matchers = route_matchers(routes)
@@ -63,13 +76,13 @@ def case_coverage(routes, evidence):
         )
         for row in _observations(source, generated, contracts):
             name = row["case"]
-            left = source.get(name, {}).get("request")
-            right = generated.get(name, {}).get("request")
-            ordinal = route_ordinal(matchers, left, right)
+            left = source.get(name, {})
+            right = generated.get(name, {})
+            ordinal = route_ordinal(matchers, left.get("request"), right.get("request"))
             if ordinal is None:
                 unassigned += 1
             spec = contracts.get(name, {})
-            if not _passed(row, spec, left):
+            if not _passed(row, spec, left, right):
                 failed += 1
             elif ordinal is not None and spec["status"] < 300:
                 # Matching negative cases do not prove the positive path works.

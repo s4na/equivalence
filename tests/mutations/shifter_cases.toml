@@ -1,4 +1,6 @@
 tests = [
+    "test_shifter_cases.ShifterCases.test_only_scoped_snapshots_supply_recordings",
+    "test_shifter_cases.ShifterCases.test_read_that_writes_also_needs_an_expectation",
     "test_shifter_cases.ShifterCases.test_only_an_observed_route_leaves_the_list",
     "test_shifter_cases.ShifterCases.test_case_names_do_not_identify_a_route_or_supply_a_missing_peer",
     "test_shifter_cases.ShifterCases.test_same_method_and_path_but_different_requests_or_initial_rows",
@@ -19,6 +21,8 @@ tests = [
     "test_shifter_cases.ShifterCases.test_invalid_or_oversized_inputs",
 ]
 mutations = [
+    ['profile', 'shifter_cases', 'substitute unscoped data for observations', 'left.get("profile") == right.get("profile") == snapshots.PROFILE', 'True'],
+    ['contract', 'shifter_cases', 'ignore rows changed by a read', 'left.get("state") == {}', 'True'],
     ['comparison', 'shifter_cases', 'credit a case despite different starting rows', 'row["result"] == "match"', 'True'],
     ['contract', 'shifter_cases', 'accept a bug shared by both applications', 'row.get("contract", {}).get("result") == "match"', 'True'],
     ['contract', 'shifter_cases', 'allow a status-only check', 'and "body" in spec', 'and True'],
