@@ -91,15 +91,38 @@ def register(commands):
             type=Path,
             help="compare local source and generated observations with contracts (implies --audit-gaps)",
         )
+        parser.add_argument(
+            "--test-plan",
+            type=Path,
+            help="check both sets of observations against a separate set of required cases (implies --audit-gaps)",
+        )
+
+
+def _resolve(path):
+    try:
+        return path.resolve()
+    except RuntimeError:
+        # Python 3.11 and 3.12 include the local path in symlink loop errors.
+        raise ValueError("invalid inspection path") from None
 
 
 def _audit_options(args):
-    if args.evidence is not None:
-        require(
-            args.json.resolve() != args.evidence.resolve(),
-            "choose a separate report file",
-        )
-    return {"audit_gaps": args.audit_gaps, "evidence": args.evidence}
+    paths = [
+        _resolve(path)
+        for path in (args.json, args.evidence, args.test_plan)
+        if path is not None
+    ]
+    require(
+        len(set(paths)) == len(paths),
+        "choose separate files for the report, plan and observations",
+    )
+    if args.test_plan is not None:
+        _outside(args.test_plan, args.root, args.source)
+    return {
+        "audit_gaps": args.audit_gaps,
+        "evidence": args.evidence,
+        "test_plan": args.test_plan,
+    }
 
 
 def _schema(args):
@@ -160,7 +183,7 @@ def _reproduce(args):
 def _outside(path, *roots):
     require(
         all(
-            not path.resolve().is_relative_to(root.resolve())
+            not _resolve(path).is_relative_to(_resolve(root))
             for root in roots
             if root is not None
         ),

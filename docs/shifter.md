@@ -301,6 +301,32 @@ An ambiguous match earns no credit. Any gap gives `unknown` (exit 2).
 cases. The check cannot establish the origin of a recording, discover every
 dynamic route, verify actual dispatch or rule out untested branches.
 
+### Catch a case missing from both runs
+
+Write a separate plan before collecting observations. Pass `--test-plan plan.json`
+to either reproduction command. This enables the gap audit even without
+`--evidence`. Keep the plan outside both inputs. Use separate regular JSON
+files of at most 4 MiB each. In this mode the plan contains the contracts
+directly and the recording contains only `source` and `generated`.
+
+Each planned case needs an exact `request` as well as the checks above.
+For example, put a positive case and a missing item on the same route.
+
+```json
+{
+  "present": {"request":{"method":"GET","path":"/bins/1"},"status":200,"body":{"size":1}},
+  "missing": {"request":{"method":"GET","path":"/bins/2"},"status":404,"body":""}
+}
+```
+
+`gaps.missing_cases` counts planned names missing on one or both sides.
+`unplanned_cases` counts extra names on either side. Each name counts once
+per category. A missing case can also be a failed or unassigned case.
+Omitting both recordings of the 404 leaves one missing case, even if the
+200 passes. With no observations both cases are missing. Any such gap
+gives `unknown` and exit 2. Matching the entire plan can still miss behavior
+left out of the plan itself.
+
 ## HTTP and SQLite evidence
 
 Each row identifies a handler and its planned status. For SQLite reads

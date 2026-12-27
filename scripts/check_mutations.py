@@ -212,6 +212,19 @@ def check_suite(path, *, workers=3):
     return counts["killed"] == len(mutations)
 
 
+def check_inventory(suites):
+    """A deleted suite must not silently disappear from both CI shards."""
+    path = SUITES.parent / "mutation_inventory.toml"
+    expected = tomllib.loads(path.read_text(encoding="utf-8"))
+    if set(expected) != set(suites):
+        raise ValueError("Mutation suite inventory differs")
+    for name, file in suites.items():
+        spec = tomllib.loads(file.read_text(encoding="utf-8"))
+        counts = [len(spec["tests"]), len(spec["mutations"])]
+        if counts != expected[name]:
+            raise ValueError(f"Mutation inventory changed for {name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suites", nargs="*", help="suite names, default all")
@@ -222,6 +235,8 @@ def main():
     suites = {path.stem: path for path in sorted(SUITES.glob("*.toml"))}
     if not suites or set(names) - suites.keys():
         parser.error(f"Available suites: {', '.join(suites)}")
+    if not names:
+        check_inventory(suites)
     selected = names or list(suites)
     if args.shard:
         selected = selected[args.shard - 1 :: 2]

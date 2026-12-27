@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -72,7 +72,7 @@ class GapAudit(unittest.TestCase):
         shutil.copytree(self.project, command[-1])
         return subprocess.CompletedProcess(command, 0)
 
-    def run_audit(self, *, native=False, cases=True):
+    def run_audit(self, *, native=False, cases=True, test_plan=None):
         command = "reproduce-shifter-native" if native else "reproduce-shifter-project"
         if native:
             self.router["routes"] = [self.route]
@@ -94,7 +94,11 @@ class GapAudit(unittest.TestCase):
         for name, value in {**files, "routes.json": self.router}.items():
             (self.project / name).write_text(json.dumps(value))
         dest = self.base / "report.json"
-        args = ["--evidence", str(self.evidence)] if cases else ["--audit-gaps"]
+        args = ["--evidence", str(self.evidence)] if cases else []
+        if test_plan is not None:
+            args.extend(["--test-plan", str(test_plan)])
+        elif not cases:
+            args.append("--audit-gaps")
         with redirect_stdout(StringIO()) as stdout:
             code = main(
                 [
@@ -117,10 +121,93 @@ class GapAudit(unittest.TestCase):
         self.assertEqual(code, 0 if data["result"] == "reproduced" else 2)
         return data
 
+    def test_plan_path_loop_is_a_private_usage_error(self):
+        plan = self.base / "private-plan"
+        original = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path == plan:
+                raise RuntimeError(f"Symlink loop from {plan}")
+            return original(path, *args, **kwargs)
+
+        with (
+            patch.object(Path, "resolve", resolve),
+            redirect_stderr(StringIO()) as errors,
+            self.assertRaises(SystemExit) as status,
+        ):
+            self.run_audit(test_plan=plan)
+        self.assertEqual(status.exception.code, 2)
+        self.assertNotIn(str(plan), errors.getvalue())
+        self.assertFalse((self.base / "report.json").exists())
+
     def test_same_operation_observed_on_both_sides(self):
         result = self.run_audit()
         self.assertEqual(result["result"], "reproduced", result)
         self.assertEqual(result["gaps"]["untested"], [])
+        self.assertNotIn("missing_cases", result["gaps"])
+        self.assertNotIn("unplanned_cases", result["gaps"])
+
+    def test_required_error_case_deleted_from_both_runs(self):
+        plan = self.base / "plan.json"
+        cases = self.bundle.pop("contracts")
+        cases["hit"]["request"] = self.record["request"]
+        cases["private-miss"] = {
+            "request": {**self.record["request"], "body": {"id": 0}},
+            "status": 404,
+            "body": "",
+        }
+        plan.write_text(json.dumps(cases))
+        self.evidence.write_text(json.dumps(self.bundle))
+        result = self.run_audit(test_plan=plan)
+        self.assertEqual(result["result"], "unknown")
+        self.assertEqual(result["gaps"]["untested"], [])
+        self.assertEqual(result["gaps"]["missing_cases"], 1)
+        self.assertEqual(result["gaps"]["failed_cases"], 1)
+        for side in self.bundle.values():
+            side["private-miss"] = {
+                **self.record,
+                "request": cases["private-miss"]["request"],
+                "http": {"status": 404, "body": ""},
+            }
+        self.evidence.write_text(json.dumps(self.bundle))
+        self.assertEqual(self.run_audit(test_plan=plan)["result"], "reproduced")
+        result = self.run_audit(test_plan=plan, cases=False)
+        self.assertEqual(result["result"], "unknown")
+        self.assertEqual(result["gaps"]["missing_cases"], 2)
+        self.assertEqual(result["gaps"]["untested"], [1])
+
+    def test_native_plan_implies_audit_and_rejects_unplanned_cases(self):
+        plan = self.base / "plan.json"
+        cases = self.bundle.pop("contracts")
+        cases["hit"]["request"] = self.record["request"]
+        plan.write_text(json.dumps(cases))
+        result = self.run_audit(native=True, cases=False, test_plan=plan)
+        self.assertEqual(result["result"], "unknown")
+        self.assertEqual(result["gaps"]["missing_cases"], 1)
+        self.evidence.write_text(json.dumps(self.bundle))
+        result = self.run_audit(native=True, test_plan=plan)
+        self.assertEqual(result["result"], "reproduced")
+        for side in self.bundle.values():
+            side["private-extra"] = self.record
+        self.evidence.write_text(json.dumps(self.bundle))
+        result = self.run_audit(native=True, test_plan=plan)
+        self.assertEqual(result["result"], "unknown")
+        self.assertEqual(result["gaps"]["unplanned_cases"], 1)
+        self.assertEqual(result["gaps"]["untested"], [])
+
+    def test_invalid_plan_stays_private(self):
+        plan = self.base / "plan.json"
+        del self.bundle["contracts"]
+        self.evidence.write_text(json.dumps(self.bundle))
+        spec = {"request": self.record["request"], "status": 204, "body": ""}
+        for value in (
+            '{"hit": {}, "hit": ' + json.dumps(spec) + "}",
+            json.dumps({"hit": self.record["http"]}),
+            json.dumps({"private-case": {**spec, "status": "invalid"}}),
+        ):
+            with self.subTest(value=value):
+                plan.write_text(value)
+                self.assertEqual(self.run_audit(test_plan=plan)["result"], "unknown")
 
     def test_no_recording_is_not_a_test(self):
         result = self.run_audit(cases=False)

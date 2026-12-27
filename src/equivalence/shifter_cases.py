@@ -52,11 +52,43 @@ def _passed(row, spec, left, right):
     )
 
 
-def case_coverage(routes, evidence):
+def _planned_cases(plan, evidence):
+    # The expected cases live outside both recordings. A deleted test must
+    # remain visible even when it disappears from both applications' runs.
+    require(
+        isinstance(plan, dict)
+        and 0 < len(plan) <= 4096
+        and all(
+            isinstance(spec, dict) and {"request", "status", "body"} <= spec.keys()
+            for spec in plan.values()
+        ),
+        "expected required requests and outcomes",
+    )
+    if evidence is None:
+        evidence = {"source": {}, "generated": {}}
+    require(
+        isinstance(evidence, dict)
+        and evidence.keys() == {"source", "generated"}
+        and all(isinstance(rows, dict) for rows in evidence.values()),
+        "expected two recordings without embedded contracts",
+    )
+    source = evidence["source"].keys()
+    generated = evidence["generated"].keys()
+    counts = {
+        "missing_cases": len(plan.keys() - (source & generated)),
+        "unplanned_cases": len((source | generated) - plan.keys()),
+    }
+    return {**evidence, "contracts": plan}, counts
+
+
+def case_coverage(routes, evidence, *, plan=None):
     """Return only one-based route ordinals and counts, never requests or labels."""
     require(isinstance(routes, list) and len(routes) <= 4096, "invalid case routes")
     untested = set(range(1, len(routes) + 1))
     failed = unassigned = 0
+    counts = {}
+    if plan is not None:
+        evidence, counts = _planned_cases(plan, evidence)
     if evidence is not None:
         require(
             isinstance(evidence, dict)
@@ -88,6 +120,7 @@ def case_coverage(routes, evidence):
                 # Matching negative cases do not prove the positive path works.
                 untested.discard(ordinal)
     return {
+        **counts,
         "untested": sorted(untested),
         "failed_cases": failed,
         "unassigned_cases": unassigned,
