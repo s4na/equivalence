@@ -10,4 +10,10 @@ mutations = [
     ['source', 'shifter_native', 'accept a vendored dependency as the entry', 'and part != "vendor"', 'and True'],
     ['source', 'shifter_native', 'treat a generated application as the entry', '(entry / name).exists()', 'False'],
     ['source', 'shifter_native', 'accept a missing directory', 'require(entry.is_dir(),', 'require(True,'],
+    ['router', 'shifter_native', 'ignore the module declaration', '    _check_module(source)', '    pass'],
+    ['router', 'shifter_native', 'allow a missing Go version', 'module and seen_version and not in_block', 'module and not in_block'],
+    ['router', 'shifter_native', 'accept duplicate Go versions', 'not seen_version and len(values)', 'len(values)'],
+    ['router', 'shifter_native', 'replay method patterns with the legacy mux', 'int(match[1]) >= 22', 'int(match[1]) >= 21'],
+    ['router', 'shifter_native', 'permit a runtime override of routing semantics', '"tool", "ignore"}', '"tool", "ignore", "godebug"}'],
+    ['router', 'shifter_native', 'parse quoted tokens as ordinary declarations', 'not any(quote in line for quote', 'not any(False for quote'],
 ]

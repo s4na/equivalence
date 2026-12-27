@@ -25,7 +25,8 @@ class ModuleReplay(unittest.TestCase):
         self.source = self.base / "module"
         self.entry = self.source / "cmd" / "ink"
         self.entry.mkdir(parents=True)
-        (self.source / "go.mod").write_text("module example.org/paint\n")
+        self.mod = self.source / "go.mod"
+        self.mod.write_text("module example.org/paint\ngo 1.22\n")
         (self.entry / "entry.go").write_text(
             'package ink\nfunc register(){http.HandleFunc("GET /private",serve)}'
         )
@@ -142,6 +143,38 @@ class ModuleReplay(unittest.TestCase):
     def test_module_declaration_required(self):
         (self.source / "go.mod").unlink()
         self.assertEqual(self.check("cmd/ink")["result"], "unknown")
+        self.runner.assert_not_called()
+
+    def test_serve_mux_uses_the_declared_go_version(self):
+        self.mod.write_text(
+            "// go 1.19\r\nmodule example.org/paint\r\n"
+            "go\t1.24.1 // godebug httpmuxgo121=1\r\n"
+            "require (\n example.org/colors v1.0.0 // indirect\n)\n"
+        )
+        self.assertEqual(self.check("cmd/ink")["result"], "reproduced")
+
+    def test_unverified_router_semantics_stop_before_regeneration(self):
+        for directive in (
+            "",
+            "// go 1.23",
+            "go 1.21.8",
+            "go 1.9",
+            "go 1.22\ngo 1.22",
+            "go 1.22.0.1",
+            'go "1.22"',
+            "go 1.22\ngodebug default=go1.21",
+            "go 1.23\ngodebug httpmuxgo121=1",
+            "go 1.24\ngodebug (\n httpmuxgo121=1\n)",
+            'go 1.23\nrequire "example.org/private" v1.2.3',
+            "go 1.23\n/* private */",
+            "require (\n go 1.22\n)",
+            "go 1.22\nrequire (",
+        ):
+            with self.subTest(directive=directive):
+                self.mod.write_text("module example.org/private\n" + directive + "\n")
+                report = self.check("cmd/ink")
+                self.assertEqual(report["result"], "unknown")
+                self.assertNotIn("private", str(report))
         self.runner.assert_not_called()
 
     def test_cannot_pass_a_go_package_for_rails_input(self):
