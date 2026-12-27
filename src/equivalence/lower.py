@@ -4,8 +4,8 @@ import re
 
 import z3
 
-from .discovery import children, field, literal, text
 from .model import Graph, Reply, Term, Unsupported, binary, require
+from .syntax import children, field, literal, text
 
 
 def only(items):

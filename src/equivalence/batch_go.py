@@ -10,8 +10,8 @@ from tree_sitter import Language, Node, Parser
 
 from .batch_calls import collect_entry, string_literal
 from .batch_sources import parse_sources, source_files
-from .discovery import children, field, text, walk
 from .model import require
+from .syntax import children, field, text, walk
 
 _HANDLERS = {"Handle", "HandleFunc", "RegisterJob", "RegisterTask", "RegisterWorker"}
 

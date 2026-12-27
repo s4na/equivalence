@@ -1,8 +1,8 @@
 """Resolve a Rails property through its association or the latest column value."""
 
-from .discovery import children, field
 from .rails_builders import projected
 from .rails_names import classify, singularize
+from .syntax import children, field
 
 _READER_SUFFIXES = ("_before_type_cast", "_for_database", "_came_from_user?")
 

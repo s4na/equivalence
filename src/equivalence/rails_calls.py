@@ -5,7 +5,6 @@ from typing import NamedTuple
 
 from tree_sitter import Node
 
-from .discovery import field
 from .rails_builders import build_record
 from .rails_callbacks import validate
 from .rails_collections import (
@@ -17,6 +16,7 @@ from .rails_collections import (
 from .rails_params import name_of
 from .rails_presenters import reflected_name, route_arguments
 from .rails_search import search_operation
+from .syntax import field
 
 
 class Call(NamedTuple):
