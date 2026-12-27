@@ -5,7 +5,14 @@ from pathlib import Path
 
 from .model import Unsupported, require
 from .shifter_mux import Mux
-from .shifter_rails_runtime import _args, _calls, _local, _method, inspect_runtime
+from .shifter_rails_runtime import (
+    _args,
+    _calls,
+    _local,
+    _method,
+    inspect_runtime,
+    supports_redirect,
+)
 from .shifter_rails_writer import writes_response
 from .syntax import children, field, function_body, literal, only, text, walk
 
@@ -167,9 +174,9 @@ def _registrations(factory, functions):
     return calls
 
 
-def _check_response(fn, arity, captured=(), templates=()):
+def _check_response(fn, arity, redirect, captured=(), templates=()):
     # A nil-only lambda can otherwise become an accidental HTTP 200.
-    responds = writes_response(fn, _body(fn, arity), captured, templates)
+    responds = writes_response(fn, _body(fn, arity), captured, templates, redirect)
     require(responds, "missing response")
 
 
@@ -181,18 +188,18 @@ def _cast(node):
     return None
 
 
-def _target(node, functions, checked, aliases, depth=0):
+def _target(node, functions, checked, aliases, redirect, depth=0):
     require(depth < 32, "nested handlers")
     if node.type == "identifier" and text(node) in aliases and depth:
         return "?"
     if node.type == "lambda":
-        _check_response(node, 2, templates=aliases)
+        _check_response(node, 2, redirect, templates=aliases)
         return "func@"
     cast = _cast(node)
     if cast is not None:
         return (
             ".HandlerFunc("
-            + _target(cast, functions, checked, aliases, depth + 1)
+            + _target(cast, functions, checked, aliases, redirect, depth + 1)
             + ")"
         )
     method = _local(node)
@@ -204,7 +211,7 @@ def _target(node, functions, checked, aliases, depth=0):
             owner, _, name = args
             key = literal(owner), literal(name)
         if key not in checked:
-            _check_response(functions[key], 2 + int(bool(key[0])))
+            _check_response(functions[key], 2 + int(bool(key[0])), redirect)
             checked.add(key)
         return ("." if key[0] else "") + key[1]
     key, args = _helper(node)
@@ -222,9 +229,13 @@ def _target(node, functions, checked, aliases, depth=0):
         captured = [text(p) for p in children(field(functions[key], "parameters"))]
         templates = {captured[i] for i in template_args}
         handlers = captured[1:] if key[0] else captured
-        _check_response(_cast(value) or value, 2, set(handlers) - templates, templates)
+        _check_response(
+            _cast(value) or value, 2, redirect, set(handlers) - templates, templates
+        )
         checked.add(signature)
-    nested = [_target(arg, functions, checked, aliases, depth + 1) for arg in params]
+    nested = [
+        _target(arg, functions, checked, aliases, redirect, depth + 1) for arg in params
+    ]
     return ("." if key[0] else "") + key[1] + "(" + ", ".join(nested) + ")"
 
 
@@ -238,6 +249,7 @@ def missing_rails_handlers(app: Path, routes: list[dict]) -> list[int]:
     """Return one-based gaps. This checks generated links, not dispatch semantics."""
     try:
         factory, expected, bindings, methods = inspect_runtime(app)
+        redirect = supports_redirect(methods)
         functions = _definitions(methods["initialize_types"])
         aliases = _templates(methods, _body(functions[factory], int(bool(factory[0]))))
         calls = _registrations(factory, functions)
@@ -251,7 +263,7 @@ def missing_rails_handlers(app: Path, routes: list[dict]) -> list[int]:
     for i, route in enumerate(routes, 1):
         try:
             key = route["method"], route["path"]
-            shape = _target(calls[key], functions, checked, aliases)
+            shape = _target(calls[key], functions, checked, aliases, redirect)
             if (
                 key == expected[i - 1]
                 and bindings[key] == route["target"]

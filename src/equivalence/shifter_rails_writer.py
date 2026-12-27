@@ -8,6 +8,7 @@ _PACKAGE_WRITES = {
     ("io", "WriteString"): 4,
     ("http", "Error"): 5,
     ("http", "NotFound"): 4,
+    ("http", "Redirect"): 6,
 }
 
 
@@ -38,7 +39,7 @@ def _kind(node, refs):
     return None
 
 
-def _package(args, refs):
+def _package(args, refs, redirect):
     package, method = map(literal, args[:2])
     if package == "fmt" and method in {"Fprint", "Fprintln", "Fprintf"}:
         require(
@@ -46,7 +47,9 @@ def _package(args, refs):
         )
     elif (package, method) in _PACKAGE_WRITES:
         require(len(args) == _PACKAGE_WRITES[package, method], "invalid write arity")
-        if method == "NotFound":
+        if method == "Redirect":
+            require(redirect, "missing redirect runtime")
+        if method in {"NotFound", "Redirect"}:
             require(_kind(args[3], refs) == "request", "unbound request")
     else:
         return False
@@ -54,11 +57,11 @@ def _package(args, refs):
     return True
 
 
-def _write(node, refs, forwarded):
+def _write(node, refs, forwarded, redirect):
     args = _args(node)
     endpoint = field(node, "receiver")
     if _local(node) == "invoke":
-        return _package(args, refs)
+        return _package(args, refs, redirect)
     if _local(node) == "call":
         receiver, name, *args = args
         method = literal(name)
@@ -95,7 +98,7 @@ def _write(node, refs, forwarded):
     return True
 
 
-def writes_response(fn, body, captured, templates):
+def writes_response(fn, body, captured, templates, redirect):
     """Track straight-line aliases, ignoring calls inside uninvoked closures."""
     writer, request = map(text, children(field(fn, "parameters"))[-2:])
     refs = {name: "handler" for name in captured} | {
@@ -111,7 +114,7 @@ def writes_response(fn, body, captured, templates):
             if node.type == "lambda":
                 continue
             if node.type == "call":
-                responds |= _write(node, refs, forwarded)
+                responds |= _write(node, refs, forwarded, redirect)
             if node.type == "assignment":
                 left = field(node, "left")
                 targets = (

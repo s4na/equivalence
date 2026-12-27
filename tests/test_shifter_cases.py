@@ -87,9 +87,38 @@ class ShifterCases(unittest.TestCase):
                     [route()],
                     bundle(status=status),
                     [1],
-                    failed=int(status in (100, 500, 501, 503)),
+                    failed=int(status in (100, 301, 500, 501, 503)),
                 )
         self.check([route()], bundle(status=201), [])
+
+    def test_redirect_requires_one_expected_location(self):
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                data = bundle(status=status)
+                for side in ("source", "generated"):
+                    data[side]["one"]["http"]["headers"] = {"LOCATION": ["/next"]}
+                self.check([route()], data, [1], failed=1)
+                data["contracts"]["one"]["headers"] = {"Location": "/next"}
+                self.check([route()], data, [1])
+                data["contracts"]["one"]["headers"]["Location"] = "/wrong"
+                self.check([route()], data, [1], failed=1)
+
+    def test_shared_bad_redirect_cannot_hide_behind_a_success(self):
+        for headers in (
+            {},
+            {"Location": ["/a", "/b"]},
+            {"Location": ""},
+            {"Location": " "},
+            {"Location": "/bad\r\nvalue"},
+        ):
+            with self.subTest(headers=headers):
+                data = bundle(status=303)
+                for side in ("source", "generated"):
+                    data[side]["one"]["http"]["headers"] = headers
+                data["contracts"]["one"]["headers"] = headers
+                for side, cases in bundle().items():
+                    data[side]["ok"] = cases["one"]
+                self.check([route()], data, [], failed=1)
 
     def test_both_responses_can_have_the_same_bug(self):
         for field, wrong in (("status", 201), ("body", {"size": True})):

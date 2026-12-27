@@ -3,7 +3,7 @@
 import tree_sitter_ruby
 from tree_sitter import Language, Parser
 
-from .model import require
+from .model import Unsupported, require
 from .syntax import children, field, function_body, literal, only, text, walk
 
 _LIMIT = 4 * 1024 * 1024
@@ -267,3 +267,122 @@ def inspect_runtime(app):
     """Read each linked component once from a bounded snapshot."""
     factory, expected = _program(app)
     return factory, expected, _bindings(app), _runtime(app, factory)
+
+
+def _redirect_body(fn):
+    # Only direct statements can bind or send a header. A nested lambda or
+    # a header set after WriteHeader cannot establish this link.
+    params = {text(n) for n in children(field(fn, "parameters"))}
+    url = headers = location = sent = False
+    for node in function_body(fn):
+        if node.type == "return":
+            break
+        if node.type == "assignment":
+            name, value = text(field(node, "left")), field(node, "right")
+            if name == "headers":
+                headers = text(value) == 'call(res, "Header")'
+            elif name == "url":
+                url = text(value) == "redirect_url(request, target)"
+            elif name == "location":
+                location = (
+                    url
+                    and _method(value) == "gsub"
+                    and text(field(value, "receiver")) == "url.b"
+                )
+            elif name in params:
+                return False
+        elif _local(node) == "header_call":
+            sent = (
+                headers
+                and location
+                and text(node) == 'header_call(headers, "Set", ["Location", location])'
+            )
+        elif _local(node) == "call":
+            return sent and text(node) == 'call(res, "WriteHeader", status)'
+    return False
+
+
+def _rack_headers(serve, write_status):
+    # A committed response prefers the snapshot. Observing res.headers
+    # somewhere in a fallback does not establish where the values came from.
+    dispatch = only(
+        [
+            index
+            for index, node in enumerate(serve)
+            if _method(node) == "call" and text(field(node, "receiver")) == "fn"
+        ]
+    )
+    binding = only(
+        [
+            index
+            for index, node in enumerate(serve)
+            if text(field(node, "left")) == "headers"
+        ]
+    )
+    result = only(
+        [
+            index
+            for index, n in enumerate(serve)
+            if n.type == "array"
+            and len(children(n)) == 3
+            and text(children(n)[1]) == "headers"
+        ]
+    )
+    if not dispatch < binding < result:
+        return False
+    source = text(field(serve[binding], "right"))
+    if source == "res.headers":
+        return True
+    if source != (
+        "(res.sent || res.headers).transform_keys(&:downcase)"
+        ".transform_values { |vs| vs.one? ? vs.first : vs }"
+    ):
+        return False
+    snapshot = only(
+        [
+            text(field(n, "right"))
+            for n in function_body(write_status)
+            if text(field(n, "left")) == "res.sent"
+        ]
+    )
+    return snapshot == "res.headers.transform_values(&:dup)"
+
+
+def supports_redirect(methods):
+    """Check the optional package call once. Other handlers do not depend on it."""
+    try:
+        for method, arguments in (
+            ("http_function", ["name", "args"]),
+            ("redirect", ["res", "request", "target", "status"]),
+            ("redirect_url", ["request", "target"]),
+            ("header_call", ["headers", "name", "args"]),
+        ):
+            params = children(field(methods[method], "parameters"))
+            if list(map(text, params)) != arguments:
+                return False
+        branch = _branch(methods["http_function"], "Redirect")
+        setter = _branch(methods["header_call"], "Set")
+        response = _branch(methods["web_call"], "Response")
+        serve = function_body(methods["serve"])
+        return (
+            text(only(children(field(branch, "body")))) == "redirect(*args)"
+            and _redirect_body(methods["redirect"])
+            and any(
+                text(n) == "target"
+                for n in walk(field(methods["redirect_url"], "body"))
+            )
+            and _calls(response, "obj", "headers")
+            and any(
+                node.type == "binary"
+                and text(field(node, "operator")) == "<<"
+                and text(field(node, "right")) == "value"
+                and any(
+                    text(field(n, "object")) == "headers"
+                    for n in walk(field(node, "left"))
+                )
+                for node in children(field(setter, "body"))
+            )
+            and _rack_headers(serve, methods["write_status"])
+        )
+    except (Unsupported, KeyError):
+        return False

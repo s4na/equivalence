@@ -222,7 +222,7 @@ equiv reproduce-shifter-native --shifter "$SHIFTER" \
   --source "$source_dir" --root "$out/app" --json "$out/report.json"
 ```
 
-Expect a line like `reproduced 22 routes 3` and exit 0. A generated Rails project has
+Expect a line like `reproduced 23 routes 3` and exit 0. A generated Rails project has
 `routes.json` at the root and the report records `target` as `to-rails`.
 In both directions, the trusted generator determines the expected file set.
 
@@ -279,7 +279,9 @@ The JSON report uses one-based positions in `routes.json`:
   implementation is missing or cannot be traced. The Go check follows
   bindings, public methods, simple delegation and explicit replies or
   implicit HTML views. The Rails check follows the resolver, factory,
-  registrations and response operations. Both read syntax trees.
+  registrations and response operations. For a generated `http.Redirect`
+  call it also checks the writer and request, the Location header set
+  before the status, and the headers returned to Rack. Both checks read syntax trees.
   Unrecognized code shapes can remain unresolved. A matching response
   recording cannot fill in a missing handler. These checks cannot prove
   that a response runs on every path or has the right contents.
@@ -299,8 +301,11 @@ Key each by the same case names (up to 4,096). Use the two applications'
 `equiv flows`. For example, the `contracts` entry for a read returning no
 content can be `{"read":{"status":204,"body":""}}`. Require both status and
 body, plus expected `state` for writes and any read that changed rows. Both observations must agree with
-each other and with the checks. Expected redirects and client errors can
-pass checks but never cover a successful response.
+each other and with the checks. For 301, 302, 303, 307 and 308 include a
+single `Location` in the expected `headers` and in both recordings. Use
+nonempty printable ASCII without spaces. Header names ignore case. Values
+must match exactly. Even a passing redirect or client error leaves a route
+in `untested` unless it also has a passing 2xx case.
 
 Use a plain ASCII request path without escapes, dot segments or a query
 string. Both requests must match a single registration with the same method.
