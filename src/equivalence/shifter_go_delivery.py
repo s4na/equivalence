@@ -135,6 +135,20 @@ def _writes(fn):
     }
 
 
+def _self_dispatch(dispatch):
+    # Only an explicit self may enter this generated helper. In particular
+    # it must not fall through to the implicit request and response methods.
+    fn = dispatch.get(("*frame", "invokeSelf"))
+    if not fn or not _signature(fn, "(namestring,args[]any,bblock)", "any"):
+        return False
+    body = function_body(fn)
+    return (
+        text(field(fn, "receiver")) == "(c *frame)"
+        and len(body) == 1
+        and text(body[0]) == "return c.dispatch(c.self, name, args, b, allowPrivate)"
+    )
+
+
 def _runtime(app):
     web, _ = _source(app, "web.go")
     dispatch, _ = _source(app, "dispatch.go")
@@ -178,6 +192,7 @@ def _runtime(app):
         },
         "frame.implicitHTML" in process,
         rack,
+        _self_dispatch(dispatch),
     )
 
 
@@ -292,16 +307,20 @@ def _direct_reply(statement, responses, delegate, depth):
     else:
         return False
     call = only(expressions)
-    if call.type != "call_expression" or text(field(call, "function")) != "c.invoke":
+    if call.type != "call_expression":
+        return False
+    method = text(field(call, "function"))
+    if method not in {"c.invoke", "c.invokeSelf"}:
         return False
     args = children(field(call, "arguments"))
     if len(args) != 3 or args[2].type != "nil":
         return False
     action = literal(args[0])
     if args[1].type == "nil" and statement.type == "return_statement":
-        return delegate(action, depth + 1)
+        return delegate(action, depth + 1, method == "c.invokeSelf")
     return (
-        action in responses
+        method == "c.invoke"
+        and action in responses
         and text(field(args[1], "type")) == "[]any"
         and len(children(field(args[1], "body"))) == 1
     )
@@ -328,7 +347,7 @@ def _responds(body, responses, delegate, depth):
     return None
 
 
-def _resolver(functions, methods, responses):
+def _resolver(functions, methods, responses, self_dispatch):
     # An inherited action still invokes helpers on the original receiver.
     replies, active = {}, set()
 
@@ -338,8 +357,10 @@ def _resolver(functions, methods, responses):
         if key in replies:
             return replies[key]
 
-        def delegate(action, nested):
-            # c.invoke is an implicit send, so the selected helper may be private.
+        def delegate(action, nested, explicit):
+            if explicit and not self_dispatch:
+                return False
+            # Both a bare call and a literal self may use private methods.
             for owner in lineage:
                 if (owner, action) in methods:
                     return resolve(lineage, methods[owner, action][0], nested)
@@ -372,11 +393,11 @@ def missing_go_handlers(app: Path, routes: list[dict]) -> list[int]:
         functions, variables = _source(app, "actions.go")
         bindings = _table(variables["bindings"], "binding")
         parents, methods = _registrations(functions["", "install"])
-        responses, html, rack = _runtime(app)
+        responses, html, rack, self_dispatch = _runtime(app)
     except _UNREADABLE:
         return list(range(1, len(routes) + 1))
     views = _views(app) if html else set()
-    resolve = _resolver(functions, methods, responses)
+    resolve = _resolver(functions, methods, responses, self_dispatch)
     missing = []
     for position, route in enumerate(routes, 1):
         try:

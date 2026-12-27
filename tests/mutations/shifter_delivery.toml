@@ -11,6 +11,7 @@ tests = [
     "test_shifter_go_delivery.GoDelivery.test_uninstalled_program",
     "test_shifter_go_delivery.GoDelivery.test_view_omissions",
     "test_shifter_go_delivery.GoDelivery.test_delegated_reply",
+    "test_shifter_go_delivery.GoDelivery.test_explicit_self_requires_dispatch",
     "test_shifter_go_delivery.GoDelivery.test_override_hides_framework_response",
     "test_shifter_go_delivery.GoDelivery.test_partial_reply",
     "test_shifter_rails_delivery.RailsDelivery.test_wrong_binding",
@@ -27,6 +28,8 @@ tests = [
     "test_shifter_rails_delivery.RailsDelivery.test_redirect_runtime",
 ]
 mutations = [
+    ['dispatch', 'shifter_go_delivery', 'ignore missing explicit self dispatch', 'if explicit and not self_dispatch:', 'if False:'],
+    ['dispatch', 'shifter_go_delivery', 'use implicit head for an explicit receiver', 'method == "c.invoke"', 'True'],
     ['helper', 'shifter_rails_helpers', 'accept a bare return on one branch', 'if False in branches:', 'if False:'],
     ['helper', 'shifter_rails_helpers', 'stop after just one branch returns', 'if all(branches):', 'if any(branches):'],
     ['helper', 'shifter_rails_helpers', 'skip transitive references', 'self._references(self.functions[name])', 'iter(())'],
@@ -45,7 +48,7 @@ mutations = [
     ['dispatch', 'shifter_go_delivery', 'accept a private override', 'selected and selected[1] == "true"', 'selected'],
     ['dispatch', 'shifter_go_delivery', 'skip runtime installation', '"install" in _calls(dispatch["", "runtimeFor"])', 'True'],
     ['views', 'shifter_go_delivery', 'accept an empty renderer', '"out.WriteString" in _calls(fn)', 'True'],
-    ['delivery', 'shifter_go_delivery', 'skip the delegated method', 'return delegate(action, depth + 1)', 'return True'],
+    ['delivery', 'shifter_go_delivery', 'skip the delegated method', 'return delegate(action, depth + 1, method == "c.invokeSelf")', 'return True'],
     ['delivery', 'shifter_go_delivery', 'accept a single responding arm', 'if False in branches:', 'if False:'],
     ['dispatch', 'shifter_rails_delivery', 'ignore Rails binding target', 'bindings[key] == route["target"]', 'True'],
     ['dispatch', 'shifter_rails_delivery', 'allow a replacement handler', 'shape == _normalize(route["target"])', 'shape != ""'],
