@@ -7,7 +7,7 @@ from decimal import Decimal
 from http.client import HTTPConnection, HTTPException
 
 from .model import Unsupported
-from .runtime import read_json
+from .observation_json import read_json
 from .services import _LIMIT, _LOCAL, _TIMEOUT, _resp, _value
 
 _DOCUMENT = re.compile(

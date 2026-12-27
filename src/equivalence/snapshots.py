@@ -3,7 +3,7 @@
 import re
 from copy import deepcopy
 
-from .runtime import observation_key
+from .observation_json import observation_key
 from .state import delta, fingerprint
 
 PROFILE = "http+state"

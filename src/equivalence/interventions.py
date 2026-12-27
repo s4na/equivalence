@@ -7,7 +7,7 @@ from copy import deepcopy
 from . import boundaries, contracts, flows, snapshots
 from .generate import generate
 from .model import Unsupported, require
-from .runtime import observation_key
+from .observation_json import observation_key
 from .state import fingerprint
 
 

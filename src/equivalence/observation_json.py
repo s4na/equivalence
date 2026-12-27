@@ -7,6 +7,8 @@ from .model import Unsupported, require
 
 
 def load_observations(source):
+    """Keep exact decimal values and reject duplicate keys in observed traces."""
+
     def unique(pairs):
         obj = dict(pairs)
         require(len(obj) == len(pairs), "duplicate observation key")
@@ -42,7 +44,7 @@ def observation_key(value):
 
 
 def read_json(data):
-    # JSON serialization must preserve the input, including numeric precision.
+    """Reject values that ordinary JSON serialization would round."""
     parsed = json.loads(data)
     require(
         observation_key(load_observations(data)) == observation_key(parsed),

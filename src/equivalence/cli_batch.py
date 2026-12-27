@@ -9,7 +9,7 @@ from .artifacts import output
 from .batch_calendar import compare_calendar
 from .batch_inventory import inventory_batches
 from .batch_recovery import run_recovery
-from .runtime import read_json
+from .observation_json import read_json
 
 
 def register(commands):

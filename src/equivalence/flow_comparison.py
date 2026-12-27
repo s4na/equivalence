@@ -12,7 +12,7 @@ from .flow_layers import (
     verdict,
 )
 from .model import require
-from .runtime import observation_key
+from .observation_json import observation_key
 
 
 def _trial_index(record, side, reasons):

@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from .graph_paths import DATA, SERVICES, STAGES, path, read_edges, walk
 from .graph_projection import encode, project
 from .model import Unsupported, require
-from .runtime import observation_key
+from .observation_json import observation_key
 
 __all__ = [
     "DATA",

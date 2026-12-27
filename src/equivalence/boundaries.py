@@ -8,10 +8,10 @@ from sqlglot import exp
 
 from . import batches, contracts, sql
 from .model import Unsupported, require
+from .observation_json import observation_key
 from .rails_index import _path
 from .rails_routes import _plural
 from .rails_views import pointer
-from .runtime import observation_key
 
 
 @dataclass(frozen=True, order=True)

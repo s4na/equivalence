@@ -9,7 +9,7 @@ from secrets import token_hex
 from selectors import EVENT_READ, EVENT_WRITE, DefaultSelector
 from time import monotonic
 
-from .runtime import read_json
+from .observation_json import read_json
 
 
 def valid_cut(expected, stop_after, reported, pending, visible, survived):

@@ -2,7 +2,7 @@
 
 import re
 
-from .runtime import observation_key
+from .observation_json import observation_key
 
 LAYERS = ("params", "redis", "search", "mysql", "assembly", "links", "http")
 EVIDENCE = ("state", "order", "timeline", "jobs", "sources", "delivery")

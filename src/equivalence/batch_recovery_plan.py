@@ -4,7 +4,7 @@ import json
 
 from .batches import descriptor
 from .model import require
-from .runtime import observation_key
+from .observation_json import observation_key
 
 
 def valid_key(value):
