@@ -8,7 +8,7 @@ from .model import Unsupported, require
 from .observation_json import read_json
 from .shifter_coverage import project_coverage
 from .shifter_snapshot import snapshots
-from .shifter_source import generate, same_files, tool_environment
+from .shifter_source import reproduced_files
 
 _SCOPE = "Generated files only. Route coverage, dispatch and runtime behavior are unverified."
 
@@ -94,16 +94,8 @@ def reproduce_project(
             )
             target = manifest.get("target")
             args = _arguments(inputs, target, package, sql_root, schema, table)
-            work = inputs.source.parent
-            dest = work / "regenerated"
-            generate(
-                inputs.shifter, [*args, dest], work, tool_environment(work, inputs.ruby)
-            )
-            require(
-                same_files(app, dest), "source did not reproduce the generated files"
-            )
+            report["files"] = reproduced_files(inputs, args)
             report["target"] = target
-            report["files"] = sum(p.is_file() for p in app.rglob("*"))
             if require_endpoints:
                 report["coverage"], reason = project_coverage(app, manifest)
                 if reason:
