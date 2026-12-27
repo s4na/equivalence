@@ -5,9 +5,8 @@ from typing import NamedTuple
 
 from .model import Unsupported, require
 from .rails_action_trace import pending_response, run_action
-from .rails_expressions import bind_arguments, call, evaluate
+from .rails_expressions import bind_arguments, call, evaluate, read_model_attribute
 from .rails_index import Index
-from .rails_presenters import record_identity
 from .rails_queries import Relations
 from .rails_routes import resolve_route
 from .syntax import children, field, text
@@ -383,26 +382,7 @@ class Trace(Relations):
         if source in self.fields:
             return call(self, node, env, "[]", source, [node])
         if source in self.types:
-            info = self.index.model(self.types[source])
-            if info and key in info.methods:
-                return self.invoke(key, info.methods[key], env, [], [], source)
-            if info and key in info.delegates:
-                target, reader, decl = info.delegates[key]
-                if decl.id in self.stack or len(self.stack) >= 20:
-                    self.gap("recursive or deep delegation", decl)
-                    return self.emit("unknown", key, decl, [source])
-                self.stack[decl.id] = key
-                try:
-                    receiver = self.read_attribute(source, target, decl, env)
-                    if receiver not in self.types:
-                        self.gap("unresolved delegation target", decl)
-                        return self.emit("unknown", key, decl, [receiver])
-                    result = self.read_attribute(receiver, reader, decl, env)
-                    return self.emit("return", key, decl, [result])
-                finally:
-                    del self.stack[decl.id]
-            if info and info.record and key in ("to_key", "to_param"):
-                return record_identity(self, source, info, key, node, env)
+            return read_model_attribute(self, source, key, node, env)
         return self.property(source, key, node)
 
     def collection_guard(self, source, node):
