@@ -8,6 +8,7 @@ from .inventory_patterns import route_pattern
 from .model import Unsupported, require
 from .observation_json import load_observations, read_json
 from .shifter_cases import case_coverage
+from .shifter_schema import schema_gaps
 from .shifter_source import source_inventory
 
 _SCOPE = (
@@ -96,6 +97,11 @@ def audit(report, app, source, evidence, *, manifest=None, table=None):
             "go" if to_go else "ruby",
         ),
     }
+    if to_go and manifest is None:
+        schema = schema_gaps(source, app)
+        if schema is not None:
+            gaps["schema"] = schema
+            report["scope"] += " Includes static schema checks, without running SQL."
     report["gaps"] = gaps
     gaps.update(case_coverage(routes, _observations(evidence)))
     if any(any(v.values()) if isinstance(v, dict) else v for v in gaps.values()):

@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from equivalence.cli import main
+from equivalence.schema_ddl import GUARD
 from equivalence.shifter_native import reproduce_native
 
 
@@ -105,6 +106,36 @@ class NativeFiles(unittest.TestCase):
         )
         self.assertIn("unverified", report["scope"])
         self.assertFalse(self.run.call_args.kwargs["cwd"].exists())
+
+    def test_schema_gaps_survive_reproduction(self):
+        (self.source / "db").mkdir()
+        (self.source / "db/schema.rb").write_text(
+            "ActiveRecord::Schema.define do\n create_table :samples do |t|\n t.json :payload\n end\nend"
+        )
+
+        def check():
+            report = reproduce_native(
+                self.root,
+                self.tool,
+                source=self.source,
+                ruby=self.tool,
+                audit_gaps=True,
+            )
+            self.assertEqual(report["result"], "unknown")
+            self.assertEqual(report["gaps"]["untested"], [1, 2])
+            self.assertIn("schema", report["gaps"])
+            return report["gaps"]["schema"]
+
+        self.assertEqual(check(), {"unavailable": True})
+        for column, expected in [("", 1), (',\n  "payload" JSON', 0)]:
+            for directory in (self.root, self.reference):
+                (directory / "schema.sql").write_text(
+                    GUARD
+                    + 'CREATE TABLE "samples" (\n  "id" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL'
+                    + column
+                    + "\n);\nCOMMIT;\n"
+                )
+            self.assertEqual(check()["columns"], expected)
 
     def test_production_is_read_from_the_router_only(self):
         self.routes["production"] = True
