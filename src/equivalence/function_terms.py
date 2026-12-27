@@ -6,7 +6,7 @@ import z3
 
 from .function_source import signature
 from .model import Term, Unsupported, binary, require, span
-from .syntax import children, field, only, statements, text, walk
+from .syntax import children, field, function_body, only, statements, text, walk
 
 _OPERATORS = {"+", "-", "*", "<", ">", "<=", ">=", "==", "!=", "&&", "||"}
 
@@ -88,7 +88,7 @@ def lower_function(fn, ruby, input_bits):
             value.boolean()
         return value
 
-    statement = only(statements(field(fn, "body")))
+    statement = only(function_body(fn))
     if statement.type not in ("if", "if_statement"):
         return [(z3.BoolVal(True), returned(statement))]
     alternative = field(statement, "alternative")

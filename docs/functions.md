@@ -65,7 +65,8 @@ assert report["functions"][0]["witness"] == {"argument": 8}
 
 - Supply valid, self-contained UTF-8 source. Use Go `package main` with
   functions taking one `int` and returning `int` or `bool`, or top-level Ruby
-  methods with one positional parameter. Names start with a lowercase
+  methods with one positional parameter. Ruby also supports single-line
+  definitions such as `def adjust(x) = -x`. Names start with a lowercase
   ASCII letter and contain ASCII letters, digits or underscores.
 - Use a single expression or one complete `if`/`else` with one result per
   branch. Write explicit returns in Go. Supported expressions include

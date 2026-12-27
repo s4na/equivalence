@@ -179,6 +179,11 @@ class Endpoints(unittest.TestCase):
         self.edit(self.controller, "Reader.value", "Reader.value(params[:n].to_i)")
         self.assertEqual(self.one()["result"], "equivalent")
 
+    def test_endless_helper_keeps_its_unary_operator(self):
+        self.edit(self.controller, "(x + 2)", "(adjust(x) + 2)")
+        self.edit(self.controller, "def step", "def adjust(y) = -y\n  def step")
+        self.assertEqual(self.one()["result"], "different")
+
     def test_request_binding_in_helpers(self):
         self.edit(self.controller, "x = params[:n].to_i", "x = extract(0)")
         self.edit(

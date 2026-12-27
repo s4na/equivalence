@@ -43,6 +43,20 @@ class CalculationChecks(unittest.TestCase):
         report = self.evaluate("return -x", "-y")
         self.assertEqual(report["functions"][0].get("witness"), {"argument": -(2**63)})
 
+    def test_endless_methods_keep_the_entire_expression(self):
+        self.go.write_text("package main\nfunc adjust(x int) int { return x }\n")
+        for expr, expected in (
+            ("y", "equivalent"),
+            ("-y", "different"),
+            ("y + 1", "different"),
+            ("[y]", "unknown"),
+            ("!y", "unknown"),
+        ):
+            with self.subTest(expr=expr):
+                self.ruby.write_text(f"def adjust(y) = {expr}\n")
+                report = compare_functions(self.go, self.ruby)
+                self.assertEqual(report["result"], expected)
+
     def test_a_boolean_condition_retains_its_boundary(self):
         go = "return !(x < 17) && x != 19"
         report = self.evaluate(go, "y > 17 && y != 19", result="bool")
