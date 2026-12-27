@@ -6,7 +6,7 @@ lint-modules:
 	python -B -E -S -m scripts.module_checks --base "$${BASE:-origin/main}"
 
 report-modules:
-	python -B -E -S -m scripts.module_checks
+	python -B -E -S -m scripts.module_checks $${FOCUS:+--focus "$$FOCUS"}
 
 lint-code:
 	ruff check src tests scripts demo/*.py demo/setup

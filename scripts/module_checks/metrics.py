@@ -17,6 +17,7 @@ class Module:
     functions: dict[str, int]
     imports: set[str]
     groups: int
+    path: Path
 
 
 def _imports(tree: ast.Module, package: str, known: set[str]) -> set[str]:
@@ -95,5 +96,6 @@ def measure(sources: dict[Path, str]) -> dict[str, Module]:
             _function_sizes(tree),
             _imports(tree, package, known) - {name},
             _groups(tree),
+            path,
         )
     return modules
