@@ -4,9 +4,10 @@ import argparse
 import subprocess
 
 from . import Unsupported, cli_batch, cli_capture, cli_compare, cli_source
+from .artifacts import output
 from .cli_html import report_html
 
-__all__ = ["main", "report_html"]
+__all__ = ["main", "output", "report_html"]
 
 
 def parser_for_commands():

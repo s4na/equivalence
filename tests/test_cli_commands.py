@@ -7,7 +7,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from equivalence import cli_compare
+from equivalence import cli, cli_compare
 from equivalence.artifacts import output
 from equivalence.cli import main, parser_for_commands
 
@@ -67,6 +67,9 @@ class CommandTest(unittest.TestCase):
         self.assertIn(
             "equiv: error: provide each table once as MODEL=TABLE", log.getvalue()
         )
+
+    def test_cli_still_exposes_the_artifact_writer(self):
+        self.assertIs(cli.output, output)
 
     def test_artifacts_never_replace_an_earlier_result(self):
         with TemporaryDirectory() as tmp:
