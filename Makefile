@@ -1,6 +1,12 @@
-.PHONY: lint lint-readmes lint-code test integration ruby-compat services mutations lean
+.PHONY: lint lint-readmes lint-modules report-modules lint-code test integration ruby-compat services mutations lean
 
-lint: lint-readmes lint-code
+lint: lint-readmes lint-modules lint-code
+
+lint-modules:
+	python -B -E -S -m scripts.module_checks --base "$${BASE:-origin/main}"
+
+report-modules:
+	python -B -E -S -m scripts.module_checks
 
 lint-code:
 	ruff check src tests scripts demo/*.py demo/setup
