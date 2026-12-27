@@ -159,6 +159,16 @@ class CaseContract(unittest.TestCase):
         capture["jobs"]["events"] = [{**job(), "mysql": sql}]
         self.assertEqual(check(capture, {"no_writes": True})["result"], "violation")
 
+    def test_missing_peer_does_not_hide_a_known_contract_violation(self):
+        capture = request()
+        capture["http"]["status"] = 409
+        report = flows({"one": capture}, {}, contracts={"one": {"status": 422}})
+        row = report["observations"][0]
+        self.assertEqual(row["result"], "unknown")
+        self.assertEqual(row["contract"]["left"]["result"], "violation")
+        self.assertEqual(row["contract"]["right"]["result"], "unknown")
+        self.assertEqual(report["contract_counts"], {"violation": 1})
+
     def test_coverage_and_unsupported(self):
         report = flows({"a": request()}, {"a": request()}, contracts={"b": REFUSED})
         self.assertEqual(report["contract_counts"], {"unknown": 2})

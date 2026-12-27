@@ -250,7 +250,7 @@ def _influence(baseline, trial):
         else:
             # Match the flow comparator's header and publication semantics
             # without asking it to accept deliberately different starts.
-            paths, gaps = flows._compare_layer(layer, base, other)
+            paths, gaps = flows.compare_layer(layer, base, other)
             require(not gaps, f"incomplete {layer} observations")
         if paths:
             influence[layer] = paths

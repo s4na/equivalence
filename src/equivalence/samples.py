@@ -4,7 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 
 from .bindings import statement_bindings
-from .flows import ALL_LAYERS, call_labels, changes
+from .flow_fields import ALL_LAYERS, call_labels, changes
 from .model import require
 from .runtime import observation_key
 from .sql import analyze

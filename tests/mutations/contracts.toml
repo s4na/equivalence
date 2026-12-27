@@ -16,7 +16,7 @@ mutations = [
     ['snapshot', 'snapshots', 'allow omitted tables', 'image.keys() == columns.keys()', 'image.keys() <= columns.keys()'],
     ['snapshot', 'snapshots', 'ignore missing columns in a delta', 'row is None or row.keys() == columns[table]', 'row is None or row.keys() <= columns[table]'],
     ['snapshot', 'snapshots', 'trust ambiguous header names', 'or name.lower() in result', 'or False'],
-    ['snapshot', 'flows', 'compare different field selections', 'left.get("selection") != right.get("selection")', 'False'],
-    ['snapshot', 'flows', 'ignore conflicting starting rows', 'not snapshots.same_start(left["state"], right["state"])', 'False'],
+    ['snapshot', 'flow_layers', 'compare different field selections', 'left.get("selection") != right.get("selection")', 'False'],
+    ['snapshot', 'flow_layers', 'ignore conflicting starting rows', 'not snapshots.same_start(left["state"], right["state"])', 'False'],
     ['snapshot', 'contracts', 'check unavailable tables', 'or snapshots.covers(snapshots.scope(record), spec.get("state", {}))', 'or True'],
 ]

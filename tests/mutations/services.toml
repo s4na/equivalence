@@ -30,5 +30,5 @@ mutations = [
     ['outcome', 'races', 'leave document paths unescaped', '.replace("/", "~1")', ''],
     ['outcome', 'races', 'coerce booleans to integers in documents', 'observation_key(value) != observation_key(', 'value != ('],
     ['outcome', 'races', 'check only the first parallel result per service', 'for t in row["parallel"]', 'for t in row["parallel"][:1]'],
-    ['comparison', 'flows', 'hide different stores losing updates', 'layers["races"] = _verdict([], ["a conflict was observed on both sides"])', 'return unknown("conflict")'],
+    ['comparison', 'flow_comparison', 'hide different stores losing updates', 'layers["races"] = verdict([], ["a conflict was observed on both sides"])', 'return unknown("conflict")'],
 ]
