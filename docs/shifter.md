@@ -96,6 +96,31 @@ cannot establish a handler's behavior.
 
 For a partial conversion, [compare the component in isolation](shifter-parts.md).
 
+## Check the files of a partial project
+
+Use the same example or a fresh output from `shifter project --partial`.
+Keep the original source and generated project in separate directories.
+Choose the same trusted executable as above.
+
+```sh
+equiv reproduce-shifter-project --shifter "$SHIFTER" --root "$work/project" \
+  --source "$work/source" --json "$work/files.json"
+```
+
+The command runs `project --partial` on a private copy and compares
+directory entries and file contents, including the libraries. Exit 0
+prints `reproduced` and the number of files. A changed, missing or extra
+file gives `unknown 0` and exit 2. This result covers generated files only.
+An unresolved route can still return 501. The command does not compare
+permissions, inspect route bindings or run the application.
+
+For a Rails source or a Go schema, pass `--ruby` with the absolute path
+of a trusted Ruby interpreter. Shifter uses Active Record to check column
+names. For separate Go packages, use the module root as `--source` and
+preserve `go.mod`. Supply `--go-package`, `--sql-root` and `--schema` as
+paths relative to that root. Do not use `..`. Repeat `--table NAME` if
+you generated from a named table. The limits below also apply here.
+
 ## HTTP and SQLite evidence
 
 Each row identifies a handler and its planned status. For SQLite reads
