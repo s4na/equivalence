@@ -6,6 +6,8 @@ from .inventory import route_pattern, scan_routes
 from .model import Unsupported, require
 from .observation_json import observation_key, read_json
 from .shifter_bundle import verified_bundle
+from .shifter_guards import disabled_statuses
+from .shifter_sqlite import describe, http_status
 
 _SCOPE = (
     "Generated handler candidates only. Dispatch and runtime behavior are unobserved."
@@ -64,22 +66,32 @@ def _bindings(directory, document):
     return bindings
 
 
+def _plan(directory, doc):
+    bindings = _bindings(directory, doc)
+    disabled = disabled_statuses(directory, doc["target"], bindings)
+    rows = []
+    for pattern, (handler, endpoint) in bindings.items():
+        row = {
+            "pattern": pattern,
+            "handler": handler,
+            "kind": endpoint["kind"],
+            "status": http_status(endpoint.get("status")),
+        }
+        sqlite = describe(endpoint)
+        if sqlite is not None:
+            if handler in disabled:
+                sqlite["write_disabled_status"] = disabled[handler]
+            row["sqlite"] = sqlite
+        rows.append(row)
+    return {"target": doc["target"], "routes": rows}
+
+
 def inspect_shifter(root, executable):
     """Keep uncertainty explicit and never return SQL, source paths or arguments."""
     report = {"version": 1, "scope": _SCOPE, "result": "unknown", "routes": []}
     try:
         with verified_bundle(root, executable) as (directory, doc):
-            bindings = _bindings(directory, doc)
-            rows = [
-                {"pattern": key, "handler": handler, "kind": endpoint["kind"]}
-                for key, (handler, endpoint) in bindings.items()
-            ]
-            return {
-                **report,
-                "target": doc["target"],
-                "result": "candidates",
-                "routes": rows,
-            }
+            return {**report, **_plan(directory, doc), "result": "candidates"}
     except Unsupported as exc:
         return {**report, "reason": str(exc)}
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):

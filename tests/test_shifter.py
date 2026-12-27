@@ -30,7 +30,17 @@ class GeneratedBindings(unittest.TestCase):
         self.plan = {
             "origin": "rails",
             "routes": [self.route],
-            "endpoints": [{"kind": "one", "route": self.route, "status": 200}],
+            "endpoints": [
+                {
+                    "kind": "one",
+                    "route": self.route,
+                    "status": 200,
+                    "sql": "SELECT size FROM things WHERE id = ?",
+                    "args": [{"name": "id", "kind": "string"}],
+                    "fields": [{"name": "size", "kind": "integer"}],
+                    "missing_status": 404,
+                }
+            ],
             "issues": [],
         }
         self.router = {
@@ -83,7 +93,19 @@ class GeneratedBindings(unittest.TestCase):
         self.assertEqual(result["result"], "candidates")
         self.assertEqual(
             result["routes"],
-            [{"pattern": "GET /items/:", "handler": "endpoint0", "kind": "one"}],
+            [
+                {
+                    "pattern": "GET /items/:",
+                    "handler": "endpoint0",
+                    "kind": "one",
+                    "status": 200,
+                    "sqlite": {
+                        "operation": "select",
+                        "path_bindings": 1,
+                        "missing_status": 404,
+                    },
+                }
+            ],
         )
         args = self.run.call_args.args[0]
         self.assertEqual(args[:3], [self.tool, "app", "to-rails"])
