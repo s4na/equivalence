@@ -6,11 +6,12 @@ from pathlib import Path
 
 from equivalence.rails_action_callbacks import ActionCallbacks
 from equivalence.rails_graph import Evidence
+from equivalence.rails_members import Members
 from equivalence.syntax import children, field, text
 
 
 class Registrations(unittest.TestCase):
-    def compile(self, declarations, action="index"):
+    def resolve(self, declarations, action="index"):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         path = root / "app/controllers/items_controller.rb"
         path.parent.mkdir(parents=True)
@@ -19,7 +20,38 @@ class Registrations(unittest.TestCase):
         plan = ActionCallbacks(ctx, action)
         for node in children(ctx.parse("app/controllers/items_controller.rb")):
             plan.register(node, text(field(node, "method")), {})
-        return plan.before(), ctx.gaps
+        return plan.resolve(), ctx.gaps
+
+    def compile(self, declarations, action="index"):
+        callbacks, gaps = self.resolve(declarations, action)
+        return Members(action_callbacks=callbacks).callbacks, gaps
+
+    def test_invert_a_single_skip_predicate(self):
+        for kind, opposite in (("if", "unless"), ("unless", "if")):
+            with self.subTest(kind=kind):
+                items, gaps = self.resolve(f"""
+                    before_action :load
+                    skip_before_action :load, {kind}: :skip?
+                    after_action :audit, {kind}: :required?
+                """)
+                self.assertTrue(gaps)
+                self.assertEqual(
+                    [(c.name, c.condition.kind, c.condition.name) for c in items],
+                    [("load", opposite, "skip?"), ("audit", kind, "required?")],
+                )
+
+    def test_unresolved_conditions_do_not_become_unconditional(self):
+        for declarations in (
+            "before_action :load, if: -> { active? }",
+            "before_action :load, if: :enabled?, unless: :disabled?",
+            "before_action :load, if: :enabled?, only: actions",
+            "before_action :load, if: :enabled?; skip_before_action :load, if: :skip?",
+            "before_action :load; skip_before_action :load, unless: toggle",
+        ):
+            with self.subTest(declarations=declarations):
+                callbacks, gaps = self.resolve(declarations)
+                self.assertTrue(gaps)
+                self.assertEqual(callbacks, [])
 
     def test_skips_and_replacements_do_not_leave_obsolete_gaps(self):
         names, gaps = self.compile("""

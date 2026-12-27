@@ -18,7 +18,7 @@ class Members:
     # Named scopes, generated enum scopes and explicit singleton methods
     # share a single Ruby method table. Only the winning definition survives.
     class_methods: dict = factory(default_factory=dict)
-    callbacks: list = factory(default_factory=list)
+    action_callbacks: list = factory(default_factory=list)
     model_callbacks: list = factory(default_factory=list)
     conditional_callbacks: set = factory(default_factory=set)
     aliases: dict = factory(default_factory=dict)
@@ -37,6 +37,15 @@ class Members:
     extensions: dict = factory(default_factory=dict)
     enums: dict = factory(default_factory=dict)
     constants: dict = factory(default_factory=dict)
+
+    @property
+    def callbacks(self):
+        """Names of unconditional before actions in execution order."""
+        return [
+            item.name
+            for item in self.action_callbacks
+            if item.phase == "before" and item.condition is None
+        ]
 
     def define(self, node, private, singleton, direct):
         name = text(field(node, "name"))

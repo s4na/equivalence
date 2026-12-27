@@ -39,10 +39,43 @@ def _applies(action, opts, *, skip):
     return not selected or not skip
 
 
+@dataclass(frozen=True)
+class Condition:
+    kind: str
+    name: str
+    node: Node
+
+
+@dataclass(frozen=True)
+class Callback:
+    phase: str
+    name: str
+    node: Node
+    condition: Condition | None
+
+
+def _condition(action, opts, skip):
+    """Follow one symbol predicate only when every other filter is resolved."""
+    kinds = opts.keys() & {"if", "unless"}
+    if len(kinds) != 1:
+        return None
+    kind = kinds.pop()
+    predicate = opts[kind]
+    if predicate is None or predicate.type != "simple_symbol":
+        return None
+    other = {key: value for key, value in opts.items() if key != kind}
+    if _applies(action, other, skip=skip) is None:
+        return None
+    if skip:
+        kind = "unless" if kind == "if" else "if"
+    return Condition(kind, name_of(predicate), predicate)
+
+
 @dataclass
 class _Entry:
     node: Node
     active: bool | None
+    condition: Condition | None
 
 
 class ActionCallbacks:
@@ -58,6 +91,7 @@ class ActionCallbacks:
         opts = {**defaults, **keywords}
         skip = method.startswith("skip_")
         active = _applies(self.action, opts, skip=skip)
+        condition = _condition(self.action, opts, skip) if active is None else None
         phase = method.split("_")[-2]
         names = [name_of(a) for a in args if a.type == "simple_symbol"]
         if text(field(node, "receiver")) not in ("", "self"):
@@ -69,26 +103,27 @@ class ActionCallbacks:
             if a.type == "pair"
         ):
             self.ctx.gap("ambiguous controller callback options", node)
-            active = None
+            active = condition = None
         if not names or len(names) != len(args) or field(node, "block"):
             if active is not False:
                 self.ctx.gap("unsupported controller callback: " + method, node)
+            condition = None
             if len(names) != len(args):
                 active = None
         for name in names:
             key = phase, name
             if skip:
-                self._skip(key, node, method, opts, active)
+                self._skip(key, node, method, opts, active, condition)
             else:
                 # Re-registering a symbol replaces even an inherited filter
                 # which used different action restrictions.
-                self.entries[key] = _Entry(node, active)
+                self.entries[key] = _Entry(node, active, condition)
                 first = (
                     method.startswith("prepend_") or text(opts.get("prepend")) == "true"
                 )
                 self.entries.move_to_end(key, last=not first)
 
-    def _skip(self, key, node, method, opts, active):
+    def _skip(self, key, node, method, opts, active, condition):
         # Rails looks up the registration while loading the controller,
         # before applying any per-action restrictions.
         entry = self.entries.get(key)
@@ -102,20 +137,26 @@ class ActionCallbacks:
         elif active:
             entry.active = False
         elif entry.active is not False:
+            entry.condition = condition if entry.active else None
             entry.node = node
             entry.active = None
 
-    def before(self):
-        """Report unresolved effects only after resolving replacements and skips."""
-        names = []
+    def resolve(self):
+        """Keep actionable candidates and record uncertainty after replacements."""
+        callbacks = []
         for (phase, name), entry in self.entries.items():
             if entry.active is False:
                 continue
-            if phase != "before":
+            if phase == "around":
                 method = text(field(entry.node, "method"))
                 self.ctx.gap("unsupported controller callback: " + method, entry.node)
-            elif entry.active is None:
+                continue
+            if entry.active is None:
                 self.ctx.gap("conditional or dynamic callback", entry.node)
-            else:
-                names.append(name)
-        return names
+                if entry.condition is None:
+                    continue
+            if phase == "after":
+                method = text(field(entry.node, "method"))
+                self.ctx.gap("unverified controller callback: " + method, entry.node)
+            callbacks.append(Callback(phase, name, entry.node, entry.condition))
+        return callbacks
