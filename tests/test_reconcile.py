@@ -15,6 +15,7 @@ from equivalence.boundaries import (
 from equivalence.interventions import collect
 from equivalence.model import Unsupported
 from equivalence.reconcile import reconcile
+from equivalence.reconcile_dispatch import Dispatch
 from equivalence.reconcile_trials import influence_edges, paired_trials
 from equivalence.recording import Sample
 
@@ -191,7 +192,7 @@ class Reconciliation(unittest.TestCase):
         with (
             patch("equivalence.reconcile.trace_rails", return_value=TRACE),
             patch(
-                "equivalence.reconcile.resolve_route",
+                "equivalence.reconcile_dispatch.resolve_route",
                 return_value=concrete or TRACE["route"],
             ),
             patch(
@@ -233,6 +234,23 @@ class Reconciliation(unittest.TestCase):
                 "gauges": {"1": {"before": {"score": score}, "after": {"score": 5}}}
             }
         self.assertEqual(self.run_case(*pair).get("reason"), "conflicting initial rows")
+
+    def test_route_cache_is_shared_between_cases_only_within_one_comparison(self):
+        pair = [sample(), sample()]
+        route = TRACE["route"]
+        with patch(
+            "equivalence.reconcile_dispatch.resolve_route",
+            side_effect=[route, {"pattern": "GET /gauges/new"}],
+        ) as resolve:
+            first = Dispatch(None, route, (), [])
+            self.assertIsNone(first.mismatch(pair))
+            self.assertIsNone(first.mismatch(pair))
+            resolve.assert_called_once_with(None, "GET /gauges/1", ())
+            second = Dispatch(None, route, (), [])
+            self.assertEqual(
+                second.mismatch(pair),
+                "request dispatch does not identify the selected action",
+            )
 
     def test_evidence_is_local_to_one_dispatch(self):
         record = sample()

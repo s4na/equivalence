@@ -1,56 +1,32 @@
 """Separate runtime differences, source coverage gaps and controlled influences."""
 
 from collections import Counter
-from functools import lru_cache
 
-from . import go_boundaries, snapshots
+from . import go_boundaries
 from .boundaries import coverage, rails_candidates, validate
-from .contracts import valid_request, valid_state
 from .flows import ALL_LAYERS, compare_case
 from .inventory import route_pattern
-from .model import Unsupported, require
-from .rails_routes import resolve_route
+from .model import require
 from .rails_trace import trace_rails
+from .reconcile_dispatch import Dispatch
 from .reconcile_trials import influence_edges, paired_trials
-from .runtime import observation_key
 
 
-def _aligned(route, pair, resolve, overlaps):
-    if not all(
-        isinstance(record, dict)
-        and record.get("profile") in ("mysql", "http+state")
-        and record.get("projection", "sql") == "sql"
-        and not record.keys() & {"scenario", "races", "batch", "fixtures", "sources"}
-        and isinstance(record.get("issues", {}), dict)
-        and record.get("issues", {}).keys() <= set(ALL_LAYERS)
-        for record in pair
-    ):
-        return "missing or unsupported capture"
-    request = pair[0].get("request")
-    if not valid_request(request) or observation_key(request) != observation_key(
-        pair[1].get("request")
-    ):
-        return "missing or different request"
-    url = request["path"].partition("?")[0]
-    if (
-        any(s in url for s in ("#", "\\", "//", "{", "}"))
-        or " " in url
-        or any(p.startswith(":") or p in (".", "..") for p in url.split("/"))
-    ):
-        return "unsupported concrete request"
-    try:
-        matched = resolve(request["method"] + " " + url)
-    except Unsupported:
-        return "unresolved concrete request"
-    if matched != route or "possible_shadow_line" in matched:
-        return "request dispatch does not identify the selected action"
-    if go_boundaries.ambiguous(request, overlaps):
-        return "ambiguous Go dispatch"
-    if all(valid_state(row.get("state")) for row in pair) and not snapshots.same_start(
-        pair[0]["state"], pair[1]["state"]
-    ):
-        return "conflicting initial rows"
-    return None
+def _verdict(runtime_result, candidates, sides, row):
+    """Coverage gaps can weaken a match but cannot erase an observed difference."""
+    incomplete = (
+        any(c.gaps for c in candidates)
+        or any(
+            side["gaps"] or side["coverage"].keys() & {"unmeasured", "runtime_only"}
+            for side in sides
+        )
+        or any(
+            not edge["candidates"]
+            for key in ("measured_edges", "query_edges")
+            for edge in row.get(key, [])
+        )
+    )
+    return "unknown" if runtime_result == "match" and incomplete else runtime_result
 
 
 def _unassessed(case, reason, controls):
@@ -82,9 +58,7 @@ def reconcile(
     method, pattern = route["pattern"].split(" ", 1)
     key, _ = route_pattern(method, pattern, "ruby")
     candidates = [rails_candidates(trace, tables), go_boundaries.go_candidates(go, key)]
-    resolve = lru_cache(maxsize=512)(
-        lambda label: resolve_route(rails, label, wrappers)
-    )
+    dispatch = Dispatch(rails, route, wrappers, candidates[1].overlaps)
     assessed = paired_trials(left, right) if trials else None
     cases = list(assessed) if trials else sorted(left.keys() | right.keys())
     require(
@@ -105,7 +79,7 @@ def reconcile(
         if trials and case != "0" and baseline is None:
             rows.append(_unassessed(case, "unverified baseline dispatch", []))
             continue
-        if reason := _aligned(route, pair, resolve, candidates[1].overlaps):
+        if reason := dispatch.mismatch(pair):
             rows.append(_unassessed(case, reason, []))
             continue
         checked, projections = zip(
@@ -134,23 +108,7 @@ def reconcile(
                     controls[0], left["spec"], trace, candidates[0], baseline, current
                 )
             )
-        incomplete = (
-            any(c.gaps for c in candidates)
-            or any(
-                side["gaps"] or side["coverage"].keys() & {"unmeasured", "runtime_only"}
-                for side in sides
-            )
-            or any(
-                not edge["candidates"]
-                for key in ("measured_edges", "query_edges")
-                for edge in row.get(key, [])
-            )
-        )
-        row["result"] = (
-            "unknown"
-            if runtime["result"] == "match" and incomplete
-            else runtime["result"]
-        )
+        row["result"] = _verdict(runtime["result"], candidates, sides, row)
         rows.append(row)
     return {
         "version": 1,
