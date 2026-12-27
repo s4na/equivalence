@@ -412,7 +412,9 @@ def _ruby(call, wrappers=()):
     return [route_pattern(method, path, "ruby")[0] for method, path, _ in routes]
 
 
-def _scan(root, wrappers=()):
+def scan_routes(root, wrappers=()):
+    """Return normalized candidates and scan diagnostics for one directory."""
+    validate_wrappers(wrappers)
     root = Path(root)
     require(not root.is_symlink() and root.is_dir(), "expected a source directory")
     routes = root / "config/routes.rb"
@@ -486,9 +488,8 @@ def validate_wrappers(wrappers):
 
 def inventory(left, right, *, wrappers=()):
     """Compare sets of normalized syntax candidates. Registrations can be inactive."""
-    validate_wrappers(wrappers)
-    a, left_counts = _scan(left, wrappers)
-    b, right_counts = _scan(right, wrappers)
+    a, left_counts = scan_routes(left, wrappers)
+    b, right_counts = scan_routes(right, wrappers)
     return {
         "assumed_transparent": sorted(set(wrappers)),
         "shared": sorted(a & b),
