@@ -10,6 +10,11 @@ tests = [
     "test_shifter_rails_delivery.RailsDelivery.test_wrong_binding",
     "test_shifter_rails_delivery.RailsDelivery.test_wrong_target",
     "test_shifter_rails_delivery.RailsDelivery.test_empty_handler",
+    "test_shifter_rails_delivery.RailsDelivery.test_missing_http_dependency",
+    "test_shifter_rails_delivery.RailsDelivery.test_wrong_writer",
+    "test_shifter_rails_delivery.RailsDelivery.test_wrong_arity",
+    "test_shifter_mux.MuxBinding.test_lost_mux",
+    "test_shifter_mux.MuxBinding.test_alias_and_helper",
 ]
 mutations = [
     ['gate', 'shifter_delivery', 'trust a repeated omission of the Rails program', 'handlers(app, routes)', 'handlers(app, routes) if to_go else []'],
@@ -22,5 +27,10 @@ mutations = [
     ['delivery', 'shifter_go_delivery', 'accept a single responding arm', 'if False in branches:', 'if False:'],
     ['dispatch', 'shifter_rails_delivery', 'ignore Rails binding target', 'bindings[key] == route["target"]', 'True'],
     ['dispatch', 'shifter_rails_delivery', 'allow a replacement handler', 'shape == _normalize(route["target"])', 'shape != ""'],
+    ['runtime', 'shifter_rails_runtime', 'ignore missing runtime imports', '_CORE.keys() <= _loads(nodes[:-1])', 'True'],
+    ['writer', 'shifter_rails_writer', 'accept a response on the request', '_kind(receiver, refs) == "writer"', 'True'],
+    ['writer', 'shifter_rails_writer', 'skip the write argument count', 'len(args) == _PACKAGE_WRITES[package, method]', 'True'],
+    ['dispatch', 'shifter_mux', 'register on the wrong mux', 'self._reference(receiver) == ""', 'True'],
+    ['dispatch', 'shifter_mux', 'return an empty mux', 'self._reference(value) == ""', 'True'],
     ['delivery', 'shifter_rails_delivery', 'accept an empty handler lambda', 'require(responds, "missing response")', 'require(True, "missing response")'],
 ]
