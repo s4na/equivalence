@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 from .model import Unsupported, require
 from .route_keys import route_key
+from .trace_requirements import TRACE_LAYERS, TraceRequirements
 
 
 def url_for(label, inputs):
@@ -109,40 +110,10 @@ def read_json(data):
     return parsed
 
 
-TRACE_LAYERS = (
-    "http",
-    "mysql",
-    "sqlite",
-    "redis",
-    "search",
-    "dom",
-    "visual",
-    "actions",
-)
-
-
-def observations(left, right, *, required=(), requirements=None):
+def observations(left, right, *, required=(), requirements=None, fields=()):
     """Inputs are maps of synthetic case keys to ordered, normalized traces."""
     require(isinstance(left, dict) and isinstance(right, dict), "expected objects")
-    require(
-        isinstance(required, (list, tuple))
-        and all(layer in TRACE_LAYERS for layer in required),
-        "expected supported trace layers",
-    )
-    if requirements is None:
-        requirements = {}
-    require(
-        isinstance(requirements, dict)
-        and all(
-            isinstance(case, str)
-            and case
-            and isinstance(names, list)
-            and names
-            and all(name in TRACE_LAYERS for name in names)
-            for case, names in requirements.items()
-        ),
-        "expected nonempty per-case lists of supported trace layers",
-    )
+    plan = TraceRequirements(required, fields, requirements)
 
     # Keep true, 1 and 1.0 distinct. Missing or null layers lack evidence.
     def normalized(values):
@@ -153,15 +124,20 @@ def observations(left, right, *, required=(), requirements=None):
         }
 
     rows = []
-    for case in sorted(left.keys() | right.keys() | requirements.keys()):
+    for case in sorted(left.keys() | right.keys() | plan.cases.keys()):
         a, b = left.get(case, {}), right.get(case, {})
         require(isinstance(a, dict) and isinstance(b, dict), "expected layer objects")
         supplied = a.keys() | b.keys()
-        expected = supplied.union(required, requirements.get(case, ()))
+        expected = supplied | plan.layers(case)
         require(expected, "no layers")
         keys = [layer for layer in TRACE_LAYERS if layer in expected]
 
         results = verdict(normalized(a), normalized(b), keys)
+        # A concrete mismatch still takes precedence. Only identical evidence
+        # needs the additional check for fields missing from both sides.
+        for layer, result in results.items():
+            if result == "match" and not plan.covers(case, layer, a[layer]):
+                results[layer] = "unknown"
         if supplied.difference(TRACE_LAYERS):
             # Report the gap without disclosing arbitrary input keys.
             results["unsupported"] = "unknown"
