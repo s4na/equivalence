@@ -5,10 +5,13 @@ import json
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from equivalence.cli import main
 from equivalence.shifter import inspect_shifter
 
 
@@ -160,3 +163,28 @@ class GeneratedBindings(unittest.TestCase):
         tool.chmod(0o700)
         self.assertEqual(inspect_shifter(self.root, tool)["result"], "unknown")
         self.run.assert_not_called()
+
+    def test_cli_keeps_route_names_private_and_refuses_writing_inside_input(self):
+        self.sample()
+        report = Path(self.enterContext(TemporaryDirectory())) / "report.json"
+        args = [
+            "inspect-shifter",
+            "--root",
+            str(self.root),
+            "--shifter",
+            str(self.tool),
+            "--json",
+        ]
+        with redirect_stdout(StringIO()) as log:
+            self.assertEqual(main([*args, str(report)]), 0)
+        self.assertNotIn("items", log.getvalue())
+        self.assertEqual(json.loads(report.read_text())["result"], "candidates")
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as caught:
+            main([*args, str(self.root / "report.json")])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertFalse((self.root / "report.json").exists())
+        self.run.return_value.returncode = 1
+        unknown = report.with_name("unknown.json")
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main([*args, str(unknown)]), 2)
+        self.assertEqual(json.loads(unknown.read_text())["result"], "unknown")
