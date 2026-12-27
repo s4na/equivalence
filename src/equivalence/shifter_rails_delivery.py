@@ -3,135 +3,11 @@
 import re
 from pathlib import Path
 
-import tree_sitter_ruby
-from tree_sitter import Language, Parser
-
 from .model import Unsupported, require
+from .shifter_rails_runtime import _args, _calls, _local, _method, inspect_runtime
 from .syntax import children, field, function_body, literal, only, text, walk
 
-_LIMIT = 4 * 1024 * 1024
 _INVALID = (Unsupported, OSError, ValueError, LookupError, RecursionError)
-
-
-def _read(app, name):
-    path = app / name
-    require(
-        not path.parent.is_symlink() and not path.is_symlink() and path.is_file(),
-        "missing Ruby file",
-    )
-    with path.open("rb") as stream:
-        source = stream.read(_LIMIT + 1)
-    require(len(source) <= _LIMIT, "oversized Ruby file")
-    source.decode("utf8")
-    root = Parser(Language(tree_sitter_ruby.language())).parse(source).root_node
-    require(not root.has_error, "invalid Ruby file")
-    return children(root)
-
-
-def _method(node):
-    if node is not None and node.type == "call":
-        return text(field(node, "method"))
-    return ""
-
-
-def _args(node):
-    return children(field(node, "arguments"))
-
-
-def _local(node):
-    return _method(node) if field(node, "receiver") is None else ""
-
-
-def _calls(node, receiver, method):
-    return any(
-        _method(n) == method and text(field(n, "receiver")) == receiver
-        for n in walk(node)
-    )
-
-
-def _loads(nodes):
-    return {literal(only(_args(n))) for n in nodes if _local(n) == "require_relative"}
-
-
-def _members(nodes):
-    for node in nodes:
-        if _local(node) == "require":
-            continue
-        require(
-            node.type == "class" and text(field(node, "name")) == "ShiftedProgram",
-            "unexpected Ruby class",
-        )
-        yield from children(field(node, "body"))
-
-
-def _pair(node):
-    require(
-        node.type == "array" and len(children(node)) == 2, "expected a literal pair"
-    )
-    return tuple(map(literal, children(node)))
-
-
-def _program(app):
-    nodes = _read(app, "lib/program.rb")
-    require(
-        nodes
-        and {"rack.rb", "dispatch.rb", "actions.rb"} <= _loads(nodes[:-1])
-        and all(_local(n) == "require_relative" for n in nodes[:-1]),
-        "missing program dependencies",
-    )
-    constants = {}
-    for node in _members(nodes[-1:]):
-        name, value = text(field(node, "left")), field(node, "right")
-        array = field(value, "receiver")
-        require(
-            node.type == "assignment"
-            and name not in constants
-            and _method(value) == "freeze"
-            and array is not None
-            and array.type == "array",
-            "invalid dispatch constants",
-        )
-        constants[name] = array
-    return _pair(constants["FACTORY"]), list(
-        map(_pair, children(constants["REGISTRATIONS"]))
-    )
-
-
-def _runtime(app, factory):
-    boot = _read(app, "config/application.rb")
-    require("../lib/program" in _loads(boot), "program not loaded")
-    resolver = only(
-        [
-            item
-            for node in boot
-            for item in walk(node)
-            if item.type == "assignment"
-            and text(field(item, "left")) == "config.x.shifted_resolver"
-        ]
-    )
-    require(_calls(resolver, "ShiftedProgram.new", "serve"), "missing Rack resolver")
-    methods = {}
-    for name in ("dispatch", "rack", "actions"):
-        for node in _members(_read(app, f"lib/{name}.rb")):
-            if node.type == "method":
-                key = text(field(node, "name"))
-                require(key not in methods, "ambiguous method")
-                methods[key] = node
-    serve, build = methods["serve"], methods["build_mux"]
-    require(
-        any(text(n) == "initialize_types" for n in function_body(methods["initialize"]))
-        and any(
-            n.type == "assignment" and text(field(n, "left")).startswith("@methods[")
-            for n in function_body(methods["register"])
-        )
-        and any(text(field(n, "right")) == "FACTORY" for n in function_body(build))
-        and _calls(build, "", "typed_call" if factory[0] else "invoke")
-        and any(text(field(n, "right")) == "build_mux" for n in function_body(serve))
-        and _calls(serve, "mux", "fetch")
-        and _calls(serve, "fn", "call"),
-        "missing action dispatch",
-    )
-    return methods
 
 
 def _templates(methods, body):
@@ -170,50 +46,6 @@ def _templates(methods, body):
         if _local(n) == "call" and literal(_args(n)[1]) == "ExecuteTemplate":
             require(literal(_args(n)[3]) in names, "missing template")
     return aliases
-
-
-def _bindings(app):
-    draw = only(_read(app, "config/routes.rb"))
-    require(
-        _method(draw) == "draw"
-        and text(field(draw, "receiver")) == "Rails.application.routes",
-        "missing route declarations",
-    )
-    body = children(field(field(draw, "block"), "body"))
-    resolver = only([n for n in body if text(field(n, "left")) == "resolve_route"])
-    require(
-        text(field(resolver, "right")) == "Rails.application.config.x.shifted_resolver",
-        "missing resolver",
-    )
-    bind = only([n for n in body if text(field(n, "left")) == "bind"])
-    require(_calls(bind, "resolve_route", "call"), "missing resolver call")
-    result = {}
-    for node in body:
-        verb = _local(node)
-        if verb not in {"get", "post", "put", "patch", "delete", "options", "match"}:
-            continue
-        path, *pairs = _args(node)
-        path = literal(path)
-        if verb == "match":
-            via = only([p for p in pairs if text(field(p, "key")) == "via"])
-            verb = text(field(via, "value")).removeprefix(":")
-        entry = only([p for p in pairs if text(field(p, "key")) == "to"])
-        value = field(entry, "value")
-        require(
-            _method(value) == "call"
-            and text(field(value, "receiver")) == "bind"
-            and len(_args(value)) == 5,
-            "unbound route",
-        )
-        method, pattern, target = map(literal, _args(value)[:3])
-        expected = "/(" + pattern[1:] + ")" if pattern.startswith("/*") else pattern
-        key = method, pattern
-        require(
-            key not in result and method == verb.upper() and path == expected,
-            "inconsistent route binding",
-        )
-        result[key] = target
-    return result
 
 
 def _definitions(initializer):
@@ -439,9 +271,7 @@ def _normalize(target):
 def missing_rails_handlers(app: Path, routes: list[dict]) -> list[int]:
     """Return one-based gaps. This checks generated links, not dispatch semantics."""
     try:
-        factory, expected = _program(app)
-        bindings = _bindings(app)
-        methods = _runtime(app, factory)
+        factory, expected, bindings, methods = inspect_runtime(app)
         functions = _definitions(methods["initialize_types"])
         aliases = _templates(methods, _body(functions[factory], int(bool(factory[0]))))
         calls = _registrations(factory, functions)

@@ -29,6 +29,8 @@ end
 end
 """,
         "lib/program.rb": """require_relative 'dispatch.rb'
+require_relative 'functions.rb'
+require_relative 'http.rb'
 require_relative 'actions.rb'
 require_relative 'rack.rb'
 class ShiftedProgram
@@ -44,16 +46,72 @@ end
   def register(owner, name, fn)
     @methods[[owner, name]] = fn
   end
-  def invoke(owner, name, *args)
-    @methods.fetch([owner, name]).call(*args)
+  def global(name)
+    @methods.fetch(["", name])
+  end
+  def method_value(owner, value, name)
+    ->(*args) { typed_call(owner, value, name, *args) }
+  end
+  def typed_call(owner, value, name, *args)
+    @methods.fetch([owner, name]).call(value, *args)
+  end
+  def call(obj, name, *args)
+    case obj
+    when Mux, Response then web_call(obj, name, args)
+    end
   end
 end
 """,
-        "lib/rack.rb": """class ShiftedProgram
+        "lib/functions.rb": """class ShiftedProgram
+  def invoke(pkg, name, *args)
+    case pkg
+    when "" then builtin(name, args)
+    when "http" then http_function(name, args)
+    end
+  end
+  def builtin(name, args)
+    global(name).call(*args)
+  end
+end
+""",
+        "lib/http.rb": """class ShiftedProgram
+  Mux = Class.new(Hash)
+  Response = Struct.new(:status, :body)
+  def http_function(name, args)
+    case name
+    when "NewServeMux" then Mux.new
+    when "Handle", "HandleFunc" then bind_route(@default_mux, *args)
+    end
+  end
+  def web_call(obj, name, args)
+    case obj
+    when Mux
+      bind_route(obj, *args) if %w[HandleFunc Handle].include?(name)
+    when Response
+      write_status(obj, args.first) if name == "WriteHeader"
+      write_body(obj, args.first) if name == "Write"
+    end
+  end
+  def write_status(res, code)
+    res.status = code
+  end
+  def write_body(res, data)
+    write_status(res, 200) unless res.status
+    res.body.write(data)
+  end
+end
+""",
+        "lib/rack.rb": """require "stringio"
+class ShiftedProgram
+  def bind_route(mux, pattern, fn)
+    mux[pattern.split] = fn
+  end
   def serve(route, env)
     mux = build_mux
     fn = mux.fetch(route.values_at("method", "path"))
-    fn.call(env["out"], env["in"])
+    res = Response.new(nil, StringIO.new)
+    fn.call(res, env)
+    [res.status, {}, [res.body.string]]
   end
   def build_mux
     owner, name = FACTORY
@@ -100,6 +158,40 @@ class RailsDelivery(unittest.TestCase):
 
     def test_linked_route(self):
         self.assertEqual(self.missing(), [])
+
+    def test_missing_http_dependency(self):
+        for name in ("functions.rb", "http.rb"):
+            with self.subTest(name=name):
+                native_rails_fixture(self.app)
+                self.edit("lib/program.rb", f"require_relative '{name}'", "")
+                self.assertEqual(self.missing(), [1])
+                native_rails_fixture(self.app)
+                (self.app / "lib" / name).unlink()
+                self.assertEqual(self.missing(), [1])
+
+    def test_missing_runtime_link(self):
+        for name, before, after in (
+            ("dispatch", "def global(", "def alternate("),
+            ("dispatch", "def call(", "def alternate("),
+            ("dispatch", "web_call(obj, name, args)", "nil"),
+            ("dispatch", '@methods.fetch(["", name])', "nil"),
+            ("functions", "def invoke(", "def alternate("),
+            ("functions", "then http_function(name, args)", "then nil"),
+            ("functions", "global(name).call(*args)", "nil"),
+            ("http", "def web_call(", "def alternate("),
+            ("http", "bind_route(obj, *args)", "nil"),
+            ("http", "bind_route(@default_mux, *args)", "nil"),
+            ("http", "write_status(obj, args.first)", "nil"),
+            ("http", "write_body(obj, args.first)", "nil"),
+            ("http", "res.status = code", "nil"),
+            ("http", "res.body.write(data)", "nil"),
+            ("rack", "mux[pattern.split] = fn", "nil"),
+            ("rack", "[res.body.string]", "[]"),
+        ):
+            with self.subTest(name=name, before=before):
+                native_rails_fixture(self.app)
+                self.edit(f"lib/{name}.rb", before, after)
+                self.assertEqual(self.missing(), [1])
 
     def test_missing_named_handler(self):
         self.edit("lib/actions.rb", 'register("", "serve"', 'register("", "other"')
