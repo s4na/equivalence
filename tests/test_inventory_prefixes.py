@@ -69,6 +69,28 @@ class GeneratedGoPrefixes(unittest.TestCase):
         self.assertEqual(result["right_only"], [])
         self.assertEqual(result["right"]["unsupported"], 0)
 
+    def test_generated_metadata_can_precede_a_prefixed_capture(self):
+        source = _SOURCE.replace("/~{tag}", "/{tag}").replace(
+            'mux.style = "rails"',
+            'mux.style = "rails"\n    mux.extension = "json|txt"\n    mux.digits = []string{"tag"}',
+        )
+        self.assertEqual(self.scan(source)["right_only"], ["GET /cards/v:/:"])
+        wrapped = source.replace(
+            "bind(Route{})", 'withDefaults(bind(Route{}), map[string]string{"k":"ok"})'
+        )
+        self.assertEqual(self.scan(wrapped)["right_only"], ["GET /cards/v:/:"])
+        self.assertEqual(
+            self.scan(wrapped.replace("withDefaults", "other"))["right"]["unsupported"],
+            2,
+        )
+        for invalid in (
+            "other()",
+            "mux.digits = names",
+            'mux.digits = []string{"rev"}',
+        ):
+            result = self.scan(source.replace('mux.digits = []string{"tag"}', invalid))
+            self.assertEqual(result["right"]["unsupported"], 1)
+
     def test_other_registrations_keep_the_ordinary_go_grammar(self):
         (self.go / "web.go").write_text("""
             package shifted

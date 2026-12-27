@@ -89,10 +89,25 @@ yield `unknown`. For Rails, supply the application root and pass
 with Shifter. Shifter uses Ruby to parse the source. Keep both executables
 outside all input directories.
 
-This check uses default generation options. Projects requiring a separate
-schema, SQL root or route table, unresolved routes or parts, edits and
-extra files can prevent verification. An isolated converted library
-cannot establish a handler's behavior.
+For Rails input, Equivalence replays Shifter’s `--production` only if the
+output records `"production": true`. The router and the application plan
+must agree. For projects the flag belongs in `application`. Native Go
+output records it only in `shifted/routes.json`. Missing flags on both
+sides preserve the default. Invalid flags, conflicting records or production
+on a conversion from original Go source give `unknown` and exit 2.
+
+Equivalence passes the option only when converting the original Rails
+source, including before `--partial` on partial projects. Reverse inspection
+and the return step of an app round trip use no flag. The independent
+source inventory for `inspect-shifter --source` selects the production branch
+of literal `Rails.env.production?`, `Rails.env.development?` and
+`Rails.env.test?` checks in `if` and `unless`, including modifiers and
+optional `else`. Other conditions or `elsif` can leave the result unknown.
+The host environment has no effect. No application is started.
+
+Separate schemas, SQL roots or route tables, unresolved routes or parts,
+edits and extra files can prevent whole-server verification. An isolated
+converted library cannot establish a handler's behavior.
 
 For a partial conversion, [compare the component in isolation](shifter-parts.md).
 
@@ -236,6 +251,13 @@ even when the count stays the same. It omits the names and ignores their
 order. Changes to permitted input still appear as `filter`. An empty list,
 duplicate names or a name that does not identify a text column gives `unknown`.
 
+Rails route constraints in `digits` must name distinct whole path segments.
+An empty list, a prefixed capture or a missing parameter gives `unknown`.
+A change appears under `route` when comparing plans. For a Go root wildcard
+with `empty_tail: true`, the generated Rails declaration can use `/(*rest)`.
+The check requires the empty default and a binding to the original `/*rest`.
+This does not establish dispatch for the root request.
+
 For a Rails collection that first checks a parent by ID,
 `sqlite.parent_lookup` describes the extra SELECT. Its `segment` is the
 path position, counting from 1 including fixed parts. The first argument
@@ -299,7 +321,10 @@ so different expressions can still produce the same values.
 To check actual effects, record the HTTP response and the committed
 SQLite rows for each case. Use [offline traces](runtime.md#offline-traces-and-screenshots)
 with `--require-layer http --require-layer sqlite` so missing observations
-on both sides stay visible.
+on both sides stay visible. To catch an incorrect result shared by both
+apps, use `equiv flows` with `http+state` recordings and
+[independent contracts](jobs.md#check-response-headers-and-ids-across-requests)
+for headers, saved rows and IDs across requests.
 
 ## Interpret the result
 

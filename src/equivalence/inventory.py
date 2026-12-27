@@ -9,8 +9,9 @@ import tree_sitter_ruby
 from tree_sitter import Language, Parser
 
 from .inventory_patterns import go_key as _go_key
-from .inventory_patterns import route_pattern, shifter_handles
+from .inventory_patterns import route_pattern, ruby_paths, shifter_handles
 from .model import Unsupported, require
+from .production_routes import active_nodes, enclosing_guard
 from .route_keys import route_key
 from .syntax import children, field, literal, text, walk
 
@@ -169,11 +170,12 @@ def _options(args, allowed):
     )
 
 
-def _scopes(call, wrappers, on=None):
+def _scopes(call, wrappers, on=None, *, production=False):
     # Resolve nearest parent first. A collection excludes the parent id
     # only at that level. Singular resources never introduce one.
     path_scope = False
     for _ in range(32):
+        call = enclosing_guard(call) if production else call
         if call.parent.type not in ("body_statement", "block_body"):
             break
         call = call.parent.parent.parent
@@ -349,7 +351,7 @@ def _match_verbs(args):
     return methods
 
 
-def ruby_declaration(call, wrappers=()):
+def ruby_declaration(call, wrappers=(), *, production=False):
     """Retain enclosing scopes and actions until inventory normalizes the path."""
     verb = text(field(call, "method"))
     args = children(field(call, "arguments"))
@@ -361,7 +363,7 @@ def ruby_declaration(call, wrappers=()):
             require(on is None and value is not None, "ambiguous resource scope")
             on = _symbol(value)
             require(on in ("member", "collection"), "unsupported resource scope")
-    scopes = list(_scopes(call, wrappers, on))
+    scopes = list(_scopes(call, wrappers, on, production=production))
     if verb == "root" and scopes and scopes[0][0] == "resources" and not scopes[0][2]:
         scopes[0] = ("resources", scopes[0][1], "collection")
     scopes.reverse()
@@ -407,20 +409,14 @@ def ruby_declaration(call, wrappers=()):
     return scopes, [(method, url, None) for method in methods]
 
 
-def _ruby(call, wrappers=()):
-    _, routes = ruby_declaration(call, wrappers)
-    return [route_pattern(method, path, "ruby")[0] for method, path, _ in routes]
-
-
-def scan_routes(root, wrappers=()):
+def scan_routes(root, wrappers=(), *, production=False, empty_tails=None):
     """Return normalized candidates and scan diagnostics for one directory."""
     validate_wrappers(wrappers)
     root = Path(root)
     require(not root.is_symlink() and root.is_dir(), "expected a source directory")
     routes = root / "config/routes.rb"
-    ruby = (
-        not routes.parent.is_symlink() and not routes.is_symlink() and routes.is_file()
-    )
+    linked = routes.parent.is_symlink() or routes.is_symlink()
+    ruby = not linked and routes.is_file()
     parser = Parser(Language((tree_sitter_ruby if ruby else tree_sitter_go).language()))
     files = [routes] if ruby else _go_files(root)
     keys = set()
@@ -445,18 +441,22 @@ def scan_routes(root, wrappers=()):
             errors += 1
             continue
         prefixed = set() if ruby else shifter_handles(top)
-        for node in walk(top):
+        for node in active_nodes(top) if ruby and production else walk(top):
             if ruby:
-                if (
-                    node.type != "call"
-                    or text(field(node, "method")) not in _DECLARATIONS
-                ):
+                verb = text(field(node, "method"))
+                if node.type != "call" or verb not in _DECLARATIONS:
                     continue
             elif not _registration(node):
                 continue
             scanned += 1
             try:
-                for key in _ruby(node, wrappers) if ruby else _go(node, prefixed):
+                if ruby:
+                    _, paths = ruby_declaration(node, wrappers, production=production)
+                    paths = ruby_paths(node, paths, empty_tails)
+                    found = [route_pattern(m, p, "ruby")[0] for m, p in paths]
+                else:
+                    found = _go(node, prefixed)
+                for key in found:
                     duplicates += key in keys
                     keys.add(key)
             except Unsupported:

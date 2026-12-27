@@ -7,6 +7,7 @@ from contextlib import contextmanager
 
 from .model import require
 from .observation_json import observation_key, read_json
+from .shifter_options import application_options
 from .shifter_snapshot import snapshots
 from .shifter_source import project_plan, reproduce
 
@@ -35,6 +36,7 @@ def _manifest(directory):
     entry, prefix, direction = _TARGETS[doc["target"]]
     seal = f"{prefix} shifter.json SHA-256: {hashlib.sha256(raw).hexdigest()}\n"
     require((directory / entry).read_bytes().endswith(seal.encode()), "stale manifest")
+    application_options(directory, doc, project=False)
     return doc, direction
 
 

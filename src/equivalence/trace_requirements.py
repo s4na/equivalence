@@ -1,8 +1,7 @@
 """Check the evidence requested for each offline trace, independently of equality."""
 
-import re
-
 from .model import require
+from .observation_fields import MISSING, lookup, tokens
 
 TRACE_LAYERS = (
     "http",
@@ -17,32 +16,9 @@ TRACE_LAYERS = (
 
 
 def _field(pointer):
-    require(
-        isinstance(pointer, str)
-        and pointer.startswith("/")
-        and not re.search(r"~(?![01])", pointer),
-        "expected a JSON pointer to an observed field",
-    )
-    layer, *path = pointer[1:].split("/")
+    layer, *path = tokens(pointer)
     require(layer in TRACE_LAYERS and path, "expected a field within a supported layer")
-    return layer, tuple(key.replace("~1", "/").replace("~0", "~") for key in path)
-
-
-def _present(value, path):
-    # A null field is evidence of the value null. A null layer, in contrast,
-    # never provides evidence, even when the caller requires only that layer.
-    for key in path:
-        if isinstance(value, dict) and key in value:
-            value = value[key]
-        elif (
-            isinstance(value, list)
-            and re.fullmatch(r"0|[1-9][0-9]{0,15}", key)
-            and int(key) < len(value)
-        ):
-            value = value[int(key)]
-        else:
-            return False
-    return True
+    return layer, tuple(path)
 
 
 class TraceRequirements:
@@ -84,7 +60,7 @@ class TraceRequirements:
     def covers(self, case, layer, value):
         local = self.cases.get(case, {})
         return value is not None and all(
-            _present(value, path)
+            lookup(value, path) is not MISSING
             for group in (self.common, local)
             for path in group.get(layer, ())
         )

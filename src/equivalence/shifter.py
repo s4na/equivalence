@@ -17,7 +17,12 @@ _SCOPE = "Static plan and handler candidates only. Dispatch and runtime behavior
 def _bindings(directory, document):
     language = "go" if document["target"] == "to-go" else "ruby"
     bindings = planned_bindings(directory, document)
-    keys, stats = scan_routes(directory)
+    empty_tails = {
+        route["method"]: (route["path"], handler)
+        for handler, endpoint in bindings.values()
+        if (route := endpoint["route"]).get("empty_tail")
+    }
+    keys, stats = scan_routes(directory, empty_tails=empty_tails)
     require(
         language == stats["language"]
         and not any(

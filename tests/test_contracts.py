@@ -122,6 +122,38 @@ class CaseContract(unittest.TestCase):
             ["/body/a~1b", "/body/ok"],
         )
 
+    def test_headers_must_match_the_entire_recorded_selection(self):
+        capture = request()
+        spec = {"headers": {"Content-Type": "text/plain", "Vary": ["A", "B"]}}
+        self.assertEqual(check(capture, spec)["result"], "unknown")
+        headers = {"content-type": ["text/plain"], "vary": ["A", "B"]}
+        capture["http"]["headers"] = headers
+        self.assertEqual(check(capture, spec)["result"], "match")
+        headers["vary"].reverse()
+        del headers["content-type"]
+        headers["X-Extra"] = "secret"
+        result = check(capture, spec)
+        self.assertEqual(result["result"], "violation")
+        self.assertEqual(
+            result["checks"]["headers"]["paths"],
+            [
+                "/headers/content-type",
+                "/headers/vary/0",
+                "/headers/vary/1",
+                "/headers/x-extra",
+            ],
+        )
+        self.assertNotIn("secret", json.dumps(result))
+        for invalid in (None, {"X": [], "Y": 1}, {"A": "1", "a": "1"}):
+            capture["http"]["headers"] = invalid
+            self.assertEqual(check(capture, spec)["result"], "unknown")
+            with self.assertRaises(Unsupported):
+                check(capture, {"headers": invalid})
+        capture["http"]["headers"] = {}
+        self.assertEqual(check(capture, {"headers": {}})["result"], "match")
+        capture["issues"] = {"http": "partial"}
+        self.assertEqual(check(capture, {"headers": {}})["result"], "unknown")
+
     def test_job_contract(self):
         capture = request()
         work = job()
@@ -183,6 +215,7 @@ class CaseContract(unittest.TestCase):
             {"no_writes": False},
             {"no_writes": True, "publish_after_commit": "job"},
             {"batch": {"kind": "example", "args": []}, "body": {}},
+            {"batch": {"kind": "example", "args": []}, "headers": {}},
         ]:
             with self.subTest(spec=spec), self.assertRaises(Unsupported):
                 check(request(), spec)

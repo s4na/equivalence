@@ -291,6 +291,33 @@ class GeneratedBindings(unittest.TestCase):
         self.sample()
         self.unknown()
 
+    def test_optional_root_tail_requires_the_recorded_bind_and_empty_default(self):
+        self.plan["origin"] = "go"
+        self.route.update(path="/*rest", path_style="go", empty_tail=True)
+        self.plan["endpoints"] = [{"kind": "empty", "status": 204, "route": self.route}]
+        self.router["routes"] = [{**self.route, "target": "endpoint0"}]
+        self.sample("to-rails")
+        file = self.root / "config/routes.rb"
+        source = """Rails.application.routes.draw do
+  get "/(*rest)", to: bind.call("GET", "/*rest", "endpoint0", "main.go", 4), format: false, defaults: { rest: "" }
+end"""
+        file.write_text(source)
+        self.assertEqual(self.inspect()["routes"][0]["pattern"], "GET /*")
+        for before, after in (
+            ("/(*rest)", "/*rest"),
+            ('"/*rest"', '"/*other"'),
+            ('rest: ""', 'rest: "bad"'),
+        ):
+            file.write_text(source.replace(before, after))
+            self.unknown()
+        file.write_text(source)
+        self.run.reset_mock()
+        for flag in (False, "true", 1):
+            self.router["routes"][0]["empty_tail"] = flag
+            (self.root / "routes.json").write_text(json.dumps(self.router))
+            self.unknown()
+        self.run.assert_not_called()
+
     def test_rails_router_uses_reverse_inspection(self):
         self.sample("to-rails")
         self.assertEqual(self.inspect()["result"], "candidates")

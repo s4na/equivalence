@@ -106,6 +106,26 @@ class NativeFiles(unittest.TestCase):
         self.assertIn("unverified", report["scope"])
         self.assertFalse(self.run.call_args.kwargs["cwd"].exists())
 
+    def test_production_is_read_from_the_router_only(self):
+        self.routes["production"] = True
+        self.table.write_text(json.dumps(self.routes))
+        shutil.copyfile(self.table, self.reference / "shifted/routes.json")
+
+        def regenerate(command, **opts):
+            self.assertEqual(command[1:-2], ["native", "--production", "to-go"])
+            self.assertFalse(opts.get("shell"))
+            shutil.copytree(self.reference, command[-1])
+            return subprocess.CompletedProcess(command, 0)
+
+        self.run.side_effect = regenerate
+        self.assertEqual(self.check()["result"], "reproduced")
+        self.manifest.write_text(json.dumps({**self.info, "production": True}))
+        self.assertEqual(self.check()["result"], "unknown")
+        self.manifest.write_text(json.dumps({**self.info, "target": "to-rails"}))
+        self.table.rename(self.root / "routes.json")
+        self.assertEqual(self.check()["result"], "unknown")
+        self.run.assert_called_once()
+
     def test_edited_output_is_unknown_without_counts(self):
         (self.root / "actions.go").write_text("different data!")
         code, text, report = self.cli()
@@ -146,6 +166,8 @@ class NativeFiles(unittest.TestCase):
         first, second = self.routes["routes"]
         for changes in [
             {"format": "unknown"},
+            {"production": 1},
+            {"production": False},
             {"issues": [{"reason": "private"}]},
             {"routes": [first, first]},
             {"routes": [None, second]},

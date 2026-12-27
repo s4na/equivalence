@@ -1,6 +1,6 @@
 """Independent acceptance checks for labeled requests and standalone batches."""
 
-from . import batches, snapshots
+from . import batches, contract_ids, snapshots
 from .contract_result import aggregate
 from .model import require
 from .observation_json import observation_key
@@ -57,6 +57,7 @@ _FIELDS = {
     "batch": batches.descriptor,
     "status": lambda value: type(value) is int and 100 <= value < 600,
     "body": lambda value: True,  # Any JSON value, including null.
+    "headers": lambda value: snapshots.normalized_headers(value) is not None,
     "state": valid_state,
     "jobs": _jobs,
     "publish_after_commit": lambda value: isinstance(value, str) and value.strip(),
@@ -66,20 +67,29 @@ _FIELDS = {
 
 def validate(contracts):
     require(isinstance(contracts, dict) and contracts, "expected case contracts")
+    prepared = {}
     for name, spec in contracts.items():
         require(
             isinstance(name, str)
             and name.strip()
             and isinstance(spec, dict)
             and spec
-            and spec.keys() <= _FIELDS.keys(),
+            and spec.keys() <= _FIELDS.keys() | {"same_ids"},
             "expected named contracts with supported checks",
         )
+        prepared[name] = spec.copy()
         for field, value in spec.items():
-            require(_FIELDS[field](value), f"invalid {field} contract for case {name}")
+            if field == "same_ids":
+                prepared[name][field] = contract_ids.compile_groups(
+                    name, value, contracts
+                )
+            else:
+                require(
+                    _FIELDS[field](value), f"invalid {field} contract for case {name}"
+                )
         if "batch" in spec:
             require(
-                not spec.keys() & {"request", "status", "body"}
+                not spec.keys() & {"request", "status", "body", "headers"}
                 and spec.get("publish_after_commit") != "@request",
                 f"unexpected request checks in batch {name}",
             )
@@ -88,6 +98,8 @@ def validate(contracts):
                 not spec.get("state") and "publish_after_commit" not in spec,
                 f"conflicting write expectations for case {name}",
             )
+
+    return prepared
 
 
 def _writes(mysql):
@@ -136,10 +148,11 @@ def _no_writes(record, valid):
     }
 
 
-def inspect(record, spec, valid, changes, publication):
+def inspect(captures, case, spec, changes, publication):
     """Evaluate checks independently so one gap cannot hide a known violation."""
     if spec is None:
         return {"result": "unknown", "reason": "missing case contract"}
+    record, valid = captures[case]
     fields = {}
     actual = {}
     if "request" in valid:
@@ -148,6 +161,10 @@ def inspect(record, spec, valid, changes, publication):
         actual["batch"] = record["batch"]
     if "http" in valid:
         actual.update(status=record["http"]["status"], body=record["http"]["body"])
+        if "headers" in spec:
+            headers = snapshots.normalized_headers(record["http"].get("headers"))
+            if headers is not None:
+                actual["headers"] = headers
     elif (
         "request" in valid and "status" in spec and isinstance(record.get("http"), dict)
     ):
@@ -156,28 +173,28 @@ def inspect(record, spec, valid, changes, publication):
         status = record["http"].get("status")
         if type(status) is int and 100 <= status < 600 and status != spec["status"]:
             actual["status"] = status
-    if (
-        "state" in valid
-        and valid_state(record["state"])
-        and (
-            record.get("profile") != snapshots.PROFILE
-            or snapshots.covers(snapshots.scope(record), spec.get("state", {}))
-        )
+    if "state" in valid and (
+        record.get("profile") != snapshots.PROFILE
+        or snapshots.covers(snapshots.scope(record), spec.get("state", {}))
     ):
         actual["state"] = record["state"]
     else:
-        valid.discard("state")
+        valid = valid - {"state"}
     if "jobs" in valid:
         actual["jobs"] = [
             {k: job[k] for k in ("kind", "args", "parent")}
             for job in record["jobs"]["events"]
         ]
     for field, expected in spec.items():
-        if field == "publish_after_commit" and valid:
+        if field == "same_ids":
+            fields[field] = contract_ids.check(expected, captures)
+        elif field == "publish_after_commit" and valid:
             fields[field] = publication(record, expected)
         elif field == "no_writes" and valid:
             fields[field] = _no_writes(record, valid)
         elif field in actual:
+            if field == "headers":
+                expected = snapshots.normalized_headers(expected)
             paths = list(changes(expected, actual[field], "/" + field))
             if field == "jobs":
                 paths.extend(

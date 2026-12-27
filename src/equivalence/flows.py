@@ -4,7 +4,7 @@ from collections import Counter
 
 from . import contracts as acceptance
 from .flow_comparison import compare_case, variation
-from .flow_contracts import assess_contract, publication
+from .flow_contracts import assess_contracts, publication
 from .flow_fields import (
     ALL_LAYERS,
     EVIDENCE,
@@ -41,7 +41,7 @@ def flows(
 ):
     """Compare the cases and report independent contract and publication checks."""
     if contracts is not None:
-        acceptance.validate(contracts)
+        contracts = acceptance.validate(contracts)
         require(publish_after_commit is None, "select one source of publication checks")
     require(
         isinstance(left, dict)
@@ -76,8 +76,6 @@ def flows(
         needed = [*required, *requirements.get(case, ())]
         a, b = left.get(case, {}), right.get(case, {})
         row = compare_case(a, b, required=needed)
-        if contracts is not None:
-            row["contract"] = assess_contract(a, b, contracts.get(case))
         if publish_after_commit is not None:
             require(
                 isinstance(publish_after_commit, str) and publish_after_commit.strip(),
@@ -97,6 +95,8 @@ def flows(
             counts.setdefault(name, Counter())[
                 row["layers"][name]["result"] if row["layers"] else "unknown"
             ] += 1
+    if contracts is not None:
+        assess_contracts(rows, left, right, contracts)
     return {
         "version": 1,
         "scope": "Observed requests and batches only. Paths are JSON pointers within each layer.",

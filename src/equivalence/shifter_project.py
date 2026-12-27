@@ -7,6 +7,7 @@ from pathlib import Path
 from .model import Unsupported, require
 from .observation_json import read_json
 from .shifter_coverage import project_coverage
+from .shifter_options import application_options
 from .shifter_snapshot import snapshots
 from .shifter_source import reproduced_files
 
@@ -24,9 +25,11 @@ def _inside(root, name, *, file=False):
     return target
 
 
-def _arguments(inputs, target, package, sql_root, schema, table):
+def _arguments(inputs, manifest, package, sql_root, schema, table):
     source = inputs.source
-    args = ["project", "--partial"]
+    target = manifest.get("target")
+    options = application_options(inputs.apps[0], manifest, project=True)
+    args = ["project", *options, "--partial"]
     if target == "to-go":
         require(
             inputs.ruby is not None, "Rails source requires an explicit Ruby executable"
@@ -92,10 +95,9 @@ def reproduce_project(
                 isinstance(manifest, dict) and not (app / "shifter.json").exists(),
                 "ambiguous project",
             )
-            target = manifest.get("target")
-            args = _arguments(inputs, target, package, sql_root, schema, table)
+            args = _arguments(inputs, manifest, package, sql_root, schema, table)
             report["files"] = reproduced_files(inputs, args)
-            report["target"] = target
+            report["target"] = manifest["target"]
             if require_endpoints:
                 report["coverage"], reason = project_coverage(app, manifest)
                 if reason:
