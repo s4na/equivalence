@@ -451,12 +451,12 @@ class RailsDelivery(unittest.TestCase):
         self.edit("lib/actions.rb", 'call(w, "WriteHeader", 201)', "nil")
         self.assertEqual(self.missing(), [2])
 
-    def check_package_helpers(self, cases):
+    def check_package_helpers(self, cases, entry='invoke("", "@helper1", "blue")'):
         self.second_handler()
         self.edit(
             "lib/actions.rb",
             'call(w, "WriteHeader", 204)',
-            'call(w, "Write", cast("[]byte", invoke("", "@helper1", "blue")))',
+            f'call(w, "Write", cast("[]byte", {entry}))',
         )
         path = self.app / "lib" / "actions.rb"
         source = path.read_text()
@@ -506,6 +506,37 @@ class RailsDelivery(unittest.TestCase):
         prefix = 'register("", "@helper1", ->(v) { value, err = invoke("url", "QueryUnescape", v); '
         self.check_package_helpers(
             (prefix + body + "; nil })", expected) for body, expected in cases
+        )
+
+    def test_entry_calls_local_helper(self):
+        ordinary = (
+            'register("", "label", ->(v) { return invoke("", "@helper1", v); nil })\n'
+        )
+        final = 'register("", "@helper1", ->(v) { return v; nil })'
+        self.check_package_helpers(
+            (
+                (ordinary + final, []),
+                (ordinary, [1]),
+                (ordinary + final.replace("return v", "return nil"), [1]),
+                (ordinary.replace("->(v)", "->(v, extra)") + final, [1]),
+                (ordinary.replace("@helper1", "label"), [1]),
+                (ordinary.replace("@helper1", "len"), []),
+                ("", [1]),
+            ),
+            'invoke("", "label", "blue")',
+        )
+
+    def test_method_calls_local_helper(self):
+        ordinary = 'register("Paint", "label", ->(p, v) { return invoke("", "@helper1", v); nil })\n'
+        final = 'register("", "@helper1", ->(v) { return v; nil })'
+        self.check_package_helpers(
+            (
+                (ordinary + final, []),
+                (ordinary, [1]),
+                (ordinary.replace("->(p, v)", "->(v)") + final, [1]),
+                (ordinary.replace("Paint", "Note") + final, [1]),
+            ),
+            'typed_call("Paint", p, "label", "blue")',
         )
 
     def test_nested_package_helpers(self):

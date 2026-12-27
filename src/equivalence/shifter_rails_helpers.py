@@ -51,7 +51,14 @@ class LinkedHelpers:
         self.linked = {}
 
     def register(self, name, fn):
-        returns_value = _returns(children(field(field(fn, "body"), "body")))
+        # Ordinary entry functions can return no values. Linked Go
+        # functions are limited to the subset with an explicit result.
+        body = children(field(field(fn, "body"), "body"))
+        returns_value = (
+            _returns(body)
+            if name[0] == "" and name[1].startswith("@helper")
+            else any(part.type != "nil" for part in body)
+        )
         valid = name not in self.arity and fn.type == "lambda" and returns_value
         params = children(field(fn, "parameters"))
         fixed = all(p.type == "identifier" for p in params)
@@ -61,20 +68,29 @@ class LinkedHelpers:
 
     def _references(self, fn):
         for node in walk(fn):
-            if _method(node) != "invoke":
+            op = _method(node)
+            if op not in {"invoke", "typed_call"}:
                 continue
             args = _args(node)
-            if len(args) < 2 or args[1].type != "string":
-                continue
-            name = literal(args[1])
-            if not name.startswith("@helper"):
-                continue
+            require(_local(node) == op and len(args) >= 2, "invalid helper call")
+            owner = literal(args[0])
+            if op == "typed_call":
+                require(owner and len(args) >= 3, "invalid method call")
+                label = literal(args[2])
+            else:
+                label = literal(args[1])
+                if label.startswith("@helper"):
+                    require(
+                        re.fullmatch(r"@helper[1-9][0-9]*", label) and not owner,
+                        "invalid linked function",
+                    )
+                elif owner or label in {"len", "min", "max", "delete", "append"}:
+                    continue
+            # The receiver counts as an argument for a typed method.
+            name = (owner, label)
             require(
-                _local(node) == "invoke"
-                and literal(args[0]) == ""
-                and re.fullmatch(r"@helper[1-9][0-9]*", name)
-                and self.arity.get(name) == len(args) - 2
-                and all(arg.type != "splat_argument" for arg in args[2:]),
+                self.arity.get(name) == len(args) - 2
+                and all(arg.type != "splat_argument" for arg in args),
                 "unresolved local helper",
             )
             yield name
