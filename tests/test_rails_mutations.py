@@ -35,6 +35,20 @@ class RecordMutations(unittest.TestCase):
             [q["node"] for q in report["queries"]],
         )
 
+    def test_shorthand_keywords_and_json_keys_resolve_the_same_binding(self):
+        fields, (read, write) = self.update(
+            """
+              value = params[:amount]
+              row.update!(value:)
+              render json: { value:, stored: row.value }
+            """,
+            expected="traced",
+        )
+        self.assertEqual(fields["/value"]["inputs"], ["amount"])
+        self.assertEqual(fields["/value"]["queries"], [])
+        self.assertEqual(fields["/stored"]["inputs"], ["amount", "id"])
+        self.assertEqual(fields["/stored"]["queries"], [read, write])
+
     def test_attribute_alias_shares_writes_in_both_directions(self):
         for column, reader in (("value", "amount"), ("amount", "value")):
             with self.subTest(column=column):
