@@ -127,6 +127,20 @@ class Trace(Relations):
             _Exit(value, self.writes.copy(), _instance(env), tuple(self.guards))
         )
 
+    def identifier(self, name, node, env):
+        if name in env:
+            return env[name]
+        if "self" in env:
+            return call(self, node, env, name, env["self"], [])
+        if name == "params":
+            key = self.emit("parameter group", "params", node, [])
+            self.prefixes[key] = []
+            return key
+        if self.controller and name in self.controller.methods:
+            return self.invoke(name, self.controller.methods[name], env, [], [])
+        self.gap("unresolved binding: " + name, node)
+        return self.emit("unknown", name, node, [])
+
     def expr(self, node, env):
         if node is None:
             return None

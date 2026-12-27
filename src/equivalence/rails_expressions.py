@@ -37,7 +37,7 @@ def evaluate(ctx, node, env):
     if kind in ("identifier", "instance_variable", "self"):
         if kind == "instance_variable" and "self" in env:
             ctx.gap("model instance state may persist between calls", node)
-        return _identifier(ctx, text(node), node, env)
+        return ctx.identifier(text(node), node, env)
     if kind in ("constant", "scope_resolution"):
         name = text(node)
         key = ctx.emit("constant", name, node, [])
@@ -92,21 +92,6 @@ def evaluate(ctx, node, env):
         return ctx.emit("literal", name_of(node) or kind, node)
     ctx.gap("unsupported expression: " + kind, node)
     return ctx.emit("unknown", kind, node)
-
-
-def _identifier(ctx, name, node, env):
-    if name in env:
-        return env[name]
-    if "self" in env:
-        return call(ctx, node, env, name, env["self"], [])
-    if name == "params":
-        key = ctx.emit("parameter group", "params", node, [])
-        ctx.prefixes[key] = []
-        return key
-    if ctx.controller and name in ctx.controller.methods:
-        return ctx.invoke(name, ctx.controller.methods[name], env, [], [])
-    ctx.gap("unresolved binding: " + name, node)
-    return ctx.emit("unknown", name, node, [])
 
 
 def _method(ctx, node, env):
