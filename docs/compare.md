@@ -2,6 +2,8 @@
 
 **English** · [日本語](compare.ja.md) · [Guides](README.md) · [Overview](../README.md)
 
+For a calculation outside an HTTP handler, [compare standalone functions](functions.md).
+
 - [Try the synthetic examples](#try-the-synthetic-examples)
 - [Library](#library)
 - [What the result covers](#what-the-result-covers)
