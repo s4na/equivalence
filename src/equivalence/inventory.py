@@ -15,7 +15,7 @@ _VERBS = {"get", "post", "put", "patch", "delete", "options", "head"}
 _DECLARATIONS = _VERBS | {"resources", "resource", "match", "mount", "root"}
 _SKIP = {"vendor", "test", "tests", "testdata", "node_modules", "tmp"}
 _OPTIONS = {"as", "constraints", "defaults", "format", "controller"}
-_RESOURCE_OPTIONS = _OPTIONS | {"only", "except", "module", "param"}
+_RESOURCE_OPTIONS = _OPTIONS | {"only", "except", "module", "param", "path"}
 _FILE_LIMIT = 4 * 1024 * 1024
 
 
@@ -246,7 +246,10 @@ def _scopes(call, wrappers, on=None):
             path_scope = False
             continue
         if kind == "namespace":
-            require(_options(args[1:], _OPTIONS | {"module"}), "unsupported namespace")
+            require(
+                _options(args[1:], _OPTIONS | {"module", "path"}),
+                "unsupported namespace",
+            )
         else:
             require(
                 kind == "scope"
@@ -266,7 +269,7 @@ def _scope_args(args):
     return args[:first], args[first:]
 
 
-def _scope_path(args):
+def _scope_path(args, *, allow_empty=False):
     positional, options = _scope_args(args)
     nodes = [
         field(a, "value")
@@ -285,13 +288,33 @@ def _scope_path(args):
         path = "/" + literal(nodes[0]).strip("/")
     else:
         return ""
+    if path == "/" and allow_empty:
+        return ""
     _, slots = route_key("GET", path, "ruby")
     require(
         path != "/"
-        and not any(re.fullmatch(r"id|controller|action|parent_\d+", n) for n in slots),
+        and not any(
+            re.fullmatch(r"id|controller|action|format|parent_\d+", n) for n in slots
+        ),
         "ambiguous scope parameter",
     )
     return path
+
+
+def _named_path(args):
+    """Only the URL changes. Keep the declared name for the controller and keys."""
+    first = args[0]
+    name = _symbol(first) if first.type == "simple_symbol" else literal(first)
+    require(re.fullmatch(r"[a-zA-Z_]\w*", name), "unsupported resource name")
+    paths = [
+        field(arg, "value")
+        for arg in args[1:]
+        if text(field(arg, "key")).removeprefix(":") == "path"
+    ]
+    if not paths:
+        return "/" + name
+    require(len(paths) == 1 and paths[0] is not None, "ambiguous path override")
+    return _scope_path(paths, allow_empty=True)
 
 
 def _resources(prefix, args, plural):
@@ -299,7 +322,7 @@ def _resources(prefix, args, plural):
         _options(args[1:], _RESOURCE_OPTIONS),
         "unsupported resources",
     )
-    path = prefix + "/" + _symbol(args[0])
+    path = prefix + _named_path(args)
     item = path + "/:id" if plural else path
     routes = {
         "show": [("GET", item)],
@@ -332,8 +355,37 @@ def _resources(prefix, args, plural):
         )
         actions = selected if key == "only" else actions - selected
     return [
-        (method, url, action) for action in actions for method, url in routes[action]
+        (method, url or "/", action)
+        for action in actions
+        for method, url in routes[action]
     ]
+
+
+def _match_verbs(args):
+    """Expand a static via option as a unit, never a guessed subset."""
+    require(all(arg.type == "pair" for arg in args[1:]), "dynamic match options")
+    values = [
+        field(arg, "value")
+        for arg in args[1:]
+        if text(field(arg, "key")).removeprefix(":") == "via"
+    ]
+    require(len(values) == 1 and values[0] is not None, "missing or ambiguous via")
+    value = values[0]
+    if value.type in ("array", "symbol_array", "string_array"):
+        values = children(value)
+    require(0 < len(values) <= len(_VERBS), "unsupported verb count")
+    methods = []
+    for node in values:
+        if node.type in ("bare_symbol", "bare_string"):
+            method = text(node)
+        elif node.type == "simple_symbol":
+            method = _symbol(node)
+        else:
+            method = literal(node)
+        require(method.isascii() and method.lower() in _VERBS, "unsupported verb")
+        require(method.upper() not in methods, "duplicate verb")
+        methods.append(method.upper())
+    return methods
 
 
 def ruby_declaration(call, wrappers=()):
@@ -357,7 +409,7 @@ def ruby_declaration(call, wrappers=()):
         if kind == "scope":
             prefix += _scope_path(parent_args)
         else:
-            prefix += "/" + _symbol(parent_args[0])
+            prefix += _named_path(parent_args)
         if kind == "resources" and member != "collection":
             prefix += f"/:parent_{i}"
     if verb in ("resource", "resources"):
@@ -370,16 +422,28 @@ def ruby_declaration(call, wrappers=()):
         )
         return scopes, [("GET", prefix or "/", None)]
 
-    require(
-        verb in _VERBS and _options(args[1:], _OPTIONS | {"to", "action", "on"}),
-        "unsupported route options",
-    )
+    allowed = _OPTIONS | {"to", "action", "on"}
+    if verb == "match":
+        allowed.add("via")
+        methods = _match_verbs(args)
+        require(
+            args[0].type == "pair"
+            or any(
+                text(field(opt, "key")).removeprefix(":") in ("to", "controller")
+                for opt in args[1:]
+            )
+            or any(kind in ("resource", "resources") for kind, _, _ in scopes),
+            "missing match target",
+        )
+    else:
+        require(verb in _VERBS, "unsupported route verb")
+        methods = [verb.upper()]
+    require(_options(args[1:], allowed), "unsupported route options")
     node = field(args[0], "key") if args[0].type == "pair" else args[0]
     require(node is not None, "missing path")
     path = _symbol(node) if node.type == "simple_symbol" else literal(node)
-    if not path.startswith("/"):
-        path = "/" + path
-    return scopes, [(verb.upper(), prefix + path, None)]
+    url = (prefix + "/" + path.strip("/")).rstrip("/") or "/"
+    return scopes, [(method, url, None) for method in methods]
 
 
 def _ruby(call, wrappers=()):

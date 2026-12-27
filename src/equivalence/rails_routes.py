@@ -11,6 +11,7 @@ from .inventory import (
     _DECLARATIONS,
     _FILE_LIMIT,
     _VERBS,
+    _match_verbs,
     _scope_args,
     _symbol,
     route_pattern,
@@ -82,7 +83,7 @@ def _plural(name):
 
 
 def _resource(kind, args, options):
-    name = _symbol(args[0])
+    name = _name(args[0])
     if "controller" in options:
         controller = _name(options["controller"])
     else:
@@ -129,7 +130,7 @@ def _resolve(call, scopes, method, path, action):
         if "module" in options:
             modules.append(_name(options["module"]))
         elif kind == "namespace":
-            modules.append(_symbol(args[0]))
+            modules.append(_name(args[0]))
         if kind in ("namespace", "scope"):
             require("controller" not in options, "unsupported controller scope")
             continue
@@ -207,14 +208,12 @@ def _may_shadow(call, method, path):
     options = {text(field(a, "key")).lstrip(":"): field(a, "value") for a in args[1:]}
     if verb in _VERBS and "via" not in options and verb.upper() != method:
         return False
-    via = text(options.get("via"))
-    if (
-        verb == "match"
-        and via.startswith(":")
-        and via[1:] in _VERBS
-        and via[1:].upper() != method
-    ):
-        return False
+    if verb == "match":
+        try:
+            if method not in _match_verbs(args):
+                return False
+        except Unsupported:
+            pass  # An unknown verb list may include this method.
     # A scope, conditional declaration or engine may supply its own prefix.
     if not args or verb not in _VERBS | {"match"}:
         return True
