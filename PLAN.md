@@ -170,7 +170,7 @@ Fizzy と Campfire の既存の採点も再実行し、結果が変わらない�
 
 [ONCE](https://github.com/basecamp/once/tree/864ec7c61ebeb11ede79dbe6eef1beb5b4cbe19f) のインストーラー配信サーバーを
 [Shifter](https://github.com/s4na/shifter/tree/75d0f1a11b80b31bbb7aeed1f9b371bbb904f8f9) で Rails に変換し、
-[Equivalence](https://github.com/s4na/equivalence/tree/3e251e21679c710692ba10d14b8b63dfd2e7f9bc) で静的に検査した。
+[Equivalence](https://github.com/s4na/equivalence/tree/d0a44f137524ed57c4e18ccb632e7d8cd4400db2) で静的に検査した。
 再生成した 22 ファイルが一致し、2 経路とも登録先から応答処理までたどれた。
 アプリは起動していない。両経路とも実行記録がなく、判定は `unknown`。
 
