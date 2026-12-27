@@ -94,6 +94,8 @@ schema, SQL root or route table, unresolved routes or parts, edits and
 extra files can prevent verification. An isolated converted library
 cannot establish a handler's behavior.
 
+For a partial conversion, [compare the component in isolation](shifter-parts.md).
+
 ## HTTP and SQLite evidence
 
 Each row identifies a handler and its planned status. For SQLite reads
