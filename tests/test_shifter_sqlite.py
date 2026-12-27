@@ -10,6 +10,55 @@ from equivalence.shifter_sqlite import describe, http_status
 
 
 class SQLiteCandidates(unittest.TestCase):
+    def test_a_parent_lookup_requires_the_first_path_binding_and_a_json_404(self):
+        args = [
+            {"name": "area", "kind": "rails_integer"},
+            {"name": "size", "kind": "string"},
+        ]
+        endpoint = {
+            "kind": "list",
+            "route": {"method": "GET", "path": "/pages/:size/in/:area"},
+            "sql": "SELECT title FROM pages WHERE area_id = ? AND size = ?",
+            "args": args,
+            "parent_table": "areas",
+            "missing_status": 404,
+            "missing": {"error": "missing area"},
+        }
+        self.assertEqual(
+            describe(endpoint, origin="rails"),
+            {
+                "operation": "select",
+                "path_bindings": 2,
+                "parent_lookup": {
+                    "operation": "select",
+                    "binding": 1,
+                    "segment": 4,
+                    "missing_status": 404,
+                },
+            },
+        )
+        with self.assertRaises(Unsupported):
+            describe(endpoint, origin="go")
+        for change in (
+            {"parent_table": ""},
+            {"parent_table": "two words"},
+            {"kind": "one"},
+            {"kind": "empty"},
+            {"route": {**endpoint["route"], "method": "POST"}},
+            {"args": args[::-1]},
+            {"args": [args[0], {"kind": "string", "name": "other"}]},
+            {"args": [], "sql": "SELECT title FROM pages"},
+            {"missing_status": 410},
+            {"missing": []},
+        ):
+            with self.subTest(change=change), self.assertRaises(Unsupported):
+                describe({**endpoint, **change}, origin="rails")
+        for key in ("parent_table", "missing", "missing_status"):
+            partial = endpoint.copy()
+            del partial[key]
+            with self.subTest(key=key), self.assertRaises(Unsupported):
+                describe(partial, origin="rails")
+
     def test_json_and_path_command_omits_values(self):
         command = {
             "sql": "UPDATE pages SET size = ? WHERE id = ?",
