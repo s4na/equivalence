@@ -64,10 +64,14 @@ for the alternatives tested and the limits of the proposed comparison.
 
 ## Keep CI runs focused
 
-- Run the relevant checks locally first. When local verification is sufficient,
-  keep it local. Do not push individual commits just to trigger CI.
-- Keep commits focused and push them together when the change is ready for
-  review. Let the latest PR run finish and fix failures before merging.
+- Keep local checks small. Run a focused regression test for the changed
+  contract and the relevant offline linters. Use GitHub Actions for the
+  full test suite, compatibility matrix, service stacks and proofs. Run a
+  larger local check only to reproduce a failure or cover a gap in CI.
+- Group related implementation, tests and guide updates in one reviewable
+  PR. Keep commits focused. Finish the local review before pushing the batch.
+  Use a draft for work in progress. Wait for the latest checks and review
+  before merging. Keep unrelated changes separate.
 - Avoid rerunning the same checks on an unchanged revision or immediately
   after merging the tested tree. Rerun only failed jobs for transient errors.
   Use a manual run when the change still needs full CI coverage.

@@ -63,24 +63,8 @@ jobs:
         run: make lint-modules
       - run: make lint-code
       - run: make test
-
-  integration:
-    if: *ready
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - &checkout
-        uses: *checkout-action
-        with:
-          persist-credentials: false
-      - *python
-      - *go
-      - *ruby
-      - run: |
-          bundle install & gems=$!
-          python -m pip install '.[visual,services]'
-          wait "$gems"
-      - run: bundle exec make integration
+      - name: Exercise the in-process Rails and Go servers
+        run: bundle exec make integration
 
   ruby-compatibility:
     if: *ready
@@ -91,7 +75,10 @@ jobs:
       matrix:
         ruby: ['3.3', '3.4', '4.0', '4.1']
     steps:
-      - *checkout
+      - &checkout
+        uses: *checkout-action
+        with:
+          persist-credentials: false
       - *python
       - uses: *setup-ruby
         with:
@@ -187,18 +174,8 @@ jobs:
           python -m pip install '.[services]'
           wait "$images"
           wait "$gems"
-      - run: EQUIV_SERVICE_SUITE=catalog bundle exec make services
-
-  service-races:
-    if: *ready
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - *checkout
-      - *python
-      - run: python -m pip install '.[services]'
-      # Let each service boot as soon as its own image arrives.
-      - run: EQUIV_SERVICE_SUITE=races make services
+      - name: Check the catalog and race suites on one disposable stack
+        run: bundle exec make services
 
   probes:
     if: *ready
@@ -207,10 +184,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [requests, mutations, races, recovery, crash]
+        # Each invocation still owns its temporary directory and databases.
+        shards: ['requests mutations', 'races', 'recovery crash']
     env:
       COMPOSE_FILE: compose.yaml:.github/compose.ci.yaml
-      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ matrix.shards }}
     steps:
       - *checkout
       - *python
@@ -230,7 +208,11 @@ jobs:
       - name: Compare real Rails and Go traces
         run: |
           binding=$(docker compose port mysql 3306)
-          DB_PORT="${binding##*:}" python tests/probes/check.py --host-drivers --shard "$SHARD"
+          export DB_PORT="${binding##*:}"
+          read -ra parts <<< "$SHARDS"
+          for shard in "${parts[@]}"; do
+            python tests/probes/check.py --host-drivers --shard "$shard"
+          done
       - if: always()
         run: docker compose stop --timeout 2
 

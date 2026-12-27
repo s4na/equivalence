@@ -2,12 +2,22 @@
 
 **English** · [日本語](development.ja.md) · [Guides](README.md) · [Overview](../README.md)
 
-Run the relevant checks locally and push related commits together.
+Run a focused regression test and the relevant offline checks locally.
+Keep related code, tests and guides in one PR. Push the reviewed commits
+together. Use a draft while the change is still in progress.
+
 [CI](../.github/workflows/ci.yml) checks the latest revision of each PR ready
 for review. Changes limited to the README pairs, Markdown in `docs/`, `AGENTS.md` and `PLAN.md`
 only run the [README checks](../.github/workflows/readmes.yml). Other changes
-run both workflows in parallel. Merging does not trigger another run. Use
-**Actions → CI → Run workflow** when a revision needs a full check.
+run both workflows in parallel. Merging does not trigger another run.
+
+The unit and integration tests share one installation. The catalog and
+race tests share a disposable service stack. Three jobs run all five MySQL
+probe groups. Each invocation creates fresh databases. If a runner fails
+temporarily, retry only the failed jobs.
+
+Use **Actions → CI → Run workflow** for a full manual check. To reproduce
+a failure locally, select the relevant commands below.
 
 ```sh
 python -m pip install -e '.[visual]' ruff==0.17.8
