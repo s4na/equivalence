@@ -1,4 +1,5 @@
 tests = [
+    "test_shifter_rails_delivery.RailsDelivery.test_redirect_uses_the_committed_headers",
     "test_shifter_gaps.GapAudit.test_identical_missing_program_despite_complete_evidence",
     "test_shifter_native.NativeFiles.test_schema_gaps_survive_reproduction",
     "test_shifter_go_delivery.GoDelivery.test_private_shadow",
@@ -21,6 +22,8 @@ tests = [
     "test_shifter_rails_delivery.RailsDelivery.test_redirect_runtime",
 ]
 mutations = [
+    ['redirect', 'shifter_rails_runtime', 'accept an empty header snapshot', 'return snapshot == "res.headers.transform_values(&:dup)"', 'return True'],
+    ['redirect', 'shifter_rails_runtime', 'use stale headers from before dispatch', 'not dispatch < binding < result', 'False'],
     ['gate', 'shifter_delivery', 'trust a repeated omission of the Rails program', 'handlers(app, routes)', 'handlers(app, routes) if to_go else []'],
     ['gate', 'shifter_delivery', 'trust a repeated omission of Go methods', 'handlers(app, routes)', '[] if to_go else handlers(app, routes)'],
     ['dispatch', 'shifter_go_delivery', 'ignore a framework override', '_responds(body, builtins, delegate, depth)', '_responds(body, responses, delegate, depth)'],

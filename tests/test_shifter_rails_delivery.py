@@ -313,6 +313,36 @@ class RailsDelivery(unittest.TestCase):
                 self.edit("lib/actions.rb", 'w, r, "/ink", 302', args)
                 self.assertEqual(self.missing(), [1])
 
+    def test_redirect_uses_the_committed_headers(self):
+        commit = "res.sent = res.headers.transform_values(&:dup)"
+        snapshot = (
+            "headers = (res.sent || res.headers).transform_keys(&:downcase)"
+            ".transform_values { |vs| vs.one? ? vs.first : vs }"
+        )
+        for name, before, after in (
+            ("http", commit, "res.sent = {}"),
+            ("http", commit, "nil"),
+            ("http", commit, commit + "\n    res.sent = {}"),
+            ("rack", "res.sent || res.headers", "{} || res.headers"),
+            (
+                "rack",
+                "fn.call(res, env)\n    " + snapshot,
+                snapshot + "\n    fn.call(res, env)",
+            ),
+        ):
+            with self.subTest(name=name, after=after):
+                self.redirect()
+                self.edit("lib/http.rb", ":body, :headers)", ":body, :headers, :sent)")
+                self.edit(
+                    "lib/http.rb",
+                    "res.status = code",
+                    "res.status = code\n    " + commit,
+                )
+                self.edit("lib/rack.rb", "headers = res.headers", snapshot)
+                self.assertEqual(self.missing(), [])
+                self.edit(f"lib/{name}.rb", before, after)
+                self.assertEqual(self.missing(), [1])
+
     def test_redirect_runtime(self):
         for name, before, after in (
             ("http", "redirect(*args)", "nil"),

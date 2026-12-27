@@ -302,6 +302,52 @@ def _redirect_body(fn):
     return False
 
 
+def _rack_headers(serve, write_status):
+    # A committed response prefers the snapshot. Observing res.headers
+    # somewhere in a fallback does not establish where the values came from.
+    dispatch = only(
+        [
+            index
+            for index, node in enumerate(serve)
+            if _method(node) == "call" and text(field(node, "receiver")) == "fn"
+        ]
+    )
+    binding = only(
+        [
+            index
+            for index, node in enumerate(serve)
+            if text(field(node, "left")) == "headers"
+        ]
+    )
+    result = only(
+        [
+            index
+            for index, n in enumerate(serve)
+            if n.type == "array"
+            and len(children(n)) == 3
+            and text(children(n)[1]) == "headers"
+        ]
+    )
+    if not dispatch < binding < result:
+        return False
+    source = text(field(serve[binding], "right"))
+    if source == "res.headers":
+        return True
+    if source != (
+        "(res.sent || res.headers).transform_keys(&:downcase)"
+        ".transform_values { |vs| vs.one? ? vs.first : vs }"
+    ):
+        return False
+    snapshot = only(
+        [
+            text(field(n, "right"))
+            for n in function_body(write_status)
+            if text(field(n, "left")) == "res.sent"
+        ]
+    )
+    return snapshot == "res.headers.transform_values(&:dup)"
+
+
 def supports_redirect(methods):
     """Check the optional package call once. Other handlers do not depend on it."""
     try:
@@ -336,16 +382,7 @@ def supports_redirect(methods):
                 )
                 for node in children(field(setter, "body"))
             )
-            and any(
-                text(field(n, "left")) == "headers" and _calls(n, "res", "headers")
-                for n in serve
-            )
-            and any(
-                n.type == "array"
-                and len(children(n)) == 3
-                and text(children(n)[1]) == "headers"
-                for n in serve
-            )
+            and _rack_headers(serve, methods["write_status"])
         )
     except (Unsupported, KeyError):
         return False
