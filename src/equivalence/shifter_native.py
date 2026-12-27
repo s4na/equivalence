@@ -21,7 +21,7 @@ def _registrations(app):
     manifest = read_json((app / "shifter-native.json").read_bytes())
     require(
         isinstance(manifest, dict)
-        and set(manifest) == {"format", "target", "routes"}
+        and set(manifest) - {"all_functions"} == {"format", "target", "routes"}
         and manifest["format"] == "shifter-native-v1"
         and manifest["target"] in ("to-go", "to-rails")
         and type(manifest["routes"]) is int
@@ -57,7 +57,14 @@ def _registrations(app):
         route_pattern(method, path, "ruby")
         require((method, path) not in seen, "repeated native registration")
         seen.add((method, path))
-    return target, len(seen), router_options(router, rails=target == "to-go")
+    options = router_options(router, rails=target == "to-go")
+    if "all_functions" in manifest:
+        require(
+            target == "to-rails" and manifest["all_functions"] is True,
+            "invalid Go declaration option",
+        )
+        options.append("--all-functions")
+    return target, len(seen), options
 
 
 # Account for module syntax without interpreting dependencies. Exclude

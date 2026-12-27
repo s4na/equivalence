@@ -53,7 +53,7 @@ def _check_empty_tail(route, rails):
 
 
 def router_options(router, *, rails):
-    """Native output has only the router to identify the generation mode."""
+    """Read production selection and validate constraints in the route table."""
     require(isinstance(router, dict), "invalid route table")
     production = _production(router)
     require(not production or rails, "production requires original Rails input")

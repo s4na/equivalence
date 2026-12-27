@@ -28,7 +28,8 @@ class ModuleReplay(unittest.TestCase):
         self.mod = self.source / "go.mod"
         self.mod.write_text("module example.org/paint\ngo 1.22\n")
         (self.entry / "entry.go").write_text(
-            'package ink\nfunc register(){http.HandleFunc("GET /private",serve)}'
+            'package ink\nfunc routes(){http.HandleFunc("GET /private",serve)}\n'
+            "func serve(w http.ResponseWriter, r *http.Request){w.WriteHeader(204)}"
         )
         (self.source / "other.go").write_text(
             'package other\nfunc register(){http.HandleFunc("GET /other",serve)}'
@@ -91,8 +92,28 @@ class ModuleReplay(unittest.TestCase):
         )
         result = json.loads(report.read_text())
         self.assertFalse(any(result["gaps"]["source"].values()))
+        self.assertFalse(any(result["gaps"]["declarations"].values()))
         self.assertEqual(result["gaps"]["untested"], [1])
         self.assertNotIn("cmd/ink", report.read_text() + stdout.getvalue())
+
+    def test_all_functions_requires_an_explicit_boolean(self):
+        info = json.loads(self.manifest.read_text())
+        for flag in (False, 1, "true", None):
+            with self.subTest(flag=flag):
+                self.manifest.write_text(json.dumps({**info, "all_functions": flag}))
+                self.assertEqual(self.check("cmd/ink")["result"], "unknown")
+        self.runner.assert_not_called()
+        self.manifest.write_text(json.dumps({**info, "all_functions": True}))
+        self.assertEqual(self.check("cmd/ink")["result"], "reproduced")
+        self.assertEqual(
+            self.runner.call_args.args[0][1:-2],
+            ["native", "--all-functions", "--package", "cmd/ink", "to-rails"],
+        )
+        self.assertEqual(self.check(None)["result"], "reproduced")
+        self.assertEqual(
+            self.runner.call_args.args[0][1:-2],
+            ["native", "--all-functions", "to-rails"],
+        )
 
     def test_root_package_is_an_explicit_selection(self):
         self.assertEqual(self.check(".")["result"], "reproduced")

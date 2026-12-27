@@ -99,7 +99,7 @@ def audit(report, app, source, evidence, *, test_plan=None, manifest=None, table
     }
     if manifest is None:
         gaps.update(native_gaps(source, app, routes, to_go=to_go))
-        report["scope"] += " Includes static links to generated native handlers."
+        report["scope"] += " Includes source declaration and generated handler checks."
         if "schema" in gaps:
             report["scope"] += " Includes static schema checks, without running SQL."
     report["gaps"] = gaps

@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from equivalence.shifter_delivery import native_gaps
 from equivalence.shifter_go_delivery import missing_go_handlers
 
 _ROUTES = [
@@ -113,6 +114,18 @@ class GoDelivery(unittest.TestCase):
 
     def gaps(self):
         return missing_go_handlers(self.app, _ROUTES)
+
+    def test_skipped_class_without_route(self):
+        source = Path(self.enterContext(TemporaryDirectory()))
+        (source / "app").mkdir()
+        (source / "app" / "jobs.rb").write_text(
+            "class FoldJob < ActiveJob::Base; def perform; end; end"
+        )
+        gaps = native_gaps(source, self.app, _ROUTES, to_go=True)
+        self.assertEqual(gaps["unresolved_handlers"], [])
+        self.assertEqual(
+            gaps["declarations"], {"missing_classes": 1, "missing_methods": 1}
+        )
 
     def test_inherited_view_and_static(self):
         self.assertEqual(self.gaps(), [])

@@ -230,6 +230,11 @@ The same input limits below apply. Keep the generated code private. This
 check neither builds nor runs the server. It cannot establish whether every
 source route was found, which handler runs or how it behaves.
 
+If Shifter recorded `all_functions` as `true` in `shifter-native.json`,
+Equivalence passes `--all-functions` to the trusted generator. This option
+requires Go input. Use `--audit-gaps` to compare declarations independently
+of the choice recorded in the manifest.
+
 ### Include local Go helpers
 
 When using a Shifter version that supports `--package`, pass the Go
@@ -321,6 +326,20 @@ The JSON report uses one-based positions in `routes.json`:
   Unrecognized code shapes can remain unresolved. A matching response
   recording cannot fill in a missing handler. These checks cannot prove
   that a response runs on every path or has the right contents.
+- For native output, `declarations` compares the original definitions with
+  generated registrations, including code without an HTTP route. A missing
+  registration can be intentional. For example, a generator may exclude
+  background jobs or skip Go functions unreachable from the chosen factory.
+  For Rails, the check counts classes (`missing_classes`) and methods
+  (`missing_methods`) declared explicitly or via macros such as `attr_reader`
+  in `app/**/*.rb`. For Go it checks functions (`missing_functions`) and methods
+  (`missing_methods`) in the entry package, excluding tests and other packages.
+  Missing bodies count as omissions, as do mismatched parameter counts or
+  variadic parameters when translating from Go. Dynamic method definitions
+  and build constraints can make the comparison unavailable.
+  A positive count or an `unavailable` comparison leaves the result at
+  `unknown`, even with matching responses on every route. These checks
+  cannot establish that a method body implements the same behavior.
 - For native Rails to Go, `schema` gives the same difference counts when
   either side has a schema. A missing or unreadable counterpart sets
   `unavailable`. Either a difference or an unavailable check leaves the
