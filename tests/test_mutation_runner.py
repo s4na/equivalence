@@ -110,9 +110,40 @@ class Sample(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Missing test module", result.stderr)
 
+    def prepare_suites(self):
+        names = ("z", "a", "sample", "b", "c")
+        for name in names:
+            self.suite.with_name(f"{name}.toml").write_text(
+                'tests = ["test_sample"]\nmutations = [["a", "sample", "change", "1", "2"]]\n'
+            )
+        (self.suite.parents[1] / "mutation_inventory.toml").write_text(
+            "".join(f"{name} = [1, 1]\n" for name in names)
+        )
+
+    def test_inventory_before_sharding(self):
+        with (
+            patch.object(check_mutations, "SUITES", self.suite.parent),
+            patch.object(check_mutations, "check_suite", return_value=True) as run,
+            patch.object(sys, "argv", ["runner", "--shard", "1"]),
+        ):
+            # sample normally runs only on shard 2.
+            for loss in ("suite", "tests", "mutations"):
+                self.prepare_suites()
+                if loss == "suite":
+                    self.suite.unlink()
+                else:
+                    lines = self.suite.read_text().splitlines()
+                    lines[int(loss == "mutations")] = f"{loss} = []"
+                    self.suite.write_text("\n".join(lines))
+                with (
+                    self.subTest(loss=loss),
+                    self.assertRaisesRegex(ValueError, "inventory"),
+                ):
+                    check_mutations.main()
+                run.assert_not_called()
+
     def test_shards_partition_all_suites_in_sorted_order(self):
-        for name in ("z", "a", "sample", "b", "c"):
-            self.suite.with_name(f"{name}.toml").touch()
+        self.prepare_suites()
         for shard, expected in [(1, ["a", "c", "z"]), (2, ["b", "sample"])]:
             with (
                 patch.object(check_mutations, "SUITES", self.suite.parent),

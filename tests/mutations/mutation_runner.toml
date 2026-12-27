@@ -1,5 +1,6 @@
 # The unchanged parent checks the modified runner on small disposable suites.
 tests = [
+    "test_mutation_runner.MutationRunner.test_inventory_before_sharding",
     "test_mutation_runner.MutationRunner.test_failing_baseline_stops_the_run",
     "test_mutation_runner.MutationRunner.test_only_test_failures_kill_mutants",
     "test_mutation_runner.MutationRunner.test_mutant_losing_a_test_or_not_imported_is_invalid",
@@ -7,6 +8,8 @@ tests = [
     "test_mutation_runner.MutationRunner.test_shards_partition_all_suites_in_sorted_order",
 ]
 mutations = [
+    ['selection', 'scripts.check_mutations', 'lose a whole suite', 'if set(expected) != set(suites):', 'if False:'],
+    ['selection', 'scripts.check_mutations', 'ignore fewer checks', 'if counts != expected[name]:', 'if False:'],
     ['baseline', 'scripts.check_mutations', 'allow a failing baseline', 'if failures or not baseline:', 'if not baseline:'],
     ['evidence', 'scripts.check_mutations', 'ignore skipped tests', 'result.skipped or result.expectedFailures', 'result.expectedFailures'],
     ['evidence', 'scripts.check_mutations', 'accept repeated tests', 'or len(set(result.started)) != expected', 'or False'],
