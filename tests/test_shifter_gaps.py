@@ -27,7 +27,9 @@ class GapAudit(unittest.TestCase):
         (self.project / "config").mkdir()
         self.go = self.input / "service.go"
         self.go.write_text(
-            'package site\nfunc register(){http.HandleFunc("GET /private",handler)}'
+            'package site\nimport "net/http"\n'
+            'func routes() http.Handler {m:=http.NewServeMux();m.HandleFunc("GET /private",serve);return m}\n'
+            "func serve(w http.ResponseWriter, r *http.Request){w.WriteHeader(204)}"
         )
         self.rb = self.project / "config/routes.rb"
         self.rb.write_text(
@@ -252,6 +254,16 @@ class GapAudit(unittest.TestCase):
         self.assertEqual(result["gaps"]["unresolved_handlers"], [1])
         self.assertEqual(result["gaps"]["generated"]["absent"], [])
         self.assertEqual(result["gaps"]["untested"], [])
+
+    def test_native_repeated_missing_function(self):
+        native_rails_fixture(self.project)
+        self.assertEqual(self.run_audit(native=True)["result"], "reproduced")
+        self.go.write_text(self.go.read_text() + "\nfunc privateBackground() {}")
+        result = self.run_audit(native=True)
+        self.assertEqual(result["result"], "unknown")
+        self.assertEqual(result["gaps"]["unresolved_handlers"], [])
+        self.assertEqual(result["gaps"]["untested"], [])
+        self.assertEqual(result["gaps"]["declarations"]["missing_functions"], 1)
 
     def test_native_routes_need_cases_too(self):
         native_rails_fixture(self.project)

@@ -28,7 +28,8 @@ class ModuleReplay(unittest.TestCase):
         self.mod = self.source / "go.mod"
         self.mod.write_text("module example.org/paint\ngo 1.22\n")
         (self.entry / "entry.go").write_text(
-            'package ink\nfunc register(){http.HandleFunc("GET /private",serve)}'
+            'package ink\nfunc routes(){http.HandleFunc("GET /private",serve)}\n'
+            "func serve(w http.ResponseWriter, r *http.Request){w.WriteHeader(204)}"
         )
         (self.source / "other.go").write_text(
             'package other\nfunc register(){http.HandleFunc("GET /other",serve)}'
@@ -91,6 +92,7 @@ class ModuleReplay(unittest.TestCase):
         )
         result = json.loads(report.read_text())
         self.assertFalse(any(result["gaps"]["source"].values()))
+        self.assertFalse(any(result["gaps"]["declarations"].values()))
         self.assertEqual(result["gaps"]["untested"], [1])
         self.assertNotIn("cmd/ink", report.read_text() + stdout.getvalue())
 
