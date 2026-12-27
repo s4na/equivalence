@@ -451,9 +451,8 @@ class RailsDelivery(unittest.TestCase):
         self.edit("lib/actions.rb", 'call(w, "WriteHeader", 201)', "nil")
         self.assertEqual(self.missing(), [2])
 
-    def test_missing_package_helper(self):
+    def check_package_helpers(self, cases):
         self.second_handler()
-        registration = 'register("", "@helper1", ->(v) { return v; nil })'
         self.edit(
             "lib/actions.rb",
             'call(w, "WriteHeader", 204)',
@@ -461,7 +460,19 @@ class RailsDelivery(unittest.TestCase):
         )
         path = self.app / "lib" / "actions.rb"
         source = path.read_text()
-        for replacement in (
+        for replacement, expected in cases:
+            with self.subTest(replacement=replacement):
+                path.write_text(source)
+                self.edit(
+                    "lib/actions.rb",
+                    'register("", "serve"',
+                    replacement + '\n    register("", "serve"',
+                )
+                self.assertEqual(self.missing(), expected)
+
+    def test_missing_package_helper(self):
+        registration = 'register("", "@helper1", ->(v) { return v; nil })'
+        invalid = (
             "",
             registration.replace("@helper1", "@helper2"),
             registration.replace('""', '"Other"'),
@@ -472,15 +483,46 @@ class RailsDelivery(unittest.TestCase):
             registration.replace("return v", "return nil; return v"),
             registration.replace("return v", "unused = ->() { return v }"),
             registration + "\n" + registration,
-        ):
-            with self.subTest(replacement=replacement):
-                path.write_text(source)
-                self.edit(
-                    "lib/actions.rb",
-                    'register("", "serve"',
-                    replacement + '\n    register("", "serve"',
-                )
-                self.assertEqual(self.missing(), [1])
+        )
+        self.check_package_helpers((source, [1]) for source in invalid)
+
+    def test_package_helper_return_paths(self):
+        cases = (
+            ("if err != nil; return v; end; return value", []),
+            ("if err != nil; return v; else; return value; end", []),
+            (
+                "if err; return v; elsif value; return value; else; return [v, nil]; end",
+                [],
+            ),
+            ("if err != nil; return v; end; return nil", [1]),
+            ("if err != nil; return v; end; return", [1]),
+            ("if err != nil; return nil; end; return value", [1]),
+            ("if err != nil; return; else; return value; end", [1]),
+            ("if err != nil; return v; else; return nil; end", [1]),
+            ("if err != nil; if v; return nil; end; return v; end; return value", [1]),
+            ("unless err; return (nil); end; return v", [1]),
+            ("return nil if err; return value", [1]),
+        )
+        prefix = 'register("", "@helper1", ->(v) { value, err = invoke("url", "QueryUnescape", v); '
+        self.check_package_helpers(
+            (prefix + body + "; nil })", expected) for body, expected in cases
+        )
+
+    def test_nested_package_helpers(self):
+        chain = """register("", "@helper1", ->(v) { return invoke("", "@helper2", v); nil })
+    register("", "@helper2", ->(v) { return invoke("", "@helper3", v); nil })
+    """
+        last = 'register("", "@helper3", ->(v) { return v; nil })'
+        self.check_package_helpers(
+            (
+                (chain + last, []),
+                (chain, [1]),
+                (chain + last.replace("->(v)", "->(v, x)"), [1]),
+                (chain + last.replace("return v", "return nil"), [1]),
+                (chain.replace("@helper3", "@helper1"), [1]),
+                (chain.replace("@helper3", "@helper2"), [1]),
+            )
+        )
 
     def test_repeated_package_helper(self):
         self.second_handler()
@@ -535,6 +577,8 @@ class RailsDelivery(unittest.TestCase):
             'register("", "@helper4", ->(v) { return v; nil })\n    register("", "serve"',
         )
         self.assertEqual(self.missing(), [])
+        self.edit("lib/actions.rb", "return v", 'return invoke("", "@helper5", v)')
+        self.assertEqual(self.missing(), [1, 2])
 
     def test_root_wildcard(self):
         self.routes[0]["path"] = "/*parts"
