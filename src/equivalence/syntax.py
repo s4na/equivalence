@@ -44,3 +44,17 @@ def literal(node):
         "dynamic string",
     )
     return raw[1:-1]
+
+
+def only(items):
+    require(len(items) == 1, "expected one expression")
+    return items[0]
+
+
+def statements(block):
+    if block is None:
+        return []
+    seq = children(block)
+    if len(seq) == 1 and seq[0].type == "statement_list":
+        return children(seq[0])
+    return seq

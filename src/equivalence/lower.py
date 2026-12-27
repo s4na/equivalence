@@ -5,22 +5,7 @@ import re
 import z3
 
 from .model import Graph, Reply, Term, Unsupported, binary, require
-from .syntax import children, field, literal, text
-
-
-def only(items):
-    require(len(items) == 1, "expected one expression")
-    return items[0]
-
-
-def statements(block):
-    if block is None:
-        return []
-    seq = children(block)
-    if len(seq) == 1 and seq[0].type == "statement_list":
-        return children(seq[0])
-    return seq
-
+from .syntax import children, field, literal, only, statements, text
 
 SIGNED = ("int", "int8", "int16", "int32", "int64")
 
