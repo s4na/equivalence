@@ -36,6 +36,7 @@ a map from layer name to a normalized observation. For example,
   "case-1": {
     "http": {"status": 200},
     "mysql": ["read"],
+    "sqlite": [{"count": 3}],
     "redis": [],
     "search": {"hits": 2},
     "dom": ["output"],
@@ -45,12 +46,21 @@ a map from layer name to a normalized observation. For example,
 }
 ```
 
-The trace command compares supplied values per layer. Array order matters.
-An absent or null observation is unknown when its layer is requested by either
-side. An empty array is an observed empty sequence. Use your own instrumentation
-to capture and normalize data. The tool does not connect to databases or
-collect browser events. The pixels command compares decoded RGBA values and
-reports a changed pixel count for equally sized still images.
+`equiv traces` compares each of the layers shown above independently. If you
+change only the SQLite count to `4` on one side, `http` still reports `match`,
+but `sqlite` reports `different` and the command exits with code 1. Array order
+matters, and `true`, `1` and `1.0` are distinct.
+
+If either side supplies a layer, a missing or `null` observation on either
+side yields `unknown`. An empty array is an observed empty sequence. Each
+case with one or more unrecognized layers gets one `unsupported` entry marked
+`unknown`. The report omits those layer names and values. A difference in a
+supported layer still takes precedence.
+
+Use your own instrumentation to capture and normalize data. The tool does
+not connect to databases or collect browser events. The pixels command
+compares decoded RGBA values and reports a changed pixel count for equally
+sized still images.
 
 ## Exit codes
 

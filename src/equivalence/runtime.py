@@ -111,25 +111,28 @@ def read_json(data):
 
 def observations(left, right):
     """Inputs are maps of synthetic case keys to ordered, normalized traces."""
-    layers = ("http", "mysql", "redis", "search", "dom", "visual", "actions")
+    layers = ("http", "mysql", "sqlite", "redis", "search", "dom", "visual", "actions")
     require(isinstance(left, dict) and isinstance(right, dict), "expected objects")
+
+    # Keep true, 1 and 1.0 distinct. Missing or null layers lack evidence.
+    def normalized(values):
+        return {
+            k: observation_key(values[k]) for k in layers if values.get(k) is not None
+        }
+
     rows = []
     for case in sorted(left.keys() | right.keys()):
         a, b = left.get(case, {}), right.get(case, {})
         require(isinstance(a, dict) and isinstance(b, dict), "expected layer objects")
-        keys = [layer for layer in layers if layer in a or layer in b]
-        require(keys, "no recognized layers")
+        supplied = a.keys() | b.keys()
+        require(supplied, "no layers")
+        keys = [layer for layer in layers if layer in supplied]
 
-        # Compare canonical JSON so that true, 1 and 1.0 remain distinct.
-        def normalized(values):
-            return {k: observation_key(v) for k, v in values.items() if v is not None}
-
-        rows.append(
-            {
-                "case": len(rows) + 1,
-                "layers": verdict(normalized(a), normalized(b), keys),
-            }
-        )
+        results = verdict(normalized(a), normalized(b), keys)
+        if supplied.difference(layers):
+            # Report the gap without disclosing arbitrary input keys.
+            results["unsupported"] = "unknown"
+        rows.append({"case": len(rows) + 1, "layers": results})
     require(rows, "no observations")
     return rows
 
