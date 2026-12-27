@@ -35,6 +35,7 @@ def _source(app, name):
     with path.open("rb") as f:
         data = f.read(_LIMIT + 1)
     require(len(data) <= _LIMIT, "oversized Go source")
+    data.decode("utf8")
     root = Parser(Language(tree_sitter_go.language())).parse(data).root_node
     require(not root.has_error, "invalid Go source")
     declarations = children(root)
@@ -78,7 +79,7 @@ def _signature(fn, parameters, result):
     )
 
 
-def _registrations(install):
+def _all_registrations(install):
     require(_signature(install, "(v*vm)", ""), "missing installation")
     parents, methods, names = {}, {}, set()
     for statement in function_body(install):
@@ -104,9 +105,18 @@ def _registrations(install):
                 "ambiguous method",
             )
             names.add(ident)
-            if static.type == "false":
-                _unique(methods, (literal(owner), literal(key)), (ident, public.type))
+            method = (literal(owner), literal(key), static.type == "true")
+            _unique(methods, method, (ident, public.type))
     return parents, methods
+
+
+def _registrations(install):
+    parents, methods = _all_registrations(install)
+    return parents, {
+        (owner, name): method
+        for (owner, name, static), method in methods.items()
+        if not static
+    }
 
 
 def _calls(fn):
