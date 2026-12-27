@@ -29,7 +29,7 @@ class CalculationChecks(unittest.TestCase):
         go, ruby = "return x + 1", "y + 1"
         self.assertEqual(self.evaluate(go, ruby, bits=32)["result"], "equivalent")
         report = self.evaluate(go, ruby)
-        self.assertEqual(report["functions"][0]["witness"], {"argument": 2**63 - 1})
+        self.assertEqual(report["functions"][0].get("witness"), {"argument": 2**63 - 1})
         self.assertEqual(report["inputs"], {"argument": [-(2**63), 2**63 - 1]})
 
     def test_intermediate_overflow_can_change_a_branch(self):
@@ -37,16 +37,16 @@ class CalculationChecks(unittest.TestCase):
         ruby = "if y + 1 < y\n9\nelse\nreturn 1\nend"
         self.assertEqual(self.evaluate(go, ruby, bits=32)["result"], "equivalent")
         report = self.evaluate(go, ruby)
-        self.assertEqual(report["functions"][0]["witness"], {"argument": 2**63 - 1})
+        self.assertEqual(report["functions"][0].get("witness"), {"argument": 2**63 - 1})
 
     def test_negation_wraps_at_the_signed_minimum(self):
         report = self.evaluate("return -x", "-y")
-        self.assertEqual(report["functions"][0]["witness"], {"argument": -(2**63)})
+        self.assertEqual(report["functions"][0].get("witness"), {"argument": -(2**63)})
 
     def test_a_boolean_condition_retains_its_boundary(self):
         go = "return !(x < 17) && x != 19"
         report = self.evaluate(go, "y > 17 && y != 19", result="bool")
-        self.assertEqual(report["functions"][0]["witness"], {"argument": 17})
+        self.assertEqual(report["functions"][0].get("witness"), {"argument": 17})
         self.assertEqual(
             self.evaluate("return x == 1", "1", result="bool")["result"], "different"
         )
