@@ -32,6 +32,19 @@ def _observations(source, generated, contracts):
         raise Unsupported("invalid case evidence") from None
 
 
+def _redirect_contract(spec):
+    # A matching status and body cannot distinguish two different destinations.
+    if spec["status"] not in (301, 302, 303, 307, 308):
+        return True
+    headers = snapshots.normalized_headers(spec.get("headers")) or {}
+    targets = headers.get("location", [])
+    return (
+        len(targets) == 1
+        and all(32 < ord(c) < 127 for c in targets[0])
+        and bool(targets[0])
+    )
+
+
 def _passed(row, spec, left, right):
     request = left.get("request")
     return (
@@ -41,6 +54,7 @@ def _passed(row, spec, left, right):
         and "body" in spec
         and "status" in spec
         and 200 <= spec["status"] < 500
+        and _redirect_contract(spec)
         and isinstance(request, dict)
         and (
             (
