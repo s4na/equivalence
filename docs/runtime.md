@@ -72,13 +72,35 @@ equiv traces --left reports/left.json --right reports/right.json \
 Both layers match. Remove `sqlite` from both inputs, and it reports
 `unknown` with exit code 2. Repeat `--require-layer` for more layers.
 The requirements file must name at least one case. Map each nonempty
-case name to a nonempty list of supported layers. A case listed only in
+case name to a nonempty list of supported layers or field pointers. A case listed only in
 that file still counts. Its required layers, including the global ones,
 are all `unknown`.
 
-The options check for a non-null observation. They do not verify that
-it contains every relevant field.
-For example, include response headers in `http` on both sides if they matter.
+### Require individual fields
+
+A required layer only needs a non-null observation. If both recorders
+skip the response body, two matching statuses can hide that omission.
+Use `--require-field` for each field that every case must record. For one
+case, add a pointer to the list in `--requirements`. Try the original
+example again with both input files unchanged.
+
+```sh
+printf '%s\n' '{"case-1":["/sqlite/0/count"]}' > reports/fields.json
+equiv traces --left reports/left.json --right reports/right.json \
+  --require-field /http/status --require-field /http/body --requirements reports/fields.json
+```
+
+The command exits with **2**. Both inputs have the first SQLite count,
+but neither has `http.body`, so HTTP is `unknown`. Add `"body": null` to
+both HTTP objects and rerun the comparison to get **0**. An explicit
+field value of `null` counts as recorded. A missing or null layer stays
+`unknown`. A difference in a recorded layer still wins, including a
+field present on just one side.
+
+Start each JSON pointer with a slash, the layer name and another slash.
+Use zero-based array indexes without leading zeros. Escape `/` in keys as
+`~1` and `~` as `~0`. A pointer also requires its layer. The report still
+compares the whole layer and omits field names and values.
 
 Use your own instrumentation to capture and normalize data. The tool does
 not connect to databases or collect browser events. The pixels command
