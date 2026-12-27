@@ -345,6 +345,28 @@ class BatchInventory(unittest.TestCase):
         self.assertTrue(report["ambiguous"])
         self.assertEqual(report["batches"], {})
 
+    def test_cron_handlers_resolve_the_alias_in_each_registration_file(self):
+        self.write("go.mod", "module example.invalid/queue\n")
+        for name, frequency in [("daily", "@daily"), ("weekly", "@weekly")]:
+            self.write(
+                f"{name}/clock.go",
+                f"package {name}\ntype Clock struct{{}}\nfunc (*Clock) Run() {{}}",
+            )
+            self.write(
+                f"{name}.go",
+                f'package main\nimport w "example.invalid/queue/{name}"\n'
+                f'func {name}() {{ cron.AddJob("{frequency}", &w.Clock{{}}) }}',
+            )
+        report = self.scan()
+        self.assertEqual(report["right"]["gaps"], [])
+        self.assertEqual(
+            [
+                (row["file"], row["registration"]["value"])
+                for row in report["right"]["entries"]
+            ],
+            [("daily/clock.go", "@daily"), ("weekly/clock.go", "@weekly")],
+        )
+
     def test_renamed_workers_with_multiple_distinct_calls(self):
         self.write(
             "app/jobs/account.rb",
