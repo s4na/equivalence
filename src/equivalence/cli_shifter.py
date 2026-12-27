@@ -98,9 +98,17 @@ def register(commands):
         )
 
 
+def _resolve(path):
+    try:
+        return path.resolve()
+    except RuntimeError:
+        # Python 3.11 and 3.12 include the local path in symlink loop errors.
+        raise ValueError("invalid inspection path") from None
+
+
 def _audit_options(args):
     paths = [
-        path.resolve()
+        _resolve(path)
         for path in (args.json, args.evidence, args.test_plan)
         if path is not None
     ]
@@ -175,7 +183,7 @@ def _reproduce(args):
 def _outside(path, *roots):
     require(
         all(
-            not path.resolve().is_relative_to(root.resolve())
+            not _resolve(path).is_relative_to(_resolve(root))
             for root in roots
             if root is not None
         ),

@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -120,6 +120,25 @@ class GapAudit(unittest.TestCase):
         data = json.loads(output)
         self.assertEqual(code, 0 if data["result"] == "reproduced" else 2)
         return data
+
+    def test_plan_path_loop_is_a_private_usage_error(self):
+        plan = self.base / "private-plan"
+        original = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path == plan:
+                raise RuntimeError(f"Symlink loop from {plan}")
+            return original(path, *args, **kwargs)
+
+        with (
+            patch.object(Path, "resolve", resolve),
+            redirect_stderr(StringIO()) as errors,
+            self.assertRaises(SystemExit) as status,
+        ):
+            self.run_audit(test_plan=plan)
+        self.assertEqual(status.exception.code, 2)
+        self.assertNotIn(str(plan), errors.getvalue())
+        self.assertFalse((self.base / "report.json").exists())
 
     def test_same_operation_observed_on_both_sides(self):
         result = self.run_audit()
