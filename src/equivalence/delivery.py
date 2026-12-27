@@ -12,6 +12,7 @@ from secrets import token_hex
 from threading import Lock
 
 from .delivery_transport import listen
+from .driver import driver
 from .model import Unsupported, require
 
 _CHANNELS = {"http", "smtp"}
@@ -239,8 +240,6 @@ def compare_receipts(a, b):
 
 def _run(command, spec):
     # Use the normal isolated command protocol without accepting driver-reported effects.
-    from .recording import driver
-
     window = None
     try:
         with (

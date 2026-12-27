@@ -10,13 +10,13 @@ from secrets import token_hex
 
 from .batch_crash import interrupt, valid_cut
 from .batches import descriptor
+from .driver import driver
 from .flows import changes
 from .jobs import drain
 from .model import Unsupported, require
 from .rails_evidence import gaps as rails_gaps
-from .recording import driver, fingerprint, mysql_reader
 from .runtime import observation_key
-from .state import delta
+from .state import delta, fingerprint, mysql_reader
 
 
 def once(expected, interrupted, resumed, replayed):
