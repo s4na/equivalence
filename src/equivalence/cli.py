@@ -3,7 +3,7 @@
 import argparse
 import subprocess
 
-from . import Unsupported, cli_batch, cli_capture, cli_compare, cli_source
+from . import Unsupported, cli_batch, cli_capture, cli_compare, cli_shifter, cli_source
 from .artifacts import output
 from .cli_html import report_html
 
@@ -15,6 +15,7 @@ def parser_for_commands():
     commands = parser.add_subparsers(dest="mode", required=True)
     cli_capture.register_follow(commands)
     cli_source.register_inspection(commands)
+    cli_shifter.register(commands)
     cli_compare.register_reconcile(commands)
     cli_capture.register_generate(commands)
     cli_source.register_surface(commands)

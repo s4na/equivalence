@@ -1,0 +1,190 @@
+"""Inspect synthetic route tables without executing an input application."""
+
+import hashlib
+import json
+import subprocess
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from equivalence.cli import main
+from equivalence.shifter import inspect_shifter
+
+
+class GeneratedBindings(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.tool = Path(sys.executable).resolve()
+        self.run = self.enterContext(patch("equivalence.shifter_bundle.subprocess.run"))
+        self.route = {
+            "method": "GET",
+            "path": "/items/:id",
+            "target": "items#show",
+            "file": "source.rb",
+            "line": 12,
+        }
+        self.plan = {
+            "origin": "rails",
+            "routes": [self.route],
+            "endpoints": [{"kind": "one", "route": self.route, "status": 200}],
+            "issues": [],
+        }
+        self.router = {
+            "format": "shifter-routes-v1",
+            "routes": [{**self.route, "target": "endpoint0"}],
+        }
+
+    def sample(self, target="to-go"):
+        if target == "to-go":
+            entry, marker = "main.go", "//"
+            directory = self.root / "shifted"
+            directory.mkdir()
+            table = directory / "routes.json"
+            (directory / "router.go").write_text(
+                'package shifted\nfunc bind() { mux.Handle("GET /items/{id}", handler) }'
+            )
+        else:
+            entry, marker = "config/environment.rb", "#"
+            directory = self.root / "config"
+            directory.mkdir()
+            table = self.root / "routes.json"
+            (directory / "routes.rb").write_text(
+                'Rails.application.routes.draw do\n get "/items/:id", to: target\nend'
+            )
+        table.write_text(json.dumps(self.router))
+        doc = {"format": "shifter-app-v1", "target": target, **self.plan}
+        raw = json.dumps(doc).encode()
+        (self.root / "shifter.json").write_bytes(raw)
+        prefix = "package main\n" if target == "to-go" else ""
+        (self.root / entry).write_text(
+            prefix
+            + f"{marker} shifter.json SHA-256: {hashlib.sha256(raw).hexdigest()}\n"
+        )
+        self.run.return_value = subprocess.CompletedProcess(
+            [], 0, json.dumps(self.plan)
+        )
+
+    def inspect(self):
+        return inspect_shifter(self.root, self.tool)
+
+    def unknown(self):
+        report = self.inspect()
+        self.assertEqual(report["result"], "unknown")
+        self.assertEqual(report["routes"], [])
+        self.assertNotIn("source.rb", json.dumps(report))
+
+    def test_go_router_and_verified_entry_share_one_binding(self):
+        self.sample()
+        result = self.inspect()
+        self.assertEqual(result["result"], "candidates")
+        self.assertEqual(
+            result["routes"],
+            [{"pattern": "GET /items/:", "handler": "endpoint0", "kind": "one"}],
+        )
+        args = self.run.call_args.args[0]
+        self.assertEqual(args[:3], [self.tool, "app", "to-rails"])
+        self.assertNotEqual(args[3], self.root)
+        self.assertFalse(args[3].exists())
+
+    def test_rails_router_uses_reverse_inspection(self):
+        self.sample("to-rails")
+        self.assertEqual(self.inspect()["result"], "candidates")
+        self.assertEqual(self.run.call_args.args[0][2], "to-go")
+
+    def test_unverified_files_or_different_plan_cannot_supply_candidates(self):
+        self.sample()
+        self.run.return_value.returncode = 1
+        self.unknown()
+        self.run.return_value = subprocess.CompletedProcess([], 0, '{"routes":[]}')
+        self.unknown()
+        self.run.side_effect = subprocess.TimeoutExpired("tool", 30)
+        self.unknown()
+
+    def test_different_handler_target_or_declaration_is_not_enough(self):
+        self.router["routes"][0]["target"] = "endpoint1"
+        self.sample()
+        self.unknown()
+        self.router["routes"][0]["target"] = "endpoint0"
+        (self.root / "shifted/routes.json").write_text(json.dumps(self.router))
+        router = self.root / "shifted/router.go"
+        router.write_text(router.read_text().replace("GET", "PUT"))
+        self.unknown()
+
+    def test_partial_translation_is_unknown(self):
+        self.plan["issues"] = [{"reason": "unsupported"}]
+        self.sample()
+        self.unknown()
+
+    def test_missing_handler_is_unknown(self):
+        self.plan["endpoints"].clear()
+        self.sample()
+        self.unknown()
+
+    def test_size_limits_apply_before_running_the_local_tool(self):
+        self.sample()
+        for name in ("_FILE_LIMIT", "_TOTAL_LIMIT"):
+            with patch("equivalence.shifter_bundle." + name, 1):
+                self.unknown()
+        self.run.assert_not_called()
+
+    def test_duplicate_capture_positions_are_ambiguous(self):
+        other = {**self.route, "path": "/items/:name"}
+        self.plan["routes"].append(other)
+        self.plan["endpoints"].append({"kind": "one", "route": other})
+        self.router["routes"].append({**other, "target": "endpoint1"})
+        self.sample()
+        self.unknown()
+
+    def test_untrusted_entries_do_not_reach_the_verifier(self):
+        self.sample()
+        link = self.root / "other"
+        link.symlink_to(self.tool)
+        self.unknown()
+        link.unlink()
+        manifest = self.root / "shifter.json"
+        manifest.write_bytes(manifest.read_bytes() + b" ")
+        self.unknown()
+        manifest.unlink()
+        self.unknown()
+        self.run.assert_not_called()
+
+    def test_editable_project_and_tool_inside_input_are_rejected(self):
+        self.sample()
+        marker = self.root / "shifter-project.json"
+        marker.write_text("{}")
+        self.unknown()
+        marker.unlink()
+        tool = self.root / "tool"
+        tool.write_text("must not execute")
+        tool.chmod(0o700)
+        self.assertEqual(inspect_shifter(self.root, tool)["result"], "unknown")
+        self.run.assert_not_called()
+
+    def test_cli_keeps_route_names_private_and_refuses_writing_inside_input(self):
+        self.sample()
+        report = Path(self.enterContext(TemporaryDirectory())) / "report.json"
+        args = [
+            "inspect-shifter",
+            "--root",
+            str(self.root),
+            "--shifter",
+            str(self.tool),
+            "--json",
+        ]
+        with redirect_stdout(StringIO()) as log:
+            self.assertEqual(main([*args, str(report)]), 0)
+        self.assertNotIn("items", log.getvalue())
+        self.assertEqual(json.loads(report.read_text())["result"], "candidates")
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as caught:
+            main([*args, str(self.root / "report.json")])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertFalse((self.root / "report.json").exists())
+        self.run.return_value.returncode = 1
+        unknown = report.with_name("unknown.json")
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main([*args, str(unknown)]), 2)
+        self.assertEqual(json.loads(unknown.read_text())["result"], "unknown")
