@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from .model import Unsupported, require
+from .shifter_mux import Mux
 from .shifter_rails_runtime import _args, _calls, _local, _method, inspect_runtime
 from .shifter_rails_writer import writes_response
 from .syntax import children, field, function_body, literal, only, text, walk
@@ -116,7 +117,10 @@ def _invokes(node, package, name, arity):
 def _registrations(factory, functions):
     seen, calls = set(), {}
 
-    def visit(key, arity, depth):
+    def visit(key, arity, depth, inherited=None):
+        mux = Mux(inherited)
+        handoff = None
+        listener = key == ("", "main")
         require(depth < 64 and key not in seen, "ambiguous setup")
         seen.add(key)
         body = _body(functions[key], arity)
@@ -124,22 +128,21 @@ def _registrations(factory, functions):
             body.pop()
         if depth == 0:
             end = body.pop()
-            if key == ("", "main"):
+            if listener:
                 if _invokes(end, "log", "Fatal", 1):
                     end = _args(end)[2]
                 require(
                     _invokes(end, "http", "ListenAndServe", 2), "missing HTTP listener"
                 )
+                handoff = _args(end)[3]
                 if body and _invokes(body[0], "slog", "SetDefault", 1):
                     body.pop(0)
             else:
-                require(
-                    end.type == "return"
-                    and only(children(only(children(end)))).type != "nil",
-                    "missing mux return",
-                )
+                require(end.type == "return", "missing mux return")
+                handoff = only(children(only(children(end))))
         for node in body:
             if node.type == "assignment":
+                mux.assign(node)
                 continue
             args = _args(node)
             if _local(node) == "call" or (
@@ -149,12 +152,16 @@ def _registrations(factory, functions):
                     len(args) == 4 and literal(args[1]) in {"Handle", "HandleFunc"},
                     "unknown mux call",
                 )
+                mux.register(args[0] if _local(node) == "call" else None)
                 route = _key(args[2])
                 require(route not in calls, "duplicate registration")
                 calls[route] = args[3]
             else:
                 name, params = _helper(node)
-                visit(name, len(params), depth + 1)
+                binding = mux.parameter(params, functions[name])
+                visit(name, len(params), depth + 1, binding)
+        if handoff is not None:
+            mux.handoff(handoff, listener=listener)
 
     visit(factory, int(bool(factory[0])), 0)
     return calls
