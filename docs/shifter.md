@@ -123,9 +123,11 @@ as `bindings`. Neither label discloses the error message.
 `--against` aligns normalized route patterns. It compares the origin
 language, order, capture names, defaults, response data, column types,
 record filters, SQL text, argument order, JSON input rules and error
-branches. The target language, original handler names and source locations
-may differ. A change to a literal in an UPDATE and even whitespace in SQL
-can both produce `sqlite_sql`. Reports omit SQL, argument values and bodies.
+branches. It ignores the target language, original handler names, source
+files and line numbers. Moving a filter declaration to a different byte
+column also has no effect. Changing an UPDATE literal or even just the
+spacing in the SQL can produce `sqlite_sql`. Reports omit SQL, argument
+values and bodies.
 
 To check actual effects, record the HTTP response and the committed
 SQLite rows for each case. Use [offline traces](runtime.md#offline-traces-and-screenshots)
