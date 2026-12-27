@@ -156,6 +156,33 @@ class GeneratedBindings(unittest.TestCase):
             ],
         )
 
+    def test_parent_table_and_missing_body_changes_have_private_labels(self):
+        endpoint = self.plan["endpoints"][0]
+        endpoint.update(
+            kind="list",
+            parent_table="containers",
+            sql="SELECT size FROM things WHERE container_id = ?",
+            args=[{"name": "id", "kind": "rails_integer"}],
+            missing={"error": "not here"},
+        )
+        self.sample()
+        original = self.run.return_value
+        other = Path(self.enterContext(TemporaryDirectory())).resolve()
+        endpoint.update(parent_table="groups", missing={"error": "gone"})
+        with patch.object(self, "root", other):
+            self.sample("to-rails")
+        self.run.side_effect = [original, self.run.return_value]
+        report = inspect_shifter(self.root, self.tool, against=other)
+        self.assertEqual(report["result"], "plan_difference")
+        self.assertEqual(
+            report["differences"],
+            [{"pattern": "GET /items/:", "changed": ["parent_lookup", "missing"]}],
+        )
+        lookup = report["routes"][0]["sqlite"]["parent_lookup"]
+        self.assertEqual(lookup["segment"], 2)
+        for private in ("containers", "groups", "SELECT", "not here", "gone"):
+            self.assertNotIn(private, json.dumps(report))
+
     def test_integer_binding_without_checks_is_unknown(self):
         self.plan["origin"] = "go"
         self.plan["endpoints"][0]["args"][0]["kind"] = "go_int64"

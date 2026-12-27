@@ -89,9 +89,52 @@ def _command(command):
     return info
 
 
-def describe(endpoint):
+def _parent_lookup(endpoint, origin):
+    """The first child binding also supplies the parent's primary key."""
+    route = endpoint.get("route")
+    table = endpoint.get("parent_table")
+    args = endpoint.get("args")
+    require(
+        origin == "rails"
+        and isinstance(route, dict)
+        and route.get("method") == "GET"
+        and isinstance(route.get("path"), str)
+        and isinstance(table, str)
+        and re.fullmatch(r"[a-z_][a-z_0-9]*", table)
+        and isinstance(args, list)
+        and args
+        and isinstance(endpoint.get("missing"), dict)
+        and http_status(endpoint.get("missing_status")) == 404,
+        "incomplete SQLite parent lookup",
+    )
+    parts = route["path"].split("/")[1:]
+    segments = {part[1:]: i for i, part in enumerate(parts, 1) if part.startswith(":")}
+    require(
+        all(
+            isinstance(arg, dict)
+            and set(arg) == {"name", "kind"}
+            and isinstance(arg["name"], str)
+            and arg["name"]
+            and arg["name"] in segments
+            and arg["kind"] in ("rails_integer", "rails_boolean", "string")
+            for arg in args
+        )
+        and args[0]["kind"] == "rails_integer",
+        "unresolved SQLite parent binding",
+    )
+    return {
+        "operation": "select",
+        "binding": 1,
+        "segment": segments[args[0]["name"]],
+        "missing_status": endpoint["missing_status"],
+    }
+
+
+def describe(endpoint, *, origin=None):
     """Return operation and HTTP metadata, never SQL, parameter or table names."""
     kind = endpoint["kind"]
+    if "parent_table" in endpoint:
+        require(kind == "list", "unexpected SQLite parent lookup")
     if kind == "exec":
         return _command(endpoint.get("exec"))
     if kind == "write":
@@ -111,6 +154,12 @@ def describe(endpoint):
         info = {"operation": operation, "path_bindings": len(args)}
         if kind == "one":
             info["missing_status"] = http_status(endpoint.get("missing_status"))
+        elif (
+            "parent_table" in endpoint
+            or "missing" in endpoint
+            or "missing_status" in endpoint
+        ):
+            info["parent_lookup"] = _parent_lookup(endpoint, origin)
         if "failure_status" in endpoint:
             info["failure_status"] = http_status(endpoint["failure_status"])
         return info

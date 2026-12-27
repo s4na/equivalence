@@ -106,6 +106,16 @@ responses for missing rows or zero affected rows. A write needs a recognized
 disabled-write check returning 503 in the generated code. This check
 cannot tell whether an operator enabled writes.
 
+For a Rails collection that first checks a parent by ID,
+`sqlite.parent_lookup` describes the extra SELECT. Its `segment` is the
+path position, counting from 1 including fixed parts. The first argument
+of the collection query (`binding` 1) uses the parent's ID. The count in
+`path_bindings` covers the collection query only. A parent with no children
+gives an empty list. A missing parent gives a 404 response.
+The comparison labels changes to the parent table as `parent_lookup` and
+changes to the 404 body as `missing`. It omits both values. An incomplete
+lookup leaves the result `unknown`.
+
 For a Go lookup that checks a signed decimal integer before querying,
 `path_checks` lists the checks in execution order. Each `go_int64` check
 identifies the path segment, the status on invalid input and the SQL
