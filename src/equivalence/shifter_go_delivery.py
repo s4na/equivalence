@@ -351,7 +351,14 @@ def _resolver(functions, methods, responses):
         require(body, "empty function")
         active.add(key)
         try:
-            replies[key] = _responds(body, responses, delegate, depth)
+            # The generated dispatcher resolves instance methods before
+            # framework calls, even for an inherited or private override.
+            builtins = {
+                op
+                for op in responses
+                if not any((base, op) in methods for base in lineage)
+            }
+            replies[key] = _responds(body, builtins, delegate, depth)
             return replies[key]
         finally:
             active.remove(key)

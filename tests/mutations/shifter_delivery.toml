@@ -5,6 +5,7 @@ tests = [
     "test_shifter_go_delivery.GoDelivery.test_uninstalled_program",
     "test_shifter_go_delivery.GoDelivery.test_view_omissions",
     "test_shifter_go_delivery.GoDelivery.test_delegated_reply",
+    "test_shifter_go_delivery.GoDelivery.test_override_hides_framework_response",
     "test_shifter_go_delivery.GoDelivery.test_partial_reply",
     "test_shifter_rails_delivery.RailsDelivery.test_wrong_binding",
     "test_shifter_rails_delivery.RailsDelivery.test_wrong_target",
@@ -13,6 +14,7 @@ tests = [
 mutations = [
     ['gate', 'shifter_delivery', 'trust a repeated omission of the Rails program', 'handlers(app, routes)', 'handlers(app, routes) if to_go else []'],
     ['gate', 'shifter_delivery', 'trust a repeated omission of Go methods', 'handlers(app, routes)', '[] if to_go else handlers(app, routes)'],
+    ['dispatch', 'shifter_go_delivery', 'ignore a framework override', '_responds(body, builtins, delegate, depth)', '_responds(body, responses, delegate, depth)'],
     ['dispatch', 'shifter_go_delivery', 'accept a private override', 'selected and selected[1] == "true"', 'selected'],
     ['dispatch', 'shifter_go_delivery', 'skip runtime installation', '"install" in _calls(dispatch["", "runtimeFor"])', 'True'],
     ['views', 'shifter_go_delivery', 'accept an empty renderer', '"out.WriteString" in _calls(fn)', 'True'],

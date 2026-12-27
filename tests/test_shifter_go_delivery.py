@@ -134,6 +134,22 @@ class GoDelivery(unittest.TestCase):
         )
         self.assertEqual(self.gaps(), [1])
 
+    def test_override_hides_framework_response(self):
+        for base in ("PrintsController", "PaperController"):
+            for method in ("render", "head"):
+                with self.subTest(base=base, method=method):
+                    shadow = (
+                        f'v.method("{base}", "{method}", false, false, nativeMethod2)'
+                    )
+                    code = _ACTIONS.replace('"head"', f'"{method}"').replace(
+                        "func install(v *vm) {", "func install(v *vm) {\n " + shadow
+                    )
+                    self.actions.write_text(
+                        code
+                        + "func nativeMethod2(c *frame, args []any) any { return nil }"
+                    )
+                    self.assertEqual(self.gaps(), [1])
+
     def test_delegated_reply(self):
         reply = 'return c.invoke("head", []any{204}, nil)'
         call = 'return c.invoke("finish", nil, nil)'
