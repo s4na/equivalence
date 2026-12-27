@@ -372,7 +372,7 @@ def _json_value(ctx, node, env, prefix, columns):
 
 
 def _schema_fields(ctx, value, node, selection):
-    """Supplement the unresolved root only for direct, unprojected queries."""
+    """Supplement the unresolved root with candidate attributes."""
     columns = projected_fields(ctx, value, selection)
     if not columns:
         return

@@ -13,7 +13,9 @@ class ColumnFilter:
     names: frozenset[str]
 
     def includes(self, column):
-        return (column in self.names) == (self.operation == "only")
+        if self.operation == "only":
+            return column in self.names
+        return column not in self.names
 
 
 NO_COLUMNS = ColumnFilter("only", frozenset())
@@ -41,7 +43,63 @@ def projected_fields(ctx, value, selection):
     """Skip hidden fields before reading individual record attributes."""
     if selection == NO_COLUMNS:
         return {}
-    columns = schema_columns(ctx, value)
+    columns = _record_columns(ctx, value)
     if selection is None:
         return columns
     return {key: node for key, node in columns.items() if selection.includes(key)}
+
+
+def _record_columns(ctx, value):
+    if value in ctx.ambiguous_origins or value in ctx.elements or value in ctx.fields:
+        return {}
+    origin = ctx.origins.get(value, value)
+    queries = {q["node"]: q for q in ctx.queries}
+    if origin in ctx.collections and value in ctx.many:
+        return _collection_columns(ctx, origin, queries)
+    query = queries.get(origin)
+    if not query or ctx.nodes[query["receiver"]]["kind"] != "constant":
+        return {}
+    method = query["operation"]
+    if method == "create!":
+        if any(key.isdigit() for key in query["arguments"]):
+            return {}
+    elif method != "all" and (
+        method not in ("find", "find_by", "find_by!", "order", "where")
+        or not query["arguments"]
+    ):
+        # An argumentless where returns a WhereChain.
+        return {}
+    return schema_columns(ctx, query["model"])
+
+
+def _collection_columns(ctx, origin, queries):
+    """Walk receivers back to the owner without crossing a projection or scope."""
+    owner, name = ctx.collections[origin]
+    parent = queries.get(ctx.origins.get(owner, owner))
+    if (
+        not parent
+        or parent["operation"] not in ("find", "find_by", "find_by!")
+        or not parent["arguments"]
+        or ctx.nodes[parent["receiver"]]["kind"] != "constant"
+        or owner in ctx.many
+        or ctx.collection_changes(owner, name) is not None
+    ):
+        return {}
+    while origin in queries:
+        query = queries[origin]
+        method = query["operation"]
+        if method != "all" and (
+            method not in ("where", "order", "limit", "offset")
+            or not query["arguments"]
+        ):
+            return {}
+        receiver = query["receiver"]
+        origin = ctx.origins.get(receiver, receiver)
+    link = ctx.nodes[origin]
+    if (
+        link["kind"] != "association"
+        or link["label"] != name
+        or link["parents"] != [owner]
+    ):
+        return {}
+    return schema_columns(ctx, ctx.types[origin], association=(parent["model"], name))
