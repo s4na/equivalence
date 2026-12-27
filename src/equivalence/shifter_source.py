@@ -2,6 +2,8 @@
 
 import os
 import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .inventory import scan_routes
 from .model import require
@@ -31,20 +33,24 @@ def project_plan(directory):
     return {**report["application"], "target": report["target"]}
 
 
-def _source_routes(source, origin, *, production):
-    directory = source
-    if origin == "go":
-        # Shifter inspects one Go package. Nested packages register their own routes.
-        directory = source.parent / "package"
-        directory.mkdir()
+def source_inventory(source, origin, *, production):
+    if origin != "go":
+        return scan_routes(source, production=production)
+    # Nested packages register their own routes. Do not add files to the
+    # source snapshot when the selected package is below its root.
+    with TemporaryDirectory() as isolated:
         for file in source.iterdir():
             if (
                 file.is_file()
                 and file.suffix == ".go"
                 and not file.name.startswith(("_", "."))
             ):
-                (directory / file.name).hardlink_to(file)
-    keys, stats = scan_routes(directory, production=production)
+                (Path(isolated) / file.name).hardlink_to(file)
+        return scan_routes(isolated)
+
+
+def _source_routes(source, origin, *, production):
+    keys, stats = source_inventory(source, origin, production=production)
     require(
         stats["language"] == ("go" if origin == "go" else "ruby")
         and not any(

@@ -7,6 +7,7 @@ from pathlib import Path
 from .model import Unsupported, require
 from .observation_json import read_json
 from .shifter_coverage import project_coverage
+from .shifter_gaps import audit
 from .shifter_options import application_options
 from .shifter_snapshot import snapshots
 from .shifter_source import reproduced_files
@@ -78,10 +79,13 @@ def reproduce_project(
     schema=None,
     table=None,
     require_endpoints=False,
+    audit_gaps=False,
+    evidence=None,
 ):
     """The result deliberately contains no application identifiers or candidate routes."""
     report = {"version": 1, "scope": _SCOPE, "result": "unknown"}
-    if require_endpoints:
+    audit_gaps = audit_gaps or evidence is not None
+    if require_endpoints or audit_gaps:
         report["scope"] = (
             "Regenerated files and registered route assignments only. "
             "Source completeness, dispatch and runtime behavior are unverified."
@@ -98,8 +102,13 @@ def reproduce_project(
             args = _arguments(inputs, manifest, package, sql_root, schema, table)
             report["files"] = reproduced_files(inputs, args)
             report["target"] = manifest["target"]
-            if require_endpoints:
+            if require_endpoints or audit_gaps:
                 report["coverage"], reason = project_coverage(app, manifest)
+                if audit_gaps:
+                    gap = audit(
+                        report, app, args[-1], evidence, manifest=manifest, table=table
+                    )
+                    reason = reason or gap
                 if reason:
                     return {**report, "reason": reason}
             return {**report, "result": "reproduced"}
