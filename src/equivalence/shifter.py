@@ -2,9 +2,9 @@
 
 import subprocess
 
-from .inventory import route_pattern, scan_routes
+from .inventory import scan_routes
 from .model import Unsupported, require
-from .observation_json import observation_key, read_json
+from .shifter_bindings import planned_bindings
 from .shifter_bundle import verified_bundles
 from .shifter_diff import aspects, changes
 from .shifter_guards import disabled_statuses
@@ -12,48 +12,11 @@ from .shifter_path_checks import path_checks
 from .shifter_sqlite import describe, http_status
 
 _SCOPE = "Static plan and handler candidates only. Dispatch and runtime behavior are unobserved."
-_KINDS = ("list", "one", "write", "exec", "json", "empty", "text", "rails_health")
 
 
 def _bindings(directory, document):
     language = "go" if document["target"] == "to-go" else "ruby"
-    table = "shifted/routes.json" if language == "go" else "routes.json"
-    router = read_json((directory / table).read_bytes())
-    routes = document.get("routes")
-    endpoints = document.get("endpoints")
-    require(
-        document.get("issues") == []
-        and isinstance(routes, list)
-        and 0 < len(routes) <= 4096
-        and isinstance(endpoints, list)
-        and isinstance(router, dict)
-        and router.get("format") == "shifter-routes-v1"
-        and isinstance(router.get("routes"), list)
-        and len(router["routes"]) == len(routes) == len(endpoints),
-        "incomplete generated routes",
-    )
-    bindings = {}
-    for i, (source, entry, endpoint) in enumerate(
-        zip(routes, router["routes"], endpoints, strict=True)
-    ):
-        handler = f"endpoint{i}"
-        require(
-            isinstance(source, dict)
-            and isinstance(source.get("method"), str)
-            and isinstance(source.get("path"), str)
-            and isinstance(source.get("target"), str)
-            and source["target"]
-            and isinstance(endpoint, dict)
-            and endpoint.get("kind") in _KINDS
-            and observation_key(source) == observation_key(endpoint.get("route"))
-            and observation_key(entry)
-            == observation_key({**source, "target": handler}),
-            "unresolved generated binding",
-        )
-        key, _ = route_pattern(source["method"], source["path"], "ruby")
-        require(key not in bindings, "ambiguous generated route")
-        bindings[key] = (handler, endpoint)
-
+    bindings = planned_bindings(directory, document)
     keys, stats = scan_routes(directory)
     require(
         language == stats["language"]

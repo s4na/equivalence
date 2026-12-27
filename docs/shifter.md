@@ -121,6 +121,29 @@ preserve `go.mod`. Supply `--go-package`, `--sql-root` and `--schema` as
 paths relative to that root. Do not use `..`. Repeat `--table NAME` if
 you generated from a named table. The limits below also apply here.
 
+## Require a generated endpoint for each registered route
+
+Keep the same project and add `--require-endpoints`.
+
+```sh
+equiv reproduce-shifter-project --shifter "$SHIFTER" --root "$work/project" \
+  --source "$work/source" --require-endpoints --json "$work/coverage.json"
+```
+
+Expect `reproduced`, the file count and `endpoints 1/1` with exit 0.
+After reproducing the files, Equivalence matches the registrations in
+`shifter-project.json` to the generated route table in order. The JSON
+`coverage` object contains only counts of registered routes, generated
+endpoints, manual slots and application issues.
+
+A manual slot or an application issue gives `unknown` and exit 2, even
+when the files match. For example, `unknown 11 endpoints 1/2` means all
+11 files matched but only one of two routes has a generated endpoint.
+Missing file evidence, ambiguous patterns or inconsistent assignments give
+`unknown` without endpoint counts. This check excludes issues in individual
+libraries. It cannot establish that Shifter found every source route or
+that requests reach the expected handler. It never runs the server.
+
 ## HTTP and SQLite evidence
 
 Each row identifies a handler and its planned status. For SQLite reads
