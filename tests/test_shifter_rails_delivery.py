@@ -206,6 +206,46 @@ class RailsDelivery(unittest.TestCase):
         self.edit("lib/actions.rb", 'register("", "serve"', 'register("", "other"')
         self.assertEqual(self.missing(), [1])
 
+    def test_wrong_writer(self):
+        for replacement in (
+            'call(r, "WriteHeader", 204)',
+            'call(other, "Write", "text")',
+            'w = r; call(w, "WriteHeader", 204)',
+            'invoke("io", "WriteString", r, "text")',
+            'invoke("http", "NotFound", w, w)',
+            'call(invoke("json", "NewEncoder", r), "Encode", 123)',
+        ):
+            with self.subTest(replacement=replacement):
+                native_rails_fixture(self.app)
+                self.edit("lib/actions.rb", 'call(w, "WriteHeader", 204)', replacement)
+                self.assertEqual(self.missing(), [1])
+
+    def test_wrong_arity(self):
+        for replacement in (
+            'invoke("io", "WriteString", w)',
+            'invoke("http", "Error", w, "x")',
+            'invoke("fmt", "Fprintf", w)',
+            'call(w, "WriteHeader", 204, 205)',
+            'call(w, "Write")',
+            'call(invoke("json", "NewEncoder", w), "Encode")',
+        ):
+            with self.subTest(replacement=replacement):
+                native_rails_fixture(self.app)
+                self.edit("lib/actions.rb", 'call(w, "WriteHeader", 204)', replacement)
+                self.assertEqual(self.missing(), [1])
+
+    def test_writer_aliases(self):
+        for replacement in (
+            'out = w; call(out, "WriteHeader", 200)',
+            'out = invoke("json", "NewEncoder", w); call(out, "Encode", 123)',
+            'invoke("io", "WriteString", w, "text")',
+            'invoke("http", "NotFound", w, r)',
+        ):
+            with self.subTest(replacement=replacement):
+                native_rails_fixture(self.app)
+                self.edit("lib/actions.rb", 'call(w, "WriteHeader", 204)', replacement)
+                self.assertEqual(self.missing(), [])
+
     def test_empty_handler(self):
         self.edit("lib/actions.rb", 'call(w, "WriteHeader", 204)', "nil")
         self.assertEqual(self.missing(), [1])
@@ -318,7 +358,10 @@ end
             ('"ink" => ["blue"]', ""),
             ('"ink" => ["blue"]', '"ink" => []'),
             ('call(book, "ExecuteTemplate"', 'call(missing, "ExecuteTemplate"'),
+            ('"ExecuteTemplate", w', '"ExecuteTemplate", r'),
             ("inner.call(w, r)", "nil"),
+            ("inner.call(w, r)", "inner.call(r, w)"),
+            ("inner.call(w, r)", 'call(w, "WriteHeader", 204)'),
             ('"ListenAndServe"', '"Other"'),
         ):
             with self.subTest(before=before):

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .model import Unsupported, require
 from .shifter_rails_runtime import _args, _calls, _local, _method, inspect_runtime
+from .shifter_rails_writer import writes_response
 from .syntax import children, field, function_body, literal, only, text, walk
 
 _INVALID = (Unsupported, OSError, ValueError, LookupError, RecursionError)
@@ -160,51 +161,8 @@ def _registrations(factory, functions):
 
 
 def _check_response(fn, arity, captured=(), templates=()):
-    # Require a recognizable response operation. A nil-only lambda can otherwise
-    # become an accidental HTTP 200. Do not count unused nested closures.
-    pending = []
-    for item in _body(fn, arity):
-        pending.append(item)
-        if item.type == "return":
-            break
-    responds = False
-    while pending:
-        node = pending.pop()
-        if node.type == "lambda":
-            continue
-        method = _local(node)
-        if _method(node) == "call" and text(field(node, "receiver")) in captured:
-            responds |= len(_args(node)) == 2
-        if method in {"call", "invoke"}:
-            args = _args(node)
-            name = literal(args[1])
-            if method == "call":
-                if name == "ExecuteTemplate":
-                    require(
-                        text(args[0]) in templates and len(args) == 5,
-                        "unbound template",
-                    )
-                responds |= (
-                    name
-                    in {
-                        "WriteHeader",
-                        "Write",
-                        "Encode",
-                        "ExecuteTemplate",
-                        "ServeHTTP",
-                    }
-                    and len(args) >= 3
-                )
-            else:
-                responds |= (literal(args[0]), name) in {
-                    ("http", "Error"),
-                    ("http", "NotFound"),
-                    ("fmt", "Fprint"),
-                    ("fmt", "Fprintln"),
-                    ("fmt", "Fprintf"),
-                    ("io", "WriteString"),
-                } and len(args) >= 3
-        pending.extend(children(node))
+    # A nil-only lambda can otherwise become an accidental HTTP 200.
+    responds = writes_response(fn, _body(fn, arity), captured, templates)
     require(responds, "missing response")
 
 
@@ -256,7 +214,8 @@ def _target(node, functions, checked, aliases, depth=0):
         value = only(children(only(children(ret))))
         captured = [text(p) for p in children(field(functions[key], "parameters"))]
         templates = {captured[i] for i in template_args}
-        _check_response(_cast(value) or value, 2, set(captured) - templates, templates)
+        handlers = captured[1:] if key[0] else captured
+        _check_response(_cast(value) or value, 2, set(handlers) - templates, templates)
         checked.add(signature)
     nested = [_target(arg, functions, checked, aliases, depth + 1) for arg in params]
     return ("." if key[0] else "") + key[1] + "(" + ", ".join(nested) + ")"
