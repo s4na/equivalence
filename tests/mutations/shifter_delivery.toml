@@ -17,6 +17,8 @@ tests = [
     "test_shifter_mux.MuxBinding.test_alias_and_helper",
     "test_shifter_mux.MuxBinding.test_default_mux_then_fresh_mux",
     "test_shifter_rails_delivery.RailsDelivery.test_missing_runtime_link",
+    "test_shifter_rails_delivery.RailsDelivery.test_redirect_arguments",
+    "test_shifter_rails_delivery.RailsDelivery.test_redirect_runtime",
 ]
 mutations = [
     ['gate', 'shifter_delivery', 'trust a repeated omission of the Rails program', 'handlers(app, routes)', 'handlers(app, routes) if to_go else []'],
@@ -37,4 +39,9 @@ mutations = [
     ['dispatch', 'shifter_rails_runtime', 'send responses to a request', 'text(_args(node)[0]) == "res"', 'True'],
     ['dispatch', 'shifter_mux', 'return an empty mux', 'self._reference(value) == ""', 'True'],
     ['delivery', 'shifter_rails_delivery', 'accept an empty handler lambda', 'require(responds, "missing response")', 'require(True, "missing response")'],
+    ['redirect', 'shifter_rails_writer', 'accept a redirect on the wrong request', 'if method in {"NotFound", "Redirect"}:', 'if method == "NotFound":'],
+    ['redirect', 'shifter_rails_writer', 'trust a missing redirect implementation', 'require(redirect, "missing redirect runtime")', 'require(True, "missing redirect runtime")'],
+    ['redirect', 'shifter_rails_runtime', 'write the status before Location', 'return sent and text(node)', 'return text(node)'],
+    ['redirect', 'shifter_rails_runtime', 'accept the wrong redirect status argument', """return sent and text(node) == 'call(res, "WriteHeader", status)'""", 'return sent'],
+    ['redirect', 'shifter_rails_runtime', 'drop headers from the Rack response', 'and text(children(n)[1]) == "headers"', 'and True'],
 ]

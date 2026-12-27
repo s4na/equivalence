@@ -248,6 +248,121 @@ class RailsDelivery(unittest.TestCase):
                 self.edit("lib/actions.rb", 'call(w, "WriteHeader", 204)', replacement)
                 self.assertEqual(self.missing(), [])
 
+    def redirect(self):
+        native_rails_fixture(self.app)
+        self.edit(
+            "lib/actions.rb",
+            'call(w, "WriteHeader", 204)',
+            'invoke("http", "Redirect", w, r, "/ink", 302)',
+        )
+        self.edit(
+            "lib/http.rb",
+            '    when "NewServeMux"',
+            '    when "Redirect" then redirect(*args)\n    when "NewServeMux"',
+        )
+        self.edit(
+            "lib/http.rb",
+            "  def web_call",
+            """  def redirect_url(request, target)
+    target
+  end
+  def redirect(res, request, target, status)
+    url = redirect_url(request, target)
+    headers = call(res, "Header")
+    location = url.b.gsub(" ", "%20")
+    header_call(headers, "Set", ["Location", location])
+    call(res, "WriteHeader", status)
+  end
+  def header_call(headers, name, args)
+    key, value = args
+    case name
+    when "Set"
+      (headers[key] ||= []) << value
+    end
+  end
+  def web_call""",
+        )
+        self.edit(
+            "lib/http.rb",
+            "Struct.new(:status, :body)",
+            "Struct.new(:status, :body, :headers)",
+        )
+        self.edit(
+            "lib/http.rb",
+            "    when Response",
+            '    when Response\n      return obj.headers if name == "Header"',
+        )
+        self.edit("lib/rack.rb", "StringIO.new)", "StringIO.new, {})")
+        self.edit(
+            "lib/rack.rb",
+            "[res.status, {},",
+            "headers = res.headers\n    [res.status, headers,",
+        )
+
+    def test_redirect_arguments(self):
+        self.redirect()
+        self.assertEqual(self.missing(), [])
+        for args in (
+            'r, r, "/ink", 302',
+            'w, w, "/ink", 302',
+            'w, r, "/ink"',
+            'w, r, "/ink", 302, nil',
+        ):
+            with self.subTest(args=args):
+                self.redirect()
+                self.edit("lib/actions.rb", 'w, r, "/ink", 302', args)
+                self.assertEqual(self.missing(), [1])
+
+    def test_redirect_runtime(self):
+        for name, before, after in (
+            ("http", "redirect(*args)", "nil"),
+            ("http", "redirect(*args)", "redirect(*other)"),
+            ("http", "def redirect(", "def unused("),
+            ("http", "def redirect(res, request", "def redirect(request, res"),
+            ("http", "def redirect_url(request, target)", "def redirect_url(target)"),
+            ("http", "def header_call(headers, name", "def header_call(name, headers"),
+            ("http", "def redirect_url(", "def unused("),
+            ("http", "    target\n", "    nil\n"),
+            (
+                "http",
+                "    location =",
+                '    call(res, "WriteHeader", status)\n    location =',
+            ),
+            (
+                "http",
+                "redirect_url(request, target)\n    headers",
+                "redirect_url(target, request)\n    headers",
+            ),
+            ("http", 'call(res, "Header")', 'call(other, "Header")'),
+            ("http", "url.b.gsub", "other.b.gsub"),
+            ("http", '["Location", location]', '["Location", other]'),
+            ("http", 'header_call(headers, "Set", ["Location", location])', "nil"),
+            (
+                "http",
+                'call(res, "WriteHeader", status)',
+                'call(res, "WriteHeader", 200)',
+            ),
+            (
+                "http",
+                'call(res, "WriteHeader", status)',
+                'unused = ->() { call(res, "WriteHeader", status) }',
+            ),
+            (
+                "http",
+                'call(res, "WriteHeader", status)',
+                'return; call(res, "WriteHeader", status)',
+            ),
+            ("http", "return obj.headers", "return {}"),
+            ("http", "def header_call(", "def unused("),
+            ("http", "(headers[key] ||= []) << value", "nil"),
+            ("rack", "headers = res.headers", "headers = {}"),
+            ("rack", "res.status, headers,", "res.status, {},"),
+        ):
+            with self.subTest(name=name, before=before, after=after):
+                self.redirect()
+                self.edit(f"lib/{name}.rb", before, after)
+                self.assertEqual(self.missing(), [1])
+
     def test_empty_handler(self):
         self.edit("lib/actions.rb", 'call(w, "WriteHeader", 204)', "nil")
         self.assertEqual(self.missing(), [1])
