@@ -275,6 +275,14 @@ The JSON report uses one-based positions in `routes.json`:
 - `source` and `generated` list `absent` routes and count extra, unresolved
   and duplicate candidates. A language mismatch or an unavailable inventory
   also blocks success. Named Go tables have no independent inventory.
+- For native servers, `unresolved_handlers` lists routes whose generated
+  implementation is missing or cannot be traced. The Go check follows
+  bindings, public methods, simple delegation and explicit replies or
+  implicit HTML views. The Rails check follows the resolver, factory,
+  registrations and response operations. Both read syntax trees.
+  Unrecognized code shapes can remain unresolved. A matching response
+  recording cannot fill in a missing handler. These checks cannot prove
+  that a response runs on every path or has the right contents.
 - For native Rails to Go, `schema` gives the same difference counts when
   either side has a schema. A missing or unreadable counterpart sets
   `unavailable`. Either a difference or an unavailable check leaves the
