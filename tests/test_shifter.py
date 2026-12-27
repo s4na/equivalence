@@ -156,6 +156,25 @@ class GeneratedBindings(unittest.TestCase):
             ],
         )
 
+    def test_go_list_with_shared_error_writer_has_no_parent_lookup(self):
+        self.plan["origin"] = "go"
+        self.plan["endpoints"][0].update(
+            kind="list",
+            missing={"error": "unavailable"},
+            failure_status=500,
+            failure={"error": "failed"},
+        )
+        other = self.counterpart()
+        report = inspect_shifter(self.root, self.tool, against=other)
+        self.assertEqual(report["result"], "candidates")
+        self.assertEqual(report["differences"], [])
+        for plan in (report, report["against"]):
+            self.assertEqual(
+                plan["routes"][0]["sqlite"],
+                {"operation": "select", "path_bindings": 1, "failure_status": 500},
+            )
+        self.assertNotIn("unavailable", json.dumps(report))
+
     def test_parent_table_and_missing_body_changes_have_private_labels(self):
         endpoint = self.plan["endpoints"][0]
         endpoint.update(

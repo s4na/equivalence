@@ -152,15 +152,19 @@ def describe(endpoint, *, origin=None):
         args = endpoint.get("args", [])
         operation = _statement(endpoint.get("sql"), args, write=False)
         info = {"operation": operation, "path_bindings": len(args)}
-        if kind == "one":
-            info["missing_status"] = http_status(endpoint.get("missing_status"))
-        elif (
-            "parent_table" in endpoint
-            or "missing" in endpoint
-            or "missing_status" in endpoint
-        ):
-            info["parent_lookup"] = _parent_lookup(endpoint, origin)
         if "failure_status" in endpoint:
             info["failure_status"] = http_status(endpoint["failure_status"])
+        if kind == "one":
+            info["missing_status"] = http_status(endpoint.get("missing_status"))
+        elif "parent_table" in endpoint:
+            info["parent_lookup"] = _parent_lookup(endpoint, origin)
+        elif "missing" in endpoint or "missing_status" in endpoint:
+            # A shared Go writer also handles ErrNoRows for single rows.
+            # Neither generated list handler uses that branch on an empty list.
+            require(
+                origin == "go" and info.get("failure_status", 0) >= 400,
+                "incomplete SQLite list error response",
+            )
+            http_status(endpoint.get("missing_status"))
         return info
     return None

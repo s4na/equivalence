@@ -116,6 +116,12 @@ The comparison labels changes to the parent table as `parent_lookup` and
 changes to the 404 body as `missing`. It omits both values. An incomplete
 lookup leaves the result `unknown`.
 
+A Go list and a single-row query can share an error handler. Its
+`missing_status` does not imply a parent lookup. In the generated list
+handler, an empty result returns an empty list. The report keeps the
+database failure status and labels changes to the shared missing-row
+response as `missing` when comparing plans.
+
 For a Go lookup that checks a signed decimal integer before querying,
 `path_checks` lists the checks in execution order. Each `go_int64` check
 identifies the path segment, the status on invalid input and the SQL
