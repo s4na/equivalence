@@ -4,7 +4,7 @@ from .model import require
 from .rails_calls import Call, dispatch
 from .rails_collections import append_items
 from .rails_params import name_of, parameters
-from .rails_presenters import reflection
+from .rails_presenters import record_identity, reflection
 from .rails_views import response
 from .syntax import children, field, text
 
@@ -29,6 +29,31 @@ def bind_arguments(ctx, local, params, args, values):
         if val is None:
             ctx.gap("missing argument", param)
         local[key] = ctx.emit("argument", key, param, [val])
+
+
+def read_model_attribute(ctx, source, key, node, env):
+    """Respect a named reader or delegation before assuming a plain column."""
+    info = ctx.index.model(ctx.types[source])
+    if info and key in info.methods:
+        return ctx.invoke(key, info.methods[key], env, [], [], source)
+    if info and key in info.delegates:
+        target, reader, decl = info.delegates[key]
+        if decl.id in ctx.stack or len(ctx.stack) >= 20:
+            ctx.gap("recursive or deep delegation", decl)
+            return ctx.emit("unknown", key, decl, [source])
+        ctx.stack[decl.id] = key
+        try:
+            receiver = ctx.read_attribute(source, target, decl, env)
+            if receiver not in ctx.types:
+                ctx.gap("unresolved delegation target", decl)
+                return ctx.emit("unknown", key, decl, [receiver])
+            result = ctx.read_attribute(receiver, reader, decl, env)
+            return ctx.emit("return", key, decl, [result])
+        finally:
+            del ctx.stack[decl.id]
+    if info and info.record and key in ("to_key", "to_param"):
+        return record_identity(ctx, source, info, key, node, env)
+    return ctx.property(source, key, node)
 
 
 def evaluate(ctx, node, env):

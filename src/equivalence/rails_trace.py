@@ -1,13 +1,12 @@
 """Trace potential data paths through one Rails JSON action, without booting it."""
 
 import re
-from typing import NamedTuple
 
 from .model import Unsupported, require
-from .rails_action_trace import pending_response, run_action
-from .rails_expressions import bind_arguments, call, evaluate
+from .rails_action_trace import run_action
+from .rails_branches import Branches, EndPath, pending_response
+from .rails_expressions import bind_arguments, call, evaluate, read_model_attribute
 from .rails_index import Index
-from .rails_presenters import record_identity
 from .rails_queries import Relations
 from .rails_routes import resolve_route
 from .syntax import children, field, text
@@ -25,19 +24,7 @@ def _block_args(node):
     return children(field(node, "parameters"))
 
 
-class _EndPath(Exception):
-    """An explicit return ended just this path through the current method."""
-
-
-class _Path(NamedTuple):
-    value: int | None
-    writes: dict
-    variables: dict
-    guards: tuple
-    implicit: tuple | None
-
-
-class Trace(Relations):
+class Trace(Branches, Relations):
     def __init__(self, root, assigns=None):
         super().__init__(root)
         self.index = Index(self)
@@ -97,7 +84,7 @@ class Trace(Relations):
             tail = () if method.id == self.before_method else None
             value = self.expr(_body(method), local, tail=tail)
             self.save_exit(value, local)
-        except _EndPath:
+        except EndPath:
             pass
         exits = self.exits.pop()
         del self.guards[depth:]
@@ -115,17 +102,6 @@ class Trace(Relations):
         if results:
             return self.emit("return", name, method, results)
         return None
-
-    def save_exit(self, value, env):
-        self.exits[-1].append(
-            _Path(
-                value,
-                self.writes.copy(),
-                self.instance_variables(env),
-                tuple(self.guards),
-                self.implicit,
-            )
-        )
 
     def identifier(self, name, node, env):
         if name in env:
@@ -167,7 +143,7 @@ class Trace(Relations):
             value = self.expr(arguments, env)
             result = self.emit("return", "explicit", node, [value])
             self.save_exit(result, env)
-            raise _EndPath
+            raise EndPath
         if kind in ("block", "do_block"):
             return self.expr(_body(node) or next(iter(children(node)), None), env)
         if kind == "binary" and text(field(node, "operator")) in (
@@ -217,42 +193,6 @@ class Trace(Relations):
             return self.branch(node, env, tail)
         return evaluate(self, node, env)
 
-    def _sequence(self, items, env, tail=None):
-        value = None
-        for i, item in enumerate(items):
-            if item.type in ("rescue", "ensure", "else"):
-                self.gap("exception or alternate exit not followed", item)
-                continue
-            # A before callback can respond inside nested statement lists.
-            # Preserve the remaining statements, innermost first, by reference.
-            rest = tail
-            if tail is not None and i + 1 < len(items):
-                rest = ((items, i + 1), *tail)
-            value = self.expr(item, env, tail=rest)
-        return value
-
-    def _after_response(self, node, path, tail):
-        """Follow writes after a response, stopping at return or the callback end."""
-        if tail is None:
-            self.gap("conditional response within a callback expression", node)
-            return
-        if not tail:
-            return
-        self.gap("statements after a conditional callback response", node)
-        saved = self.implicit, self.writes, self.guards
-        self.implicit, self.writes, self.guards = None, path.writes, list(path.guards)
-        # Returns here cannot affect entry to the action. The response
-        # already rules out this entire path at the callback boundary.
-        self.exits.append([])
-        try:
-            for items, start in tail:
-                self._sequence(items[start:], path.variables)
-        except _EndPath:
-            pass
-        finally:
-            self.exits.pop()
-            self.implicit, self.writes, self.guards = saved
-
     def _super(self, node, env):
         current = next(reversed(self.stack), None)
         parent = self.controller.overridden.get(current) if self.controller else None
@@ -272,137 +212,13 @@ class Trace(Relations):
             values = [self.expr(arg, env) for arg in args]
         return self.invoke(self.stack[current], parent, env, args, values)
 
-    def alternatives(self, node, env):
-        if node.type == "case":
-            # Later arms depend on earlier patterns failing to match.
-            guard = self.emit(
-                "guard", "case", node, [self.expr(field(node, "value"), env)]
-            )
-            for arm in children(node):
-                if arm.type == "else":
-                    yield arm, guard
-                    return
-                if arm.type == "when":
-                    matches = [
-                        self.expr(item, env)
-                        for pattern in children(arm)
-                        if pattern.type == "pattern"
-                        for item in children(pattern)
-                    ]
-                    guard = self.emit("guard", "when", arm, [guard, *matches])
-                    yield _body(arm), guard
-            yield None, guard
-            return
-        cond = field(node, "condition")
-        predicate = self.expr(cond, env)
-        guard = self.emit("guard", node.type, cond, [predicate])
-        yield field(node, "consequence") or _body(node), guard
-        yield field(node, "alternative"), guard
-
-    def merge_locals(self, env, paths, node, guards):
-        for key in sorted(set().union(*paths)):
-            values = [path.get(key) for path in paths]
-            if len(set(values)) == 1:
-                env[key] = values[0]
-            else:
-                env[key] = self.emit("merge", key, node, [*values, *guards])
-                if None in values:
-                    self.gap("conditional binding: " + key, node)
-
-    def branch(self, node, env, tail=None):
-        values = []
-        if node.type in ("binary", "operator_assignment"):
-            # The left operand is evaluated once. Its value is returned when
-            # the right operand (including any side effects) is skipped.
-            left = field(node, "left")
-            if node.type == "operator_assignment" and text(left) not in env:
-                if text(field(node, "operator")) == "||=":
-                    return self.expr(field(node, "right"), env)
-                return self.emit("literal", "nil", left)
-            predicate = self.expr(left, env)
-            values.append(predicate)
-            guard = self.emit("guard", text(field(node, "operator")), left, [predicate])
-            alternatives = ((field(node, "right"), guard), (None, guard))
-        else:
-            alternatives = self.alternatives(node, env)
-        paths = []
-        guards = []
-        depth = len(self.guards)
-        responses = []
-        before_action = self.before_method is not None and self.before_method == next(
-            reversed(self.stack)
-        )
-        for branch, guard in alternatives:
-            # Evaluating a predicate can itself invoke helpers and write a row.
-            before = self.writes
-            previous = self.implicit
-            guards.append(guard)
-            self.guards.append(guard)
-            local = env.copy()
-            self.writes = before.copy()
-            try:
-                value = self.expr(branch, local, tail=tail)
-                paths.append(
-                    _Path(value, self.writes, local, tuple(self.guards), self.implicit)
-                )
-                responses.append(self.implicit)
-            except _EndPath:
-                # A before callback joins explicit returns at its method exit.
-                if not before_action:
-                    responses.append(self.implicit)
-            self.writes = before
-            self.implicit = previous
-            del self.guards[depth:]
-        self.implicit = pending_response(guards, responses)
-        if not paths:
-            raise _EndPath
-        if len(paths) < len(guards):
-            self.guards.extend(dict.fromkeys(guards))
-        if (
-            self.before_method is not None
-            and self.implicit is not None
-            and None in responses
-        ):
-            # A response prevents the action, but the callback keeps running.
-            if before_action:
-                for path in paths:
-                    if path.implicit is None:
-                        self._after_response(node, path, tail)
-                paths = [p for p in paths if p.implicit is not None]
-                self.guards.extend(self.implicit)
-            else:
-                self.gap("conditional response in a before callback helper", node)
-        values.extend(p.value for p in paths)
-        self.merge_writes([p.writes for p in paths], node, guards)
-        self.merge_locals(env, [p.variables for p in paths], node, guards)
-        return self.emit("branch", node.type, node, [*values, *guards])
-
     def read_attribute(self, source, key, node, env):
         # Jbuilder extracts attributes from individual records, even when
         # the collection was produced by a scope with the same name.
         if source in self.fields:
             return call(self, node, env, "[]", source, [node])
         if source in self.types:
-            info = self.index.model(self.types[source])
-            if info and key in info.methods:
-                return self.invoke(key, info.methods[key], env, [], [], source)
-            if info and key in info.delegates:
-                target, reader, decl = info.delegates[key]
-                if decl.id in self.stack or len(self.stack) >= 20:
-                    self.gap("recursive or deep delegation", decl)
-                    return self.emit("unknown", key, decl, [source])
-                self.stack[decl.id] = key
-                try:
-                    receiver = self.read_attribute(source, target, decl, env)
-                    if receiver not in self.types:
-                        self.gap("unresolved delegation target", decl)
-                        return self.emit("unknown", key, decl, [receiver])
-                    result = self.read_attribute(receiver, reader, decl, env)
-                    return self.emit("return", key, decl, [result])
-                finally:
-                    del self.stack[decl.id]
-            if info and info.record and key in ("to_key", "to_param"):
-                return record_identity(self, source, info, key, node, env)
+            return read_model_attribute(self, source, key, node, env)
         return self.property(source, key, node)
 
     def collection_guard(self, source, node):
@@ -422,7 +238,7 @@ class Trace(Relations):
         depth = len(self.guards)
         try:
             value = self.expr(_body(block), local)
-        except _EndPath:
+        except EndPath:
             if tap:
                 raise
             self.gap("conditional return from an iteration", block)

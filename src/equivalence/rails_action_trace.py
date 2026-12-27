@@ -3,16 +3,6 @@
 from .rails_views import render_action
 
 
-def pending_response(guards, responses):
-    """Find which guards decide whether an action or implicit view can run."""
-    if not responses:
-        return None
-    if len(set(responses)) == 1:
-        return responses[0]
-    pending = [g for response in responses if response for g in response]
-    return tuple(dict.fromkeys([*guards, *pending]))
-
-
 def _invoke(ctx, env, name, *, before=False):
     method = ctx.controller.methods.get(name)
     if method is None:
