@@ -153,10 +153,8 @@ class Relations(AssociationWrites):
         for (origin, column), value in self.writes.items():
             if origin != record or column.startswith("@"):
                 continue
-            if columns:
-                key, names = columns
-                if (column in names) != (key == "only"):
-                    continue
+            if columns and not columns.includes(column):
+                continue
             # A store accessor contributes through the serialized backing column.
             if info and any(column in readers for readers in info.stores.values()):
                 continue
