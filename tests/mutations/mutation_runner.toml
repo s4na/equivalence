@@ -1,0 +1,19 @@
+# The unchanged parent checks the modified runner on small disposable suites.
+tests = [
+    "test_mutation_runner.MutationRunner.test_failing_baseline_stops_the_run",
+    "test_mutation_runner.MutationRunner.test_only_test_failures_kill_mutants",
+    "test_mutation_runner.MutationRunner.test_mutant_losing_a_test_or_not_imported_is_invalid",
+    "test_mutation_runner.MutationRunner.test_missing_or_repeated_method_fails_before_mutation",
+    "test_mutation_runner.MutationRunner.test_shards_partition_all_suites_in_sorted_order",
+]
+mutations = [
+    ['baseline', 'scripts.check_mutations', 'allow a failing baseline', 'if failures or not baseline:', 'if not baseline:'],
+    ['evidence', 'scripts.check_mutations', 'ignore skipped tests', 'result.skipped or result.expectedFailures', 'result.expectedFailures'],
+    ['evidence', 'scripts.check_mutations', 'accept repeated tests', 'or len(set(result.started)) != expected', 'or False'],
+    ['evidence', 'scripts.check_mutations', 'let another test satisfy a named check', 'or not required.issubset(result.started)', 'or False'],
+    ['evidence', 'scripts.check_mutations', 'accept a smaller test set', 'if started != baseline:', 'if False:'],
+    ['evidence', 'scripts.check_mutations', 'trust an unloaded module', 'if target:', 'if False:'],
+    ['verdict', 'scripts.check_mutations', 'count a survivor as killed', 'return "survived", ""', 'return "killed", ""'],
+    ['verdict', 'scripts.check_mutations', 'count a crash as a failure', 'if result.errors:', "if result.errors: result.failures.extend(result.errors)\n    if False:"],
+    ['selection', 'scripts.check_mutations', 'drop the first suite from each shard', 'selected[args.shard - 1 :: 2]', 'selected[args.shard + 1 :: 2]'],
+]

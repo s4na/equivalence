@@ -16,6 +16,22 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = Path("src/equivalence")
 SUITES = ROOT / "tests/mutations"
+RUNNER = "scripts.check_mutations"
+
+
+def module_path(module):
+    if module == RUNNER:
+        return Path("scripts/check_mutations.py")
+    return SOURCE / f"{module}.py"
+
+
+def test_name(name):
+    if not isinstance(name, str) or not name.startswith("test_"):
+        return False
+    parts = name.split(".")
+    return all(part.isidentifier() for part in parts) and (
+        len(parts) == 1 or len(parts) == 3 and parts[2].startswith("test_")
+    )
 
 
 class Result(unittest.TestResult):
@@ -32,22 +48,40 @@ def run_tests(target, names):
     """Child process. Report the identities of the tests actually run."""
     here = Path.cwd()
     suite = unittest.TestSuite()
+    modules = {name.split(".")[0] for name in names}
+    for module in modules:
+        if not (here / "tests" / f"{module}.py").is_file():
+            raise RuntimeError(f"Missing test module {module}")
     for name in names:
         tests = unittest.defaultTestLoader.loadTestsFromName(name)
         if not tests.countTestCases():
             raise ValueError(f"No tests in {name}")
         suite.addTests(tests)
+    expected = suite.countTestCases()
     result = Result()
     suite.run(result)
     if result.errors:
         raise RuntimeError(result.errors[0][1])
     if result.skipped or result.expectedFailures or result.unexpectedSuccesses:
         raise RuntimeError("Skipped tests or expected failures are not supported")
-    if target and f"equivalence.{target}" not in sys.modules:
-        raise RuntimeError(f"Did not import the mutated module {target}")
+    required = {name for name in names if "." in name}
+    if (
+        len(result.started) != expected
+        or len(set(result.started)) != expected
+        or not required.issubset(result.started)
+    ):
+        raise RuntimeError("Missing or repeated tests")
+    if target:
+        key = RUNNER if target == RUNNER else f"equivalence.{target}"
+        module = sys.modules.get(key)
+        expected_path = here / module_path(target)
+        if module is None or Path(module.__file__).resolve() != expected_path:
+            raise RuntimeError(f"Did not import the mutated module {target}")
     for name, module in sys.modules.items():
         project = (
-            name in names or name == "equivalence" or name.startswith("equivalence.")
+            name in modules
+            or name in (RUNNER, "equivalence")
+            or name.startswith("equivalence.")
         )
         if project and not Path(module.__file__).resolve().is_relative_to(here):
             raise RuntimeError(f"Loaded {name} from outside the test copy")
@@ -60,11 +94,14 @@ def execute(files, tests, target=""):
         root = Path(tmp)
         (root / SOURCE / "native").mkdir(parents=True)
         (root / "tests").mkdir()
+        (root / "scripts").mkdir()
         for relative, content in files.items():
             (root / relative).write_text(content, encoding="utf-8")
         env = dict(
             os.environ,
-            PYTHONPATH=os.pathsep.join(str(root / sub) for sub in ("src", "tests")),
+            PYTHONPATH=os.pathsep.join(
+                str(root / sub) for sub in ("src", "tests", ".")
+            ),
             PYTHONHASHSEED="0",
             PYTHONDONTWRITEBYTECODE="1",
             TMPDIR=tmp,
@@ -85,18 +122,15 @@ def execute(files, tests, target=""):
         return json.loads(child.stdout)
 
 
-def check_suite(path):
+def check_suite(path, *, workers=3):
     spec = tomllib.loads(path.read_text(encoding="utf-8"))
     tests, mutations = spec["tests"], spec["mutations"]
     if (
         not isinstance(tests, list)
         or not tests
-        or not all(
-            isinstance(name, str) and name.isidentifier() and name.startswith("test_")
-            for name in tests
-        )
+        or not all(test_name(name) for name in tests)
     ):
-        raise ValueError("Expected a nonempty list of test module names")
+        raise ValueError("Expected test modules or fully qualified test methods")
     if not isinstance(mutations, list) or not mutations:
         raise ValueError("No mutations declared")
     seen = set()
@@ -108,7 +142,13 @@ def check_suite(path):
         ):
             raise ValueError("Expected [area, module, intent, original, replacement]")
         area, module, intent, old, new = entry
-        if not (area and module.isidentifier() and intent and old and old != new):
+        if not (
+            area
+            and (module.isidentifier() or module == RUNNER)
+            and intent
+            and old
+            and old != new
+        ):
             raise ValueError(f"Invalid mutation {entry}")
         key = (module, old, new)
         if key in seen:
@@ -118,6 +158,8 @@ def check_suite(path):
     # Both the baseline and every mutant start from the same immutable snapshot.
     paths = [*(ROOT / SOURCE).glob("*.py"), *(ROOT / "tests").glob("*.py")]
     paths.extend((ROOT / SOURCE).glob("native/*.json"))
+    # The outer checker remains unchanged. The tests exercise the copied runner.
+    paths.append(ROOT / module_path(RUNNER))
     files = {
         p.relative_to(ROOT): p.read_text(encoding="utf-8")
         for p in paths
@@ -130,7 +172,7 @@ def check_suite(path):
 
     def trial(entry):
         _area, module, _intent, old, new = entry
-        relative = SOURCE / f"{module}.py"
+        relative = module_path(module)
         try:
             source = files[relative]
             if source.count(old) != 1:
@@ -156,7 +198,7 @@ def check_suite(path):
             return "invalid", str(exc)
 
     counts = Counter()
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         for entry, (status, detail) in zip(
             mutations, pool.map(trial, mutations), strict=True
         ):
@@ -174,6 +216,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suites", nargs="*", help="suite names, default all")
     parser.add_argument("--shard", type=int, choices=(1, 2), help="CI half to run")
+    parser.add_argument("--workers", type=int, choices=(1, 2, 3), default=3)
     args = parser.parse_args()
     names = args.suites
     suites = {path.stem: path for path in sorted(SUITES.glob("*.toml"))}
@@ -184,7 +227,9 @@ def main():
         selected = selected[args.shard - 1 :: 2]
         if not selected:
             parser.error("empty mutation shard")
-    return int(not all(check_suite(suites[name]) for name in selected))
+    return int(
+        not all(check_suite(suites[name], workers=args.workers) for name in selected)
+    )
 
 
 if __name__ == "__main__":
