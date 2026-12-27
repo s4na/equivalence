@@ -84,14 +84,23 @@ class ProjectFiles(unittest.TestCase):
         )
         self.assertFalse(self.run.call_args.args[0][-1].exists())
 
-    def routes(self, *, partial=False, rails=False, issues=False, extra=()):
+    def routes(
+        self,
+        *,
+        partial=False,
+        rails=False,
+        issues=False,
+        extra=(),
+        manual=(),
+        flows=None,
+    ):
         ready = {"method": "GET", "path": "/private", "target": "privateReady"}
         endpoint = {"kind": "empty", "status": 204, "route": ready}
         plan = {
             "origin": "rails" if rails else "go",
             "routes": [ready],
             "endpoints": [endpoint],
-            "issues": [{"reason": "private"}] if issues or partial else [],
+            "issues": [{"reason": "private"}] if issues or partial or manual else [],
         }
         router = {
             "format": "shifter-routes-v1",
@@ -106,7 +115,15 @@ class ProjectFiles(unittest.TestCase):
             plan["routes"].append(route)
             plan["endpoints"].append({**endpoint, "route": route})
             router["routes"].append({**route, "target": f"endpoint{index}"})
+        for method, path, target in manual:
+            route = {"method": method, "path": path, "target": target}
+            plan["routes"].append(route)
+            router["routes"].append({**route, "target": f"manual:{target}"})
         manifest = {"target": "to-go" if rails else "to-rails", "application": plan}
+        if flows is not None:
+            manifest["parts"] = {
+                "flows": {"converted": len(flows), "report": {"flows": flows}}
+            }
         for root in (self.project, self.expected):
             (root / "shifter-project.json").write_text(json.dumps(manifest))
             table = root / "shifted" if rails else root
@@ -121,6 +138,120 @@ class ProjectFiles(unittest.TestCase):
         self.assertEqual(
             report["coverage"], {"routes": 2, "endpoints": 1, "manual": 1, "issues": 1}
         )
+
+    def test_go_flow_counts_only_after_reproduction_and_only_on_request(self):
+        draft = ["GET", "/draft", "privateDraft"]
+        self.routes(
+            partial=True,
+            manual=[["POST", "/draft", "privateDraft"]],
+            flows=[{"binding": draft}],
+        )
+        self.assertNotIn("coverage", self.check())
+        code, stdout, report = self.cli("--require-endpoints")
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "unknown 3 endpoints 1/3 flow_routes 1 remaining 1\n")
+        self.assertEqual(
+            report["coverage"],
+            {
+                "routes": 3,
+                "endpoints": 1,
+                "manual": 2,
+                "issues": 1,
+                "flow_routes": 1,
+                "remaining": 1,
+            },
+        )
+        self.manifest.write_text(self.manifest.read_text().replace("/draft", "/other"))
+        self.assertNotIn("coverage", self.check(require_endpoints=True))
+
+    def test_rails_flow_counts_each_registered_route_without_promoting_it(self):
+        routes = [["GET", "/first", "private#show"], ["POST", "/last", "private#show"]]
+        self.routes(rails=True, manual=routes, flows=[{"bindings": routes}])
+        code, stdout, report = self.cli("--require-endpoints", "--ruby", str(self.tool))
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "unknown 3 endpoints 1/3 flow_routes 2 remaining 0\n")
+        self.assertEqual(report["coverage"]["manual"], 2)
+
+    def test_empty_flow_report_leaves_every_manual_route_unmatched(self):
+        self.routes(partial=True, flows=[])
+        result = self.check(require_endpoints=True)
+        self.assertEqual(result["result"], "unknown")
+        self.assertEqual(result["coverage"]["flow_routes"], 0)
+        self.assertEqual(result["coverage"]["remaining"], 1)
+
+    def test_only_unique_flow_claims_for_exact_manual_registrations_count(self):
+        other = ["GET", "/draft/:id", "privateA"]
+        valid = ["GET", "/other", "privateB"]
+        for claims in (
+            [other, other],
+            [["GET", "/draft/:name", "privateA"]],
+            [["GET", "/draft/:id", "privateB"]],
+            [["POST", "/draft/:id", "privateA"]],
+            [["GET", "/draft/:id", "manual:privateA"]],
+        ):
+            with self.subTest(claims=claims):
+                self.routes(
+                    manual=[other, valid],
+                    flows=[{"binding": value} for value in [valid, *claims]],
+                )
+                result = self.check(require_endpoints=True)
+                self.assertEqual(result["reason"], "unresolved partial flow bindings")
+                self.assertEqual(result["coverage"]["flow_routes"], 1)
+                self.assertEqual(result["coverage"]["remaining"], 1)
+
+    def test_repeated_patterns_exclude_even_exact_matches_from_flow_counts(self):
+        first = ["GET", "/draft/:id", "privateA"]
+        second = ["GET", "/draft/:name", "privateB"]
+        third = ["GET", "/other", "privateC"]
+        self.routes(
+            rails=True,
+            manual=[first, second, third],
+            flows=[{"bindings": [first, second, third]}],
+        )
+        report = self.check(require_endpoints=True, ruby=self.tool)
+        self.assertEqual(report["reason"], "ambiguous generated route")
+        self.assertEqual(report["coverage"]["flow_routes"], 1)
+        self.assertEqual(report["coverage"]["remaining"], 2)
+        self.assertEqual(report["coverage"]["ambiguous_routes"], 2)
+
+    def test_inconsistent_flow_claims_prevent_success_even_with_all_endpoints(self):
+        for claim in (["GET", "/private", "privateReady"], ["GET", "/lost", "private"]):
+            self.routes(flows=[{"binding": claim}])
+            result = self.check(require_endpoints=True)
+            self.assertEqual(result["result"], "unknown")
+            self.assertEqual(result["coverage"]["flow_routes"], 0)
+            self.assertNotIn("private", json.dumps(result))
+
+    def test_inconsistent_number_of_declared_plans_is_unknown(self):
+        self.routes(
+            partial=True, flows=[{"binding": ["GET", "/draft", "privateDraft"]}]
+        )
+        for root in (self.project, self.expected):
+            file = root / "shifter-project.json"
+            manifest = json.loads(file.read_text())
+            manifest["parts"]["flows"]["converted"] = 0
+            file.write_text(json.dumps(manifest))
+        result = self.check(require_endpoints=True)
+        self.assertEqual(result["result"], "unknown")
+        self.assertNotIn("coverage", result)
+
+    def test_malformed_flow_reports_never_supply_partial_counts(self):
+        valid = ["GET", "/draft", "privateDraft"]
+        for rails, flows in [
+            (False, {}),
+            (False, [None]),
+            (False, [{"bindings": [valid]}]),
+            (False, [{"binding": [*valid, 1]}]),
+            (True, [{"binding": valid}]),
+            (True, [{"bindings": []}]),
+            (True, [{"bindings": [valid, ["GET", "/draft", {}]]}]),
+            (True, [{"bindings": [valid], "binding": valid}]),
+        ]:
+            with self.subTest(rails=rails, flows=flows):
+                self.routes(rails=rails, flows=flows)
+                result = self.check(require_endpoints=True, ruby=self.tool)
+                self.assertEqual(result["result"], "unknown")
+                self.assertNotIn("coverage", result)
 
     def test_complete_projects_pass_in_both_directions(self):
         self.routes()

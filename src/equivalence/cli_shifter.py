@@ -78,6 +78,9 @@ def _reproduce(args):
     summary = [report["result"], report.get("files", 0)]
     if coverage := report.get("coverage"):
         summary.extend(["endpoints", f"{coverage['endpoints']}/{coverage['routes']}"])
+        if "flow_routes" in coverage:
+            for count in ("flow_routes", "remaining"):
+                summary.extend([count, coverage[count]])
         if "ambiguous_patterns" in coverage:
             for count in ("manual", "ambiguous_patterns", "ambiguous_routes"):
                 summary.extend([count, coverage[count]])

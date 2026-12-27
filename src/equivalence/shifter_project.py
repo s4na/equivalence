@@ -2,12 +2,11 @@
 
 import re
 import subprocess
-from collections import Counter
 from pathlib import Path
 
 from .model import Unsupported, require
 from .observation_json import read_json
-from .shifter_bindings import registered_assignments
+from .shifter_coverage import project_coverage
 from .shifter_snapshot import snapshots
 from .shifter_source import generate, same_files, tool_environment
 
@@ -65,32 +64,6 @@ def _arguments(inputs, target, package, sql_root, schema, table):
     return [*args, target, source]
 
 
-def _coverage(directory, manifest):
-    application = manifest.get("application")
-    target = manifest["target"]
-    require(
-        isinstance(application, dict)
-        and application.get("origin") == ("rails" if target == "to-go" else "go"),
-        "missing application plan or inconsistent direction",
-    )
-    assignments = registered_assignments(
-        directory, {**application, "target": target}, partial=True
-    )
-    endpoints = sum(endpoint is not None for _, _, endpoint in assignments)
-    coverage = {
-        "routes": len(assignments),
-        "endpoints": endpoints,
-        "manual": len(assignments) - endpoints,
-        "issues": len(application["issues"]),
-    }
-    patterns = Counter(key for key, _, _ in assignments)
-    repeated = [count for count in patterns.values() if count > 1]
-    if repeated:
-        coverage["ambiguous_patterns"] = len(repeated)
-        coverage["ambiguous_routes"] = sum(repeated)
-    return coverage
-
-
 def reproduce_project(
     root,
     executable,
@@ -107,7 +80,7 @@ def reproduce_project(
     report = {"version": 1, "scope": _SCOPE, "result": "unknown"}
     if require_endpoints:
         report["scope"] = (
-            "Regenerated files and registered endpoint assignments only. "
+            "Regenerated files and registered route assignments only. "
             "Source completeness, dispatch and runtime behavior are unverified."
         )
     try:
@@ -132,15 +105,9 @@ def reproduce_project(
             report["target"] = target
             report["files"] = sum(p.is_file() for p in app.rglob("*"))
             if require_endpoints:
-                coverage = _coverage(app, manifest)
-                report["coverage"] = coverage
-                require(
-                    not coverage.get("ambiguous_patterns"), "ambiguous generated route"
-                )
-                require(
-                    not coverage["manual"] and not coverage["issues"],
-                    "manual routes or unresolved application issues",
-                )
+                report["coverage"], reason = project_coverage(app, manifest)
+                if reason:
+                    return {**report, "reason": reason}
             return {**report, "result": "reproduced"}
     except Unsupported as exc:
         return {**report, "reason": str(exc)}
