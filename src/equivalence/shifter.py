@@ -8,6 +8,7 @@ from .observation_json import observation_key, read_json
 from .shifter_bundle import verified_bundles
 from .shifter_diff import aspects, changes
 from .shifter_guards import disabled_statuses
+from .shifter_path_checks import path_checks
 from .shifter_sqlite import describe, http_status
 
 _SCOPE = "Static plan and handler candidates only. Dispatch and runtime behavior are unobserved."
@@ -81,6 +82,9 @@ def _plan(directory, doc, source_routes):
             "kind": endpoint["kind"],
             "status": http_status(endpoint.get("status")),
         }
+        checks = path_checks(endpoint, doc["origin"])
+        if checks:
+            row["path_checks"] = checks
         sqlite = describe(endpoint)
         if sqlite is not None:
             if handler in disabled:

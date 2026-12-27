@@ -122,6 +122,46 @@ class GeneratedBindings(unittest.TestCase):
         self.assertNotEqual(args[3], self.root)
         self.assertFalse(args[3].exists())
 
+    def test_path_error_message_differences_do_not_reveal_the_message(self):
+        self.plan["origin"] = "go"
+        response = {"status": 400, "message": "invalid number"}
+        self.plan["endpoints"][0].update(
+            path_checks=[{"name": "id", "failure": response}],
+            args=[{"name": "id", "kind": "go_int64"}],
+        )
+        self.sample()
+        original = self.run.return_value
+        other = Path(self.enterContext(TemporaryDirectory())).resolve()
+        response["message"] = "other number"
+        with patch.object(self, "root", other):
+            self.sample("to-rails")
+        self.run.side_effect = [original, self.run.return_value]
+        report = inspect_shifter(self.root, self.tool, against=other)
+        self.assertEqual(report["result"], "plan_difference")
+        self.assertEqual(
+            report["differences"],
+            [{"pattern": "GET /items/:", "changed": ["path_checks"]}],
+        )
+        self.assertNotIn("number", json.dumps(report))
+        self.assertNotIn("SELECT", json.dumps(report))
+        self.assertEqual(
+            report["routes"][0]["path_checks"],
+            [
+                {
+                    "segment": 2,
+                    "kind": "go_int64",
+                    "invalid_status": 400,
+                    "bindings": [1],
+                }
+            ],
+        )
+
+    def test_integer_binding_without_checks_is_unknown(self):
+        self.plan["origin"] = "go"
+        self.plan["endpoints"][0]["args"][0]["kind"] = "go_int64"
+        self.sample()
+        self.unknown()
+
     def test_rails_router_uses_reverse_inspection(self):
         self.sample("to-rails")
         self.assertEqual(self.inspect()["result"], "candidates")
