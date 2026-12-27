@@ -8,7 +8,7 @@ from .inventory_patterns import route_pattern
 from .model import Unsupported, require
 from .observation_json import load_observations, read_json
 from .shifter_cases import case_coverage
-from .shifter_schema import schema_gaps
+from .shifter_delivery import native_gaps
 from .shifter_source import source_inventory
 
 _SCOPE = (
@@ -97,10 +97,10 @@ def audit(report, app, source, evidence, *, test_plan=None, manifest=None, table
             "go" if to_go else "ruby",
         ),
     }
-    if to_go and manifest is None:
-        schema = schema_gaps(source, app)
-        if schema is not None:
-            gaps["schema"] = schema
+    if manifest is None:
+        gaps.update(native_gaps(source, app, routes, to_go=to_go))
+        report["scope"] += " Includes static links to generated native handlers."
+        if "schema" in gaps:
             report["scope"] += " Includes static schema checks, without running SQL."
     report["gaps"] = gaps
     if test_plan is not None:

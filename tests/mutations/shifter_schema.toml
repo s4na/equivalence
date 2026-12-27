@@ -12,7 +12,7 @@ tests = [
 ]
 mutations = [
     ['generated', 'schema_ddl', 'round exact integer defaults', 'if kind == "FLOAT" and ("." in value or "e" in value):', 'if kind == "FLOAT" and value != "NULL":'],
-    ['native', 'shifter_gaps', 'skip schema checks in native audit', 'if to_go and manifest is None:', 'if False:'],
+    ['native', 'shifter_delivery', 'skip schema checks in native audit', 'if to_go:', 'if False:'],
     ['native', 'shifter_schema', 'hide a missing script', 'and not (app / "schema.sql").exists()', 'or not (app / "schema.sql").exists()'],
     ['source', 'schema_rails', 'ignore required columns', 'not _boolean(opts.get("null"), nullable)', 'False'],
     ['source', 'shifter_schema', 'ignore the source inflections', 'if initializer.exists() else ""', 'if False else ""'],
