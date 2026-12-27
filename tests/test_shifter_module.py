@@ -1,0 +1,152 @@
+"""Replay one Go entry package against the complete module snapshot."""
+
+import json
+import shutil
+import subprocess
+import sys
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from test_shifter_rails_delivery import native_rails_fixture
+
+from equivalence.cli import main
+from equivalence.shifter_native import reproduce_native
+
+
+class ModuleReplay(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.tool = Path(sys.executable).resolve()
+        self.root = self.base / "output"
+        self.source = self.base / "module"
+        self.entry = self.source / "cmd" / "ink"
+        self.entry.mkdir(parents=True)
+        (self.source / "go.mod").write_text("module example.org/paint\n")
+        (self.entry / "entry.go").write_text(
+            'package ink\nfunc register(){http.HandleFunc("GET /private",serve)}'
+        )
+        (self.source / "other.go").write_text(
+            'package other\nfunc register(){http.HandleFunc("GET /other",serve)}'
+        )
+        (self.source / "color").mkdir()
+        (self.source / "color" / "blend.go").write_text("package color")
+        self.root.mkdir()
+        native_rails_fixture(self.root)
+        self.manifest = self.root / "shifter-native.json"
+        self.manifest.write_text(
+            json.dumps(
+                {"format": "shifter-native-v1", "target": "to-rails", "routes": 1}
+            )
+        )
+        route = {"method": "GET", "path": "/private", "target": "serve"}
+        (self.root / "routes.json").write_text(
+            json.dumps({"format": "shifter-routes-v1", "routes": [route], "issues": []})
+        )
+        self.runner = self.enterContext(
+            patch("equivalence.shifter_source.subprocess.run", side_effect=self.rebuild)
+        )
+
+    def rebuild(self, command, **opts):
+        snapshot, fresh = command[-2:]
+        self.assertTrue(snapshot.is_relative_to(opts["cwd"]))
+        self.assertNotEqual(snapshot, self.source)
+        self.assertTrue((snapshot / "go.mod").is_file())
+        self.assertTrue((snapshot / "color/blend.go").is_file())
+        shutil.copytree(self.root, fresh)
+        return subprocess.CompletedProcess(command, 0)
+
+    def check(self, package):
+        return reproduce_native(
+            self.root, self.tool, source=self.source, package=package, ruby=self.tool
+        )
+
+    def test_cli_replays_module_but_only_counts_the_selected_routes(self):
+        report = self.base / "report.json"
+        with redirect_stdout(StringIO()) as stdout:
+            code = main(
+                [
+                    "reproduce-shifter-native",
+                    "--source",
+                    str(self.source),
+                    "--package",
+                    "cmd/ink",
+                    "--root",
+                    str(self.root),
+                    "--shifter",
+                    str(self.tool),
+                    "--audit-gaps",
+                    "--json",
+                    str(report),
+                ]
+            )
+        self.assertEqual(code, 2)
+        self.assertEqual(
+            self.runner.call_args.args[0][1:-2],
+            ["native", "--package", "cmd/ink", "to-rails"],
+        )
+        result = json.loads(report.read_text())
+        self.assertFalse(any(result["gaps"]["source"].values()))
+        self.assertEqual(result["gaps"]["untested"], [1])
+        self.assertNotIn("cmd/ink", report.read_text() + stdout.getvalue())
+
+    def test_root_package_is_an_explicit_selection(self):
+        self.assertEqual(self.check(".")["result"], "reproduced")
+        self.assertEqual(
+            self.runner.call_args.args[0][1:-2],
+            ["native", "--package", ".", "to-rails"],
+        )
+
+    def test_untrusted_names_do_not_reach_the_command(self):
+        for name in ("--private", "vendor", "private.", "  private"):
+            (self.source / name).mkdir()
+        for name in (
+            "",
+            "--private",
+            "vendor",
+            "private.",
+            "  private",
+            "cmd/../cmd/ink",
+            "cmd/ink/",
+            "./cmd/ink",
+            "cmd//ink",
+            "cmd\\ink",
+            str(self.entry),
+            "missing/private",
+            "cmd/ink/entry.go",
+        ):
+            with self.subTest(name=name):
+                result = self.check(name)
+                self.assertEqual(result["result"], "unknown")
+                self.assertNotIn("private", str(result))
+        self.runner.assert_not_called()
+
+    def test_nested_module_or_generated_package_is_not_original_source(self):
+        for directory in (self.entry, self.entry.parent):
+            for marker in (
+                "go.mod",
+                "shifter-native.json",
+                "shifter-project.json",
+                "shifter.json",
+            ):
+                with self.subTest(marker=marker):
+                    file = directory / marker
+                    file.touch()
+                    self.assertEqual(self.check("cmd/ink")["result"], "unknown")
+                    file.unlink()
+        self.runner.assert_not_called()
+
+    def test_module_declaration_required(self):
+        (self.source / "go.mod").unlink()
+        self.assertEqual(self.check("cmd/ink")["result"], "unknown")
+        self.runner.assert_not_called()
+
+    def test_cannot_pass_a_go_package_for_rails_input(self):
+        self.manifest.write_text(self.manifest.read_text().replace("to-rails", "to-go"))
+        (self.root / "shifted").mkdir()
+        (self.root / "routes.json").rename(self.root / "shifted/routes.json")
+        self.assertEqual(self.check("cmd/ink")["result"], "unknown")
+        self.runner.assert_not_called()

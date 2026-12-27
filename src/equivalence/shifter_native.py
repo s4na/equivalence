@@ -1,5 +1,6 @@
 """Check native Go and Rails output without compiling or executing either app."""
 
+import re
 import subprocess
 
 from .inventory_patterns import route_pattern
@@ -59,12 +60,50 @@ def _registrations(app):
     return target, len(seen), router_options(router, rails=target == "to-go")
 
 
+def _entry(source, package):
+    # Keep the original spelling until validation. Normalizing with Path
+    # first would silently accept repeated slashes, "./" and empty paths.
+    require(
+        isinstance(package, str)
+        and 0 < len(package) <= 1024
+        and not package.startswith("-"),
+        "invalid Go package path",
+    )
+    require((source / "go.mod").is_file(), "expected a Go module")
+    if package == ".":
+        return source
+    entry = source
+    for part in package.split("/"):
+        require(
+            re.fullmatch(r"[A-Za-z0-9_~-][A-Za-z0-9_.~-]*", part)
+            and not part.endswith(".")
+            and part != "vendor",
+            "invalid Go package path",
+        )
+        entry = entry / part
+        require(entry.is_dir(), "missing Go package")
+        require(not (entry / "go.mod").exists(), "nested Go module")
+        require(
+            not any(
+                (entry / name).exists()
+                for name in (
+                    "shifter.json",
+                    "shifter-project.json",
+                    "shifter-native.json",
+                )
+            ),
+            "expected an original Go package",
+        )
+    return entry
+
+
 def reproduce_native(
     root,
     executable,
     *,
     source,
     ruby=None,
+    package=None,
     audit_gaps=False,
     evidence=None,
     test_plan=None,
@@ -86,14 +125,19 @@ def reproduce_native(
             )
             target, routes, options = _registrations(app)
             require(target != "to-go" or ruby is not None, "Rails source requires Ruby")
+            # Preserve the module for helper imports, but only inventory
+            # routes registered by the selected package.
+            entry = inputs.source
+            if package is not None:
+                require(target == "to-rails", "Go package requires Go input")
+                entry = _entry(inputs.source, package)
+                options.extend(["--package", package])
             files = reproduced_files(
                 inputs, ["native", *options, target, inputs.source]
             )
             report.update(target=target, files=files, routes=routes)
             if audit_gaps or evidence is not None or test_plan is not None:
-                reason = audit(
-                    report, app, inputs.source, evidence, test_plan=test_plan
-                )
+                reason = audit(report, app, entry, evidence, test_plan=test_plan)
                 if reason:
                     return {**report, "reason": reason}
             return {**report, "result": "reproduced"}
