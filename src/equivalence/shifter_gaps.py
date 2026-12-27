@@ -91,7 +91,7 @@ def audit(report, app, source, evidence, *, manifest=None, table=None):
             "ruby" if to_go else "go",
         ),
         "generated": _inventory(
-            lambda: scan_routes(generated, empty_tails=tails),
+            lambda: scan_routes(app, empty_tails=tails),
             expected,
             "go" if to_go else "ruby",
         ),

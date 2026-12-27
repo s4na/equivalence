@@ -111,6 +111,14 @@ class ProductionReplay(unittest.TestCase):
             self.app, self.tool, source=self.source, ruby=self.tool, **options
         )
 
+    def test_audit_reads_all_generated_packages(self):
+        self.write_project()
+        (self.app / "main.go").write_text(
+            'package main\nfunc main(){http.HandleFunc("GET /extra", serve)}'
+        )
+        report = self.check(reproduce_project, audit_gaps=True)
+        self.assertEqual(report["gaps"]["generated"]["extra"], 1)
+
     def test_production_only_applies_to_the_original_source(self):
         self.write_app("to-rails")
         self.assertEqual(self.check()["result"], "candidates")
