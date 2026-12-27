@@ -143,6 +143,15 @@ block or partial, follow the attribute nodes in `paths` to see how
 `json.extract!` copies fields or `json.size row.width` renames one.
 Dynamic, multiple or non-JSON template formats leave a gap.
 
+The reader resolves named controller callbacks in declaration order,
+including inherited callbacks and declarations in a concern's `included`
+block. A repeated symbol replaces the earlier registration in the same
+phase. A matching `skip_before_action` removes only the before callback.
+The reader applies literal `only` and `except` filters for the selected
+action. A before callback that always responds stops the trace before
+the action. Unresolved conditions, active after or around callbacks and
+unsupported declarations leave the result `unknown`.
+
 `@request.body` marks raw bytes read from the request. An initial `@` in
 a parameter name is doubled. With an explicit `wrap_parameters` root and
 allowlist, a nested field may also come from a flat JSON key. Both paths
