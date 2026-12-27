@@ -5,22 +5,7 @@ import re
 import z3
 
 from .model import Graph, Reply, Term, Unsupported, binary, require
-from .syntax import children, field, literal, text
-
-
-def only(items):
-    require(len(items) == 1, "expected one expression")
-    return items[0]
-
-
-def statements(block):
-    if block is None:
-        return []
-    seq = children(block)
-    if len(seq) == 1 and seq[0].type == "statement_list":
-        return children(seq[0])
-    return seq
-
+from .syntax import children, field, function_body, literal, only, statements, text
 
 SIGNED = ("int", "int8", "int16", "int32", "int64")
 
@@ -79,7 +64,7 @@ class Lower:
                 "unexpected handler parameters",
             )
             self.writer, self.request = [text(field(p, "name")) for p in params]
-        self.block(statements(field(fn, "body")), {}, z3.BoolVal(True))
+        self.block(function_body(fn), {}, z3.BoolVal(True))
         require(self.graph.exits, "no modeled response")
         return self.graph
 
@@ -130,7 +115,7 @@ class Lower:
         if self.ruby:
             require("params" not in names, "shadowed request binding")
         local = {k: go_type(v, t) if t else v for (k, t), v in zip(params, args)}
-        value = self.block(statements(field(fn, "body")), local, None, name)
+        value = self.block(function_body(fn), local, None, name)
         return value if self.ruby else go_type(value, text(field(fn, "result")))
 
     def expr(self, n, env, owner):

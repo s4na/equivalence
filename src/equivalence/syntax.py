@@ -44,3 +44,29 @@ def literal(node):
         "dynamic string",
     )
     return raw[1:-1]
+
+
+def only(items):
+    require(len(items) == 1, "expected one expression")
+    return items[0]
+
+
+def statements(block):
+    if block is None:
+        return []
+    seq = children(block)
+    if len(seq) == 1 and seq[0].type == "statement_list":
+        return children(seq[0])
+    return seq
+
+
+def function_body(fn):
+    """Ruby endless methods store the expression itself in the body field."""
+    body = field(fn, "body")
+    if (
+        fn.type in ("method", "singleton_method")
+        and body is not None
+        and body.type != "body_statement"
+    ):
+        return [body]
+    return statements(body)

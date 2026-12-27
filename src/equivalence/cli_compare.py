@@ -4,7 +4,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from . import Unsupported, compare
+from . import Unsupported, compare, compare_functions
 from .accuracy import accuracy
 from .artifacts import output
 from .cli_html import report_html
@@ -64,7 +64,41 @@ def _reconcile(args):
     return 1 if "different" in counts else 2 if "unknown" in counts else 0
 
 
+def _functions(args):
+    report = compare_functions(
+        args.left, args.right, args.function, input_bits=args.input_bits
+    )
+    if args.json:
+        output(args.json, json.dumps(report, indent=2) + "\n")
+    if "counts" in report:
+        print(json.dumps(report["counts"], sort_keys=True))
+    else:
+        print("unknown", report["reason"])
+    return {"equivalent": 0, "different": 1, "unknown": 2}[report["result"]]
+
+
+def _register_functions(commands):
+    functions = commands.add_parser(
+        "compare-functions", help="compare standalone Go and Ruby integer functions"
+    )
+    functions.add_argument("--left", type=Path, required=True)
+    functions.add_argument("--right", type=Path, required=True)
+    functions.add_argument(
+        "--function", action="append", default=[], help="select a name, repeat for more"
+    )
+    functions.add_argument(
+        "--input-bits",
+        type=int,
+        choices=(32, 64),
+        default=64,
+        help="signed input range (Go int operations still use 64 bits)",
+    )
+    functions.add_argument("--json", type=Path)
+    functions.set_defaults(handler=_functions)
+
+
 def register(commands):
+    _register_functions(commands)
     handlers = {
         "compare": _compare,
         "traces": _traces,

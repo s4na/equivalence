@@ -1,7 +1,12 @@
-tests = ["test_request_inputs"]
+tests = ["test_request_inputs", "test_functions"]
 mutations = [
-    ['domain', 'engine', 'accept an empty intersection', 'bounds[0] > bounds[1]', 'False'],
-    ['domain', 'engine', 'assume total guards', 'solver.check(z3.Not(complete))', 'z3.unsat'],
+    ['domain', 'proof', 'accept an empty intersection', 'bounds[0] > bounds[1]', 'False'],
+    ['domain', 'proof', 'assume total guards', 'solver.check(z3.Not(complete))', 'z3.unsat'],
+    ['types', 'proof', 'equate different return types', 'return z3.BoolVal(True)', 'return z3.BoolVal(False)'],
+    ['overflow', 'function_terms', 'ignore Go wrapping', 'None if ruby else 64', 'None'],
+    ['overflow', 'function_terms', 'use the input width for Go operations', 'None if ruby else 64', 'None if ruby else input_bits'],
+    ['types', 'function_terms', 'allow a constant outside Go int in comparisons', 'right.typed(64)', 'pass'],
+    ['guards', 'function_terms', 'drop the negative branch', 'z3.Not(condition), no', 'condition, no'],
     ['wire', 'follow', 'sort repeated values', 'for x in values)', 'for x in sorted(values))'],
     ['wire', 'follow', 'omit blank values', '("",),', ''],
     ['reads', 'follow', 'accept an unsupported value', 'or None in values', ''],
