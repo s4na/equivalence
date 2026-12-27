@@ -9,6 +9,8 @@ import tree_sitter_ruby
 from tree_sitter import Language, Parser
 
 from .discovery import children, field, literal, route_key, text, walk
+from .inventory_patterns import go_key as _go_key
+from .inventory_patterns import route_pattern, shifter_handles
 from .model import Unsupported, require
 
 _VERBS = {"get", "post", "put", "patch", "delete", "options", "head"}
@@ -140,55 +142,13 @@ def _range_values(call):
         yield values
 
 
-def route_pattern(method, path, language=None):
-    """Keep prefix and tail captures distinct from whole-segment slots."""
-    parts = path.split("/")
-    marks = {}
-    for i, part in enumerate(parts[1:], 1):
-        if language != "go" and (
-            match := re.fullmatch(r"([\w~@!+,=-]+):([a-zA-Z_]\w*)", part)
-        ):
-            parts[i] = ":" + match[2]
-            marks[i] = match[1] + ":"
-        elif i == len(parts) - 1 and (
-            match := re.fullmatch(r"\*([a-zA-Z_]\w*)|\{([a-zA-Z_]\w*)\.\.\.\}", part)
-        ):
-            require(
-                language != "go" if match[1] else language != "ruby",
-                "unsupported tail capture",
-            )
-            parts[i] = ":" + match[1] if match[1] else "{" + match[2] + "}"
-            marks[i] = "*"
-        elif re.fullmatch(r"[\w.~@!+,=-]+", part) and part not in (".", ".."):
-            # A concrete request can also contain a literal prefix.
-            parts[i] = "literal"
-            marks[i] = part
-    # Reuse the ordinary segment and duplicate-name checks without widening
-    # the path syntax accepted by the symbolic endpoint comparison.
-    key, params = route_key(method, "/".join(parts), language)
-    normalized = key.split("/")
-    for i, mark in marks.items():
-        normalized[i] = mark
-    return "/".join(normalized), params
-
-
-def _go_key(pattern):
-    match = re.fullmatch(r"([A-Z]+)[ \t]+(/\S*)", pattern)
-    require(match, "expected literal method and path")
-    # The literal ServeMux pattern "/" matches an entire subtree. Only
-    # "/{$}" asserts an exact root match.
-    require(match[2] != "/", "unbounded root prefix")
-    path = "/" if match[2] == "/{$}" else match[2]
-    return route_pattern(match[1], path, "go")[0]
-
-
-def _go(call):
+def _go(call, prefixed=()):
     pattern = _registration_args(call)[0]
     if any(n.type == "identifier" for n in walk(pattern)):
         return [
             _go_key(_string_expr(pattern, values)) for values in _range_values(call)
         ]
-    return [_go_key(_string_expr(pattern, {}))]
+    return [_go_key(_string_expr(pattern, {}), prefixes=call.start_byte in prefixed)]
 
 
 def _symbol(node):
@@ -481,6 +441,7 @@ def _scan(root, wrappers=()):
         if top.has_error:
             errors += 1
             continue
+        prefixed = set() if ruby else shifter_handles(top)
         for node in walk(top):
             if ruby:
                 if (
@@ -492,7 +453,7 @@ def _scan(root, wrappers=()):
                 continue
             scanned += 1
             try:
-                for key in _ruby(node, wrappers) if ruby else _go(node):
+                for key in _ruby(node, wrappers) if ruby else _go(node, prefixed):
                     duplicates += key in keys
                     keys.add(key)
             except Unsupported:
