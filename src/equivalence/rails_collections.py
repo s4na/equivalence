@@ -2,7 +2,7 @@
 
 import re
 
-from .discovery import children, field, text
+from .syntax import children, field, text
 
 _COLLECTION_READERS = {
     "size",

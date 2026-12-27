@@ -1,6 +1,5 @@
 """Read the Rails declarations reachable from one controller or model."""
 
-from .discovery import children, field, text
 from .rails_macros import _MODEL_CALLBACKS, ModelMacros
 from .rails_members import Members
 from .rails_names import (
@@ -14,6 +13,7 @@ from .rails_names import (
     singularize,
 )
 from .rails_params import options
+from .syntax import children, field, text
 
 __all__ = ["Index", "classify", "literal_names", "singularize"]
 

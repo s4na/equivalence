@@ -1,7 +1,7 @@
 """Follow search expressions only from a recognized index receiver."""
 
-from .discovery import field
 from .rails_params import name_of
+from .syntax import field
 
 
 def search_operation(ctx, node, method, source, args, values):

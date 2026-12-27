@@ -1,12 +1,12 @@
 """Evaluate Ruby values and bind arguments in a Rails trace environment."""
 
-from .discovery import children, field, text
 from .model import require
 from .rails_calls import Call, dispatch
 from .rails_collections import append_items
 from .rails_params import name_of, parameters
 from .rails_presenters import reflection
 from .rails_views import response
+from .syntax import children, field, text
 
 
 def bind_arguments(ctx, local, params, args, values):

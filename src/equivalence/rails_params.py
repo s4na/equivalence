@@ -2,8 +2,8 @@
 
 import re
 
-from .discovery import children, field, literal, text
 from .model import Unsupported
+from .syntax import children, field, literal, text
 
 
 def name_of(node):

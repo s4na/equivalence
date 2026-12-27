@@ -8,10 +8,11 @@ import tree_sitter_go
 import tree_sitter_ruby
 from tree_sitter import Language, Parser
 
-from .discovery import children, field, literal, route_key, text, walk
 from .inventory_patterns import go_key as _go_key
 from .inventory_patterns import route_pattern, shifter_handles
 from .model import Unsupported, require
+from .route_keys import route_key
+from .syntax import children, field, literal, text, walk
 
 _VERBS = {"get", "post", "put", "patch", "delete", "options", "head"}
 _DECLARATIONS = _VERBS | {"resources", "resource", "match", "mount", "root"}

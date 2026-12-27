@@ -5,10 +5,10 @@ from pathlib import Path
 
 from .batch_calls import collect_entry
 from .batch_sources import parse_sources, source_files
-from .discovery import children, field, text, walk
 from .rails_index import _definitions
 from .rails_params import name_of
 from .rails_work import _batches, _constant
+from .syntax import children, field, text, walk
 
 _CALLBACKS = {
     f"{phase}_{event}"

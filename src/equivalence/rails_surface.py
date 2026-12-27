@@ -16,9 +16,9 @@ from tempfile import TemporaryDirectory
 import tree_sitter_ruby
 from tree_sitter import Language, Parser
 
-from .discovery import children, field, text, walk
 from .model import require
 from .rails_params import name_of
+from .syntax import children, field, text, walk
 
 # Each observed family needs a specific check beyond source discovery.
 _REVIEW = {

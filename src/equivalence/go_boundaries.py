@@ -6,11 +6,11 @@ import tree_sitter_go
 from tree_sitter import Language, Parser
 
 from .boundaries import Candidates, Operation, statement_operations
-from .discovery import children, field, walk
 from .inventory import _FILE_LIMIT, _go_files, _go_key, _string_expr
 from .link import resolve
 from .model import Unsupported, require
 from .rails_views import pointer
+from .syntax import children, field, walk
 
 
 def _sources(root):

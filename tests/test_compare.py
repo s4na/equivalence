@@ -94,6 +94,15 @@ class Endpoints(unittest.TestCase):
         self.assertEqual(len(row["probes"]), 32)
         self.assertTrue(all(-128 <= p["path2"] <= 127 for p in row["probes"]))
 
+    def test_parse_guard_must_only_handle_the_error_path(self):
+        original = self.source.read_text()
+        for condition in ("err == nil", "err != nil || x == 0"):
+            with self.subTest(condition=condition):
+                self.source.write_text(original.replace("err != nil", condition))
+                row = self.one()
+                self.assertEqual(row["result"], "unknown")
+                self.assertIn("unmodeled parse error", row["reason"])
+
     def test_shared_domain_and_overflow(self):
         self.edit(self.source, ", 10, 32)", ", 10, 64)")
         result = self.one()

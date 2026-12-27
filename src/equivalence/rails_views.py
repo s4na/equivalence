@@ -2,11 +2,11 @@
 
 import re
 
-from .discovery import children, field, literal, text
 from .model import Unsupported, require
 from .rails_collections import collection_item, iteration_source
 from .rails_index import literal_names
 from .rails_params import name_of, options
+from .syntax import children, field, literal, text
 
 _NO_COLUMNS = ("only", ())
 _NAME = re.compile(r"[\w-]+(?:/[\w-]+)*")
