@@ -1,0 +1,22 @@
+tests = [
+    "test_shifter_production.ProductionReplay.test_audit_reads_all_generated_packages",
+    "test_shifter_gaps.GapAudit.test_same_operation_observed_on_both_sides",
+    "test_shifter_gaps.GapAudit.test_no_recording_is_not_a_test",
+    "test_shifter_gaps.GapAudit.test_consistent_missing_source_declaration",
+    "test_shifter_gaps.GapAudit.test_missing_generated_route_despite_matching_files",
+    "test_shifter_gaps.GapAudit.test_unimplemented_flow_is_not_a_handler",
+    "test_shifter_gaps.GapAudit.test_native_routes_need_cases_too",
+    "test_shifter_gaps.GapAudit.test_component_issue_blocks_clean_coverage",
+    "test_shifter_gaps.GapAudit.test_unresolved_registration_never_proves_complete",
+    "test_shifter_gaps.GapAudit.test_invalid_or_duplicate_observations",
+]
+mutations = [
+    ['generated', 'shifter_gaps', 'skip the generated entry package', 'scan_routes(app, empty_tails=tails)', 'scan_routes(generated, empty_tails=tails)'],
+    ['audit', 'shifter_gaps', 'count a manual handler as implemented', 'r["target"].startswith("manual:")', 'False'],
+    ['source', 'shifter_gaps', 'hide an unreported declaration', 'len(keys.difference(expected))', '0'],
+    ['generated', 'shifter_gaps', 'hide omitted routes', 'if key not in keys', 'if False'],
+    ['source', 'shifter_gaps', 'ignore unsupported paths', 'stats["unsupported"] + stats["syntax_errors"]', 'stats["syntax_errors"]'],
+    ['gate', 'shifter_gaps', 'pass missing evidence', 'if any(any(v.values()) if isinstance(v, dict) else v for v in gaps.values()):', 'if False:'],
+    ['audit', 'shifter_project', 'ignore audit failures after endpoint coverage', 'reason = reason or gap', 'reason = reason'],
+    ['audit', 'shifter_gaps', 'skip component errors', 'count += value', 'count += 0'],
+]

@@ -24,6 +24,7 @@ resolution. The inventory reads literal Rails routes in
 collection paths. A literal `path:` on `namespace`, `resource` or `resources`
 changes the URL prefix, including for child routes. Controller names and
 parent parameter names still follow the resource and namespace declarations.
+A namespace with `path: nil` keeps its controller module and adds no URL segment.
 Dynamic or conflicting overrides leave the affected declarations unsupported.
 
 For `match`, give a target or use a resource action. A literal `via:` such as

@@ -71,18 +71,42 @@ def register(commands):
     native.add_argument("--ruby", type=Path, help="required when reading Rails source")
     native.add_argument("--json", type=Path, required=True)
     native.set_defaults(handler=_native)
+    for parser in (files, native):
+        parser.add_argument(
+            "--audit-gaps",
+            action="store_true",
+            help="locate missing handlers, declarations and passing test observations",
+        )
+        parser.add_argument(
+            "--evidence",
+            type=Path,
+            help="compare local source and generated observations with contracts (implies --audit-gaps)",
+        )
+
+
+def _audit_options(args):
+    if args.evidence is not None:
+        require(
+            args.json.resolve() != args.evidence.resolve(),
+            "choose a separate report file",
+        )
+    return {"audit_gaps": args.audit_gaps, "evidence": args.evidence}
 
 
 def _native(args):
     _outside(args.json, args.root, args.source)
     report = reproduce_native(
-        args.root, args.shifter, source=args.source, ruby=args.ruby
+        args.root,
+        args.shifter,
+        source=args.source,
+        ruby=args.ruby,
+        **_audit_options(args),
     )
     output(args.json, json.dumps(report, indent=2) + "\n")
     if report["result"] == "reproduced":
         print("reproduced", report["files"], "routes", report["routes"])
         return 0
-    print("unknown", 0)
+    print("unknown", report.get("files", 0))
     return 2
 
 
@@ -98,6 +122,7 @@ def _reproduce(args):
         sql_root=args.sql_root,
         table=args.table,
         require_endpoints=args.require_endpoints,
+        **_audit_options(args),
     )
     output(args.json, json.dumps(report, indent=2) + "\n")
     summary = [report["result"], report.get("files", 0)]

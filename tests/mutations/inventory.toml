@@ -1,6 +1,8 @@
 # Perturb one route or generated lookup rule at a time on synthetic apps.
 tests = ["test_inventory", "test_inventory_prefixes", "test_rails_routes", "test_source_conventions"]
 mutations = [
+    ['rails', 'inventory', 'lose a namespace with no URL prefix', 'namespace and paths[0].type == "nil"', 'False'],
+    ['rails', 'inventory', 'erase a resource path on nil', 'namespace and paths[0].type == "nil"', 'paths[0].type == "nil"'],
     ['scope', 'inventory', 'ignore positional paths', 'path = "/" + "/".join(parts)', 'path = "/" + parts[0]'],
     ['scope', 'inventory', 'accept conflicting scope paths', 'require(not nodes, "conflicting scope paths")', 'pass'],
     ['scope', 'rails_routes', 'ignore options after positional paths', '_scope_args(args)[1] if kind == "scope"', '[] if kind == "scope"'],

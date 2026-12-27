@@ -40,12 +40,37 @@ after capture. Separate CI jobs check [real test deliveries](delivery.md),
 including a [MySQL recording](../tests/probes/receipts.py), and
 [recovery after a forced stop](batches.md).
 
-`make mutations` runs the [route, source audit, Rails, batch, concurrency, service and arithmetic suites](../tests/mutations) on a clean
-copy, then changes one expression per run. CI requires an assertion failure
-for every listed change. A stale mutation site, crash, skip or timeout fails
-the check. These cases cover selected regressions. CI splits the sorted list
-of suites between `python scripts/check_mutations.py --shard 1` and
-`python scripts/check_mutations.py --shard 2`. The Make target runs both sets.
+## Check whether tests catch a specific defect
+
+Each [mutation suite](../tests/mutations) names tests and changes one source
+fragment per trial in a private copy. For a focused run, select suites by
+file name without `.toml`. Use `--workers 1` to run one trial at a time.
+The default is three workers. For example, check that the tests detect
+missing handlers and mistakes in the mutation runner itself.
+
+```sh
+python scripts/check_mutations.py --workers 1 shifter_coverage mutation_runner
+```
+
+The unchanged tests must pass first. In the TOML `tests` list, use a module
+name to run its tests or a full ID such as `test_sample.Sample.test_value`
+to require that specific method. Removing a named method fails the baseline,
+even if other tests remain. Select each test once.
+
+- `killed` means the same tests ran in the same order and an assertion failed.
+- `survived` means the tests passed with the change.
+- `invalid` means the trial lacks usable evidence. Examples include a missing
+  or repeated source fragment, a module that never loaded from the copy, a
+  different test list, a skip, a crash or a timeout.
+
+Exit 0 requires every listed change to be killed. A failed baseline,
+survivor or invalid trial exits nonzero. The `mutation_runner` suite changes
+a copy of `scripts.check_mutations`. The unchanged parent checks the results.
+These checks cover only the declared defects and test IDs.
+
+`make mutations` runs all suites. CI splits the sorted file names between
+`python scripts/check_mutations.py --shard 1` and
+`python scripts/check_mutations.py --shard 2` in alternating order.
 
 ## Module size and dependencies
 

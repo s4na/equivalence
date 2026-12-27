@@ -106,6 +106,9 @@ class RouteInventory(unittest.TestCase):
                   get :catalog, on: :collection
                 end
               end
+              namespace :gallery, path: nil do
+                resources :photos, only: :index
+              end
               namespace :rooted, path: "" do
                 resources :signs, path: "/boards", only: :index
               end
@@ -120,11 +123,15 @@ class RouteInventory(unittest.TestCase):
               mux.HandleFunc("PUT /factory/parts/boxes/{box}/seal", edit)
               mux.HandleFunc("GET /factory/parts/boxes/catalog", list)
               mux.HandleFunc("GET /boards", boards)
+              mux.HandleFunc("GET /photos", photos)
             }
         """)
         result = inventory(self.rails, self.go)
         self.assertEqual(result["left"]["unsupported"], 0)
-        self.assertEqual(len(result["shared"]), 6)
+        self.assertEqual(len(result["shared"]), 7)
+        self.assertEqual(
+            resolve_route(self.rails, "/photos")["controller"], "gallery/photos"
+        )
         self.assertEqual(result["left_only"] + result["right_only"], [])
         route = resolve_route(self.rails, "PUT /factory/parts/boxes/one/seal")
         self.assertEqual(route["controller"], "workshop/locks")
@@ -146,11 +153,12 @@ class RouteInventory(unittest.TestCase):
                 resource :cover, only: :show
               end
               resource :gauge, path: "a", path: "b"
+              resources :photos, path: nil, only: :index
               resources :parts, path: "other/:controller", only: :index
             end
         """)
         result = inventory(self.rails, self.go)
-        self.assertEqual(result["left"]["unsupported"], 5)
+        self.assertEqual(result["left"]["unsupported"], 6)
         self.assertEqual(result["left_only"], [])
         with self.assertRaises(Unsupported):
             resolve_route(self.rails, "/parts/1/cover")

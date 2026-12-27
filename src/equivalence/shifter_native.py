@@ -5,6 +5,7 @@ import subprocess
 from .inventory_patterns import route_pattern
 from .model import Unsupported, require
 from .observation_json import read_json
+from .shifter_gaps import audit
 from .shifter_options import router_options
 from .shifter_snapshot import snapshots
 from .shifter_source import reproduced_files
@@ -58,7 +59,9 @@ def _registrations(app):
     return target, len(seen), router_options(router, rails=target == "to-go")
 
 
-def reproduce_native(root, executable, *, source, ruby=None):
+def reproduce_native(
+    root, executable, *, source, ruby=None, audit_gaps=False, evidence=None
+):
     """Return no route identifiers, generated code or tool output."""
     report = {"version": 1, "scope": _SCOPE, "result": "unknown"}
     try:
@@ -79,13 +82,12 @@ def reproduce_native(root, executable, *, source, ruby=None):
             files = reproduced_files(
                 inputs, ["native", *options, target, inputs.source]
             )
-            return {
-                **report,
-                "result": "reproduced",
-                "target": target,
-                "files": files,
-                "routes": routes,
-            }
+            report.update(target=target, files=files, routes=routes)
+            if audit_gaps or evidence is not None:
+                reason = audit(report, app, inputs.source, evidence)
+                if reason:
+                    return {**report, "reason": reason}
+            return {**report, "result": "reproduced"}
     except Unsupported as exc:
         return {**report, "reason": str(exc)}
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
