@@ -5,10 +5,11 @@ from pathlib import Path
 
 import z3
 
-from .discovery import discover, parse_endpoint
+from .discovery import discover
 from .link import verify_rails as inspect_bindings
 from .lower import Lower
 from .model import Unsupported, require
+from .route_keys import parse_endpoint
 
 
 def domain(graphs):

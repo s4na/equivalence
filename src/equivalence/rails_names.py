@@ -2,8 +2,8 @@
 
 import re
 
-from .discovery import children, field, text
 from .rails_params import name_of
+from .syntax import children, field, text
 
 _CONSTANT = re.compile(r"[A-Z]\w*(?:::[A-Z]\w*)*", re.ASCII)
 _PATH = re.compile(r"[a-z]\w*(?:/[a-z]\w*)*", re.ASCII)

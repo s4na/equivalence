@@ -6,7 +6,6 @@ from pathlib import Path
 import tree_sitter_ruby
 from tree_sitter import Language, Parser
 
-from .discovery import children, field, literal, text, walk
 from .inventory import (
     _DECLARATIONS,
     _FILE_LIMIT,
@@ -20,6 +19,7 @@ from .inventory import (
 )
 from .model import Unsupported, require
 from .rails_index import singularize
+from .syntax import children, field, literal, text, walk
 
 
 def _name(node):

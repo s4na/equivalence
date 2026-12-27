@@ -1,7 +1,7 @@
 """Resolve record arguments consumed by Rails route and reflection helpers."""
 
-from .discovery import children, field, text
 from .rails_params import name_of
+from .syntax import children, field, text
 
 
 def record_identity(ctx, item, info, reader, node, env):

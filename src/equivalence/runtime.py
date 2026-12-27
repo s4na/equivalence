@@ -5,8 +5,8 @@ from decimal import Decimal, InvalidOperation
 from http.client import HTTPConnection, HTTPException
 from urllib.parse import urlencode
 
-from .discovery import route_key
 from .model import Unsupported, require
+from .route_keys import route_key
 
 
 def url_for(label, inputs):

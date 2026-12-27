@@ -2,13 +2,13 @@
 
 import re
 
-from .discovery import field, text
 from .rails_association_writes import AssociationWrites
 from .rails_attributes import read_property
 from .rails_builders import arguments
 from .rails_callbacks import prepare_write
 from .rails_params import name_of
 from .rails_persistence import _DIRECT_WRITES, _SAVED, capture_write, prepare_attributes
+from .syntax import field, text
 
 _RELATION = {
     "where",

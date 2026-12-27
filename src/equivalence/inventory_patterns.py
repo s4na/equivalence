@@ -2,8 +2,9 @@
 
 import re
 
-from .discovery import children, field, route_key, text
 from .model import require
+from .route_keys import route_key
+from .syntax import children, field, text
 
 _GO_PREFIX = re.compile(r"([A-Za-z0-9_~@-]+)\{([A-Za-z_][A-Za-z0-9_]*)\}")
 

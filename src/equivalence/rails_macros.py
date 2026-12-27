@@ -1,8 +1,8 @@
 """Read Active Record declarations and attach their effects to a member table."""
 
-from .discovery import children, field, text
 from .rails_names import _CONSTANT, _name, classify, singularize
 from .rails_params import options
+from .syntax import children, field, text
 
 _ASSOCIATIONS = {"has_one", "belongs_to", "has_many", "has_and_belongs_to_many"}
 _MODEL_CALLBACKS = {

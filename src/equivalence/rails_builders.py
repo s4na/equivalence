@@ -1,7 +1,7 @@
 """Project individual attributes from unsaved Active Record instances."""
 
-from .discovery import field
 from .rails_params import name_of
+from .syntax import field
 
 
 def arguments(ctx, args, values):
