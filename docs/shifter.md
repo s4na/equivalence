@@ -140,6 +140,21 @@ A manual slot or an application issue gives `unknown` and exit 2, even
 when the files match. For example, `unknown 11 endpoints 1/2` means all
 11 files matched but only one of two routes has a generated endpoint.
 
+When `parts.flows.report.flows` is present, the summary and `coverage`
+split the manual routes into two counts. For example,
+`unknown 12 endpoints 1/3 flow_routes 1 remaining 1` means one route has
+a complete handler, one has a plan for the order of operations and one
+has no confirmed plan. Both of the latter routes still need work.
+`manual` stays at 2. Even if `remaining` is zero, a route with only a plan
+still gives `unknown` and exit 2.
+
+Each Go `binding` or entry in a Rails action's `bindings` must match the
+original method, path and target of one manual registration exactly.
+One action can cover several routes. A repeated route pattern, duplicate
+claim, missing registration or claim on a complete endpoint adds nothing
+to `flow_routes` and gives `unknown`. The check counts assignments only.
+It does not check the steps or whether the required hooks are in place.
+
 If the same method and path pattern appear more than once, the command
 counts every registration and returns `unknown` with exit 2. Changing only
 a path parameter's name still gives the same pattern. For example,
@@ -149,8 +164,9 @@ Only when patterns repeat does the command add `ambiguous_patterns` (number
 of repeated patterns) and `ambiguous_routes` (all registrations for those
 patterns, including the first of each) to the summary and `coverage`.
 
-Missing file evidence or inconsistent assignments give `unknown` without
-endpoint counts. This check excludes issues in individual libraries.
+Missing file evidence, inconsistent route tables or a malformed flow
+report give `unknown` without endpoint counts. This check excludes issues
+in individual libraries.
 It cannot establish that Shifter found every source route or that requests
 reach the expected handler. It never runs the server.
 
