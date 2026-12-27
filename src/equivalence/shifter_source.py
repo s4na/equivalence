@@ -6,6 +6,7 @@ import subprocess
 from .inventory import scan_routes
 from .model import require
 from .observation_json import read_json
+from .shifter_options import application_options
 
 
 def project_plan(directory):
@@ -26,10 +27,11 @@ def project_plan(directory):
         ),
         "incomplete or ambiguous Shifter project",
     )
+    application_options(directory, report, project=True)
     return {**report["application"], "target": report["target"]}
 
 
-def _source_routes(source, origin):
+def _source_routes(source, origin, *, production):
     directory = source
     if origin == "go":
         # Shifter inspects one Go package. Nested packages register their own routes.
@@ -42,7 +44,7 @@ def _source_routes(source, origin):
                 and not file.name.startswith(("_", "."))
             ):
                 (directory / file.name).hardlink_to(file)
-    keys, stats = scan_routes(directory)
+    keys, stats = scan_routes(directory, production=production)
     require(
         stats["language"] == ("go" if origin == "go" else "ruby")
         and not any(
@@ -132,12 +134,16 @@ def reproduce(inputs, document, mode):
     if document["target"] != first:
         require(mode == "app", "unsupported project direction")
         directions.append(document["target"])
-    routes = _source_routes(source, origin)
+    production = document.get("production") is True
+    routes = _source_routes(source, origin, production=production)
     work = source.parent
     env = tool_environment(work, inputs.ruby)
     for index, direction in enumerate(directions):
         destination = work / f"regenerated{index}"
-        generate(inputs.shifter, [mode, direction, source, destination], work, env)
+        options = ["--production"] if production and index == 0 else []
+        generate(
+            inputs.shifter, [mode, *options, direction, source, destination], work, env
+        )
         source = destination
     require(
         same_files(inputs.apps[0], source),

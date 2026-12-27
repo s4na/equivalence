@@ -5,6 +5,7 @@ import subprocess
 from .inventory_patterns import route_pattern
 from .model import Unsupported, require
 from .observation_json import read_json
+from .shifter_options import router_options
 from .shifter_snapshot import snapshots
 from .shifter_source import reproduced_files
 
@@ -54,7 +55,7 @@ def _registrations(app):
         route_pattern(method, path, "ruby")
         require((method, path) not in seen, "repeated native registration")
         seen.add((method, path))
-    return target, len(seen)
+    return target, len(seen), router_options(router, rails=target == "to-go")
 
 
 def reproduce_native(root, executable, *, source, ruby=None):
@@ -73,9 +74,11 @@ def reproduce_native(root, executable, *, source, ruby=None):
                 ),
                 "expected original source and one native output",
             )
-            target, routes = _registrations(app)
+            target, routes, options = _registrations(app)
             require(target != "to-go" or ruby is not None, "Rails source requires Ruby")
-            files = reproduced_files(inputs, ["native", target, inputs.source])
+            files = reproduced_files(
+                inputs, ["native", *options, target, inputs.source]
+            )
             return {
                 **report,
                 "result": "reproduced",
