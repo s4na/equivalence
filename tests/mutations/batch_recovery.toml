@@ -7,5 +7,5 @@ mutations = [
     ['recovery', 'batch_recovery', 'accept a completed interruption', 'first["status"] != "failed"', 'False'],
     ['recovery', 'batch_recovery', 'ignore changes on replay', 'state or len(events) != 1', 'len(events) != 1'],
     ['recovery', 'batch_recovery', 'ignore hidden attempts', 'event["attempts"] != 1', 'False'],
-    ['recovery', 'batch_recovery', 'ignore final row values', 'not _satisfied(current[spec["table"]].get(_index(key)), spec["set"])', 'False'],
+    ['recovery', 'batch_recovery_plan', 'ignore final row values', 'satisfied(current[spec["table"]].get(_index(key)), spec["set"])', 'True'],
 ]

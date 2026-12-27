@@ -8,14 +8,13 @@ from collections import Counter
 from functools import partial
 from secrets import token_hex
 
+from . import batch_recovery_plan as plan
 from .batch_crash import interrupt, valid_cut
-from .batches import descriptor
 from .driver import driver
 from .flow_fields import changes
 from .jobs import drain
 from .model import Unsupported, require
 from .rails_evidence import gaps as rails_gaps
-from .runtime import observation_key
 from .state import delta, fingerprint, mysql_reader
 
 
@@ -27,67 +26,6 @@ def once(expected, interrupted, resumed, replayed):
         and Counter(interrupted + resumed) == Counter(expected)
         and not replayed
     )
-
-
-def _key(value):
-    return type(value) is int or isinstance(value, str) and bool(value)
-
-
-def _index(key):
-    return json.dumps([key], separators=(",", ":"))
-
-
-def _validate(spec):
-    require(
-        isinstance(spec, dict)
-        and spec.keys() - {"crash"} == {"batch", "table", "keys", "set", "stop_after"}
-        and type(spec.get("crash", False)) is bool
-        and descriptor(spec["batch"])
-        and isinstance(spec["table"], str)
-        and spec["table"]
-        and isinstance(spec["set"], dict)
-        and spec["set"]
-        and isinstance(spec["keys"], list)
-        and all(_key(key) for key in spec["keys"])
-        and len(set(spec["keys"])) == len(spec["keys"]) <= 10_000
-        and type(spec["stop_after"]) is int
-        and 0 < spec["stop_after"] < len(spec["keys"]),
-        "expected batch, table, distinct keys, final column values and an interior stop_after",
-    )
-
-
-def _satisfied(row, fields):
-    return isinstance(row, dict) and all(
-        key in row and observation_key(row[key]) == observation_key(value)
-        for key, value in fields.items()
-    )
-
-
-def _pending(spec, snapshot):
-    table = snapshot.get(spec["table"], {})
-    for key in spec["keys"]:
-        row = table.get(_index(key))
-        if (
-            not row
-            or not spec["set"].keys() <= row.keys()
-            or _satisfied(row, spec["set"])
-        ):
-            return False
-    return True
-
-
-def _ids(result):
-    pages = result.get("pages") if isinstance(result, dict) else None
-    if not (
-        isinstance(pages, list)
-        and all(
-            isinstance(page, list) and page and all(_key(key) for key in page)
-            for page in pages
-        )
-        and sum(map(len, pages)) <= 10_000
-    ):
-        raise ValueError("missing committed pages")
-    return [key for page in pages for key in page]
 
 
 def _phase(spec, kind, launch, reader, before, identity):
@@ -114,7 +52,7 @@ def _phase(spec, kind, launch, reader, before, identity):
     first = events[0]
     if kind == "interrupt" and first["status"] != "failed":
         raise ValueError("interruption not observed")
-    ids = _ids(first.get("result"))
+    ids = plan.committed_ids(first.get("result"))
     state = delta(before, after)
     errors = []
     if any(
@@ -128,9 +66,7 @@ def _phase(spec, kind, launch, reader, before, identity):
     rows = first["state"].get(spec["table"], {})
     if any(spec["table"] in event["state"] for event in events[1:]):
         errors.append("child changed the root work table")
-    if rows.keys() != {_index(key) for key in ids} or any(
-        not _satisfied(change["after"], spec["set"]) for change in rows.values()
-    ):
+    if not plan.changes_match(ids, rows, spec["set"]):
         errors.append("committed pages disagree with independent row changes")
     return {
         "ids": ids,
@@ -147,9 +83,9 @@ def _crash_phase(spec, crash, before, identity):
     reply, live, dirty, after = crash(
         {"id": identity, **spec["batch"]}, spec["stop_after"]
     )
-    ids = _ids(reply)
+    ids = plan.committed_ids(reply)
     pending = reply["pending"]
-    if not _key(pending):
+    if not plan.valid_key(pending):
         raise ValueError("missing pending transaction key")
     table = spec["table"]
     visible = delta(before, live).get(table, {})
@@ -164,17 +100,14 @@ def _crash_phase(spec, crash, before, identity):
         [json.loads(key)[0] for key in visible],
         [json.loads(key)[0] for key in survived],
     ) or any(
-        not _satisfied(change["after"], spec["set"]) for change in survived.values()
+        not plan.satisfied(change["after"], spec["set"]) for change in survived.values()
     ):
         errors.append("wrong committed keys or values at crash")
     if delta(live, after):
         errors.append("committed state changed across driver death")
     # A driver parked outside a transaction cannot demonstrate rollback.
     writes = delta(live, dirty).get(table, {})
-    if not errors and (
-        writes.keys() != {_index(pending)}
-        or not _satisfied(writes[_index(pending)]["after"], spec["set"])
-    ):
+    if not errors and not plan.changes_match([pending], writes, spec["set"]):
         raise ValueError("pending write not independently observed")
     return {
         "ids": ids,
@@ -226,10 +159,7 @@ def _exercise(spec, start, launch, reader, crash=None):
         errors.append("missing, unexpected or repeated work")
     if gap:
         return {"runs": runs, "errors": errors, "gap": gap}
-    if any(
-        not _satisfied(current[spec["table"]].get(_index(key)), spec["set"])
-        for key in spec["keys"]
-    ):
+    if not plan.finished(spec, current):
         errors.append("missing final values")
     return {"runs": runs, "state": delta(start, current), "errors": errors}
 
@@ -261,10 +191,10 @@ def _effects(side):
 
 def compare_recovery(spec, left, right):
     """Each side provides a fresh driver context per delivery and an independent reader."""
-    _validate(spec)
+    plan.validate(spec)
     report = {"spec": spec, "result": "unknown"}
     a, b = left[1](), right[1]()
-    if fingerprint(a) != fingerprint(b) or not _pending(spec, a):
+    if fingerprint(a) != fingerprint(b) or not plan.pending(spec, a):
         return {**report, "reason": "different initial data or missing pending keys"}
     report["initial"] = fingerprint(a)
     gaps = []
@@ -290,7 +220,7 @@ def compare_recovery(spec, left, right):
 
 
 def run_recovery(spec, left, right):
-    _validate(spec)
+    plan.validate(spec)
     require(shlex.split(left[1]) != shlex.split(right[1]), "use two isolated databases")
     env = {
         key: value

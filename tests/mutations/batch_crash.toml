@@ -12,5 +12,5 @@ mutations = [
     ['crash', 'batch_crash', 'ignore the independent read before death', 'and Counter(visible) == Counter(reported)', 'and True'],
     ['crash', 'batch_crash', 'ignore the independent read after death', 'and Counter(survived) == Counter(reported)', 'and True'],
     ['crash', 'batch_crash', 'read only committed rows', 'reader(read_uncommitted=True)', 'reader()'],
-    ['crash', 'batch_recovery', 'skip pending write verification', 'if not errors and (', 'if False and ('],
+    ['crash', 'batch_recovery', 'skip pending write verification', 'if not errors and not plan.changes_match(', 'if False and not plan.changes_match('],
 ]
