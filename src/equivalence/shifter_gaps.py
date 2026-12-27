@@ -61,7 +61,7 @@ def _part_issues(manifest):
     return count
 
 
-def audit(report, app, source, evidence, *, manifest=None, table=None):
+def audit(report, app, source, evidence, *, test_plan=None, manifest=None, table=None):
     """Run only after byte-for-byte reproduction and validation of the bindings."""
     report["scope"] = _SCOPE
     to_go = report["target"] == "to-go"
@@ -103,7 +103,13 @@ def audit(report, app, source, evidence, *, manifest=None, table=None):
             gaps["schema"] = schema
             report["scope"] += " Includes static schema checks, without running SQL."
     report["gaps"] = gaps
-    gaps.update(case_coverage(routes, _observations(evidence)))
+    if test_plan is not None:
+        report["scope"] += (
+            " Checks required requests and contracts from the supplied test plan."
+        )
+    gaps.update(
+        case_coverage(routes, _observations(evidence), plan=_observations(test_plan))
+    )
     if any(any(v.values()) if isinstance(v, dict) else v for v in gaps.values()):
         return "missing or inconclusive implementation or test evidence"
     return None

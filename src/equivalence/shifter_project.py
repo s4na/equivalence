@@ -81,10 +81,11 @@ def reproduce_project(
     require_endpoints=False,
     audit_gaps=False,
     evidence=None,
+    test_plan=None,
 ):
     """The result deliberately contains no application identifiers or candidate routes."""
     report = {"version": 1, "scope": _SCOPE, "result": "unknown"}
-    audit_gaps = audit_gaps or evidence is not None
+    audit_gaps = audit_gaps or evidence is not None or test_plan is not None
     if require_endpoints or audit_gaps:
         report["scope"] = (
             "Regenerated files and registered route assignments only. "
@@ -106,7 +107,13 @@ def reproduce_project(
                 report["coverage"], reason = project_coverage(app, manifest)
                 if audit_gaps:
                     gap = audit(
-                        report, app, args[-1], evidence, manifest=manifest, table=table
+                        report,
+                        app,
+                        args[-1],
+                        evidence,
+                        test_plan=test_plan,
+                        manifest=manifest,
+                        table=table,
                     )
                     reason = reason or gap
                 if reason:

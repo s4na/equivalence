@@ -91,15 +91,30 @@ def register(commands):
             type=Path,
             help="compare local source and generated observations with contracts (implies --audit-gaps)",
         )
+        parser.add_argument(
+            "--test-plan",
+            type=Path,
+            help="check both sets of observations against a separate set of required cases (implies --audit-gaps)",
+        )
 
 
 def _audit_options(args):
-    if args.evidence is not None:
-        require(
-            args.json.resolve() != args.evidence.resolve(),
-            "choose a separate report file",
-        )
-    return {"audit_gaps": args.audit_gaps, "evidence": args.evidence}
+    paths = [
+        path.resolve()
+        for path in (args.json, args.evidence, args.test_plan)
+        if path is not None
+    ]
+    require(
+        len(set(paths)) == len(paths),
+        "choose separate files for the report, plan and observations",
+    )
+    if args.test_plan is not None:
+        _outside(args.test_plan, args.root, args.source)
+    return {
+        "audit_gaps": args.audit_gaps,
+        "evidence": args.evidence,
+        "test_plan": args.test_plan,
+    }
 
 
 def _schema(args):

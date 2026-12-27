@@ -60,7 +60,14 @@ def _registrations(app):
 
 
 def reproduce_native(
-    root, executable, *, source, ruby=None, audit_gaps=False, evidence=None
+    root,
+    executable,
+    *,
+    source,
+    ruby=None,
+    audit_gaps=False,
+    evidence=None,
+    test_plan=None,
 ):
     """Return no route identifiers, generated code or tool output."""
     report = {"version": 1, "scope": _SCOPE, "result": "unknown"}
@@ -83,8 +90,10 @@ def reproduce_native(
                 inputs, ["native", *options, target, inputs.source]
             )
             report.update(target=target, files=files, routes=routes)
-            if audit_gaps or evidence is not None:
-                reason = audit(report, app, inputs.source, evidence)
+            if audit_gaps or evidence is not None or test_plan is not None:
+                reason = audit(
+                    report, app, inputs.source, evidence, test_plan=test_plan
+                )
                 if reason:
                     return {**report, "reason": reason}
             return {**report, "result": "reproduced"}
