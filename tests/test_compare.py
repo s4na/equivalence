@@ -40,6 +40,60 @@ class Endpoints(unittest.TestCase):
         self.assertEqual(second["probes"][0], second["witness"])
         self.assertEqual(second["paths"], [2, 1])
 
+    def test_boolean_response_probes(self):
+        self.edit(
+            self.controller,
+            "(x + 2) * 3",
+            "x >= 23 && -17 < params[:offset].to_i",
+        )
+        self.edit(
+            self.source,
+            'json.NewEncoder(w).Encode(map[string]int64{"value": expand(x)})',
+            'y, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 8)\n'
+            'json.NewEncoder(w).Encode(map[string]bool{"value": x > 22 && y >= -16})',
+        )
+        row = self.one()
+        self.assertEqual(row["result"], "equivalent", row)
+        self.assertEqual(row["paths"], [1, 1])
+        pairs = {(p["path2"], p["query.offset"]) for p in row["probes"]}
+        self.assertTrue({(n, 0) for n in (21, 22, 23, 24)} <= pairs)
+        self.assertTrue({(0, n) for n in (-18, -17, -16, -15)} <= pairs)
+        self.assertNotIn((0, 23), pairs)
+        self.assertNotIn((-17, 0), pairs)
+        self.assertTrue(all(-128 <= offset <= 127 for _, offset in pairs))
+
+    def test_signed_branch_threshold(self):
+        self.edit(self.controller, ">= 5", ">= -28")
+        row = compare(self.ruby, self.ruby, ["/step/:n"])["endpoints"][0]
+        self.assertEqual(row["result"], "equivalent", row)
+        probes = {p["path2"] for p in row["probes"]}
+        self.assertTrue({-29, -28, -27} <= probes)
+        self.assertNotIn(28, probes)
+
+    def test_probes_in_helper_condition_only(self):
+        self.edit(
+            self.source, "return 3*y + 6", "if y == 41 { return y }; return y + 12"
+        )
+        row = compare(self.go, self.go, ["/scale/:arg"])["endpoints"][0]
+        self.assertEqual(row["result"], "equivalent", row)
+        probes = {p["path2"] for p in row["probes"]}
+        self.assertTrue({40, 41, 42} <= probes)
+        self.assertNotIn(12, probes)
+
+    def test_response_probe_limit_preserves_witness(self):
+        expr = " || ".join(f"x == {n}" for n in range(10, 130, 10))
+        self.edit(self.controller, "(x + 2) * 3", expr + " || x == 127")
+        self.edit(self.source, ", 10, 32)", ", 10, 8)")
+        self.edit(
+            self.source, 'int64{"value": expand(x)}', 'bool{"value": ' + expr + "}"
+        )
+        row = self.one()
+        self.assertEqual(row["result"], "different", row)
+        self.assertEqual(row["witness"], {"path2": 127})
+        self.assertEqual(row["probes"][0], row["witness"])
+        self.assertEqual(len(row["probes"]), 32)
+        self.assertTrue(all(-128 <= p["path2"] <= 127 for p in row["probes"]))
+
     def test_shared_domain_and_overflow(self):
         self.edit(self.source, ", 10, 32)", ", 10, 64)")
         result = self.one()
