@@ -4,8 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from equivalence.discovery import children, field
 from equivalence.rails_calls import Call, dispatch
 from equivalence.rails_collections import array_call
+from equivalence.rails_expressions import bind_arguments
 from equivalence.rails_graph import Evidence
 from equivalence.rails_trace import Trace
 
@@ -29,6 +31,17 @@ class CallResolution(unittest.TestCase):
         node = self.expression(ctx, "finish()")
         self.assertIsNone(dispatch(ctx, {}, Call(node, "finish", None, [], [])))
         self.assertIsNone(ctx.implicit)
+        self.assertEqual(ctx.gaps, [])
+
+    def test_default_argument_sees_the_preceding_binding(self):
+        ctx = Trace(self.root)
+        method = self.expression(ctx, "def scale(value, unit: value); end")
+        params = children(field(method, "parameters"))
+        local = {}
+        value = ctx.emit("input", "amount", None)
+        bind_arguments(ctx, local, params, [params[0]], [value])
+        self.assertEqual(ctx.nodes[local["unit"]]["parents"], [local["value"]])
+        self.assertEqual(ctx.inputs([local["unit"]]), ["amount"])
         self.assertEqual(ctx.gaps, [])
 
     def test_array_lookup_defers_unknown_methods_without_a_gap(self):

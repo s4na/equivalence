@@ -20,7 +20,7 @@ mutations = [
      'path[1] in wrapper[1]', 'True'],
     ['inputs', "rails_index", "enable JSON even for a string MIME name",
      'f.type in ("simple_symbol", "bare_symbol")', 'True'],
-    ['inputs', "rails_trace", "read a shadowed request object",
+    ['inputs', "rails_expressions", "read a shadowed request object",
      '"request" not in env', 'True'],
     ['inputs', "rails_trace", "ignore a superclass method",
      'self.controller.overridden.get(current)', 'None'],

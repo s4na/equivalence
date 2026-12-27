@@ -5,14 +5,12 @@ from typing import NamedTuple
 
 from .discovery import children, field, text
 from .model import Unsupported, require
-from .rails_calls import Call, dispatch
-from .rails_collections import append_items
+from .rails_expressions import bind_arguments, call, evaluate
 from .rails_index import Index
-from .rails_params import name_of, parameters
-from .rails_presenters import record_identity, reflection
+from .rails_presenters import record_identity
 from .rails_queries import Relations
 from .rails_routes import resolve_route
-from .rails_views import render_view, response
+from .rails_views import render_view
 
 
 def _args(node):
@@ -103,26 +101,7 @@ class Trace(Relations):
         self.stack[method.id] = name
         self.call_arguments[method.id] = _block_args(method)
         local = _instance(env) if receiver is None else {"self": receiver}
-        named = {
-            name_of(field(a, "key")): v
-            for a, v in zip(args, values)
-            if a.type == "pair"
-        }
-        pos = iter(v for a, v in zip(args, values) if a.type != "pair")
-        for param in _block_args(method):
-            key = text(field(param, "name") or param)
-            if param.type == "keyword_parameter":
-                val = named.get(key)
-            elif param.type in ("identifier", "optional_parameter"):
-                val = next(pos, None)
-            else:
-                self.gap("unsupported method parameter", param)
-                continue
-            if val is None:
-                val = self.expr(field(param, "value"), local)
-            if val is None:
-                self.gap("missing argument", param)
-            local[key] = self.emit("argument", key, param, [val])
+        bind_arguments(self, local, self.call_arguments[method.id], args, values)
         self.exits.append([])
         depth = len(self.guards)
         try:
@@ -147,20 +126,6 @@ class Trace(Relations):
         self.exits[-1].append(
             _Exit(value, self.writes.copy(), _instance(env), tuple(self.guards))
         )
-
-    def identifier(self, name, node, env):
-        if name in env:
-            return env[name]
-        if "self" in env:
-            return self.call(node, env, name, env["self"], [])
-        if name == "params":
-            key = self.emit("parameter group", "params", node, [])
-            self.prefixes[key] = []
-            return key
-        if self.controller and name in self.controller.methods:
-            return self.invoke(name, self.controller.methods[name], env, [], [])
-        self.gap("unresolved binding: " + name, node)
-        return self.emit("unknown", name, node, [])
 
     def expr(self, node, env):
         if node is None:
@@ -223,10 +188,6 @@ class Trace(Relations):
                 parents.append(env[key])
             env[key] = self.emit("binding", key, left, parents)
             return env[key]
-        if kind in ("identifier", "instance_variable", "self"):
-            if kind == "instance_variable" and "self" in env:
-                self.gap("model instance state may persist between calls", node)
-            return self.identifier(text(node), node, env)
         if kind == "super" and "self" in env:
             self.gap("inherited getter assumed", node)
             return self.property(env["self"], next(reversed(self.stack.values())), node)
@@ -235,79 +196,7 @@ class Trace(Relations):
             and not field(node, "receiver")
             and text(field(node, "method")) == "super"
         ):
-            current = next(reversed(self.stack), None)
-            parent = (
-                self.controller.overridden.get(current) if self.controller else None
-            )
-            if parent is None or "self" in env or field(node, "block"):
-                self.gap("unresolved superclass call", node)
-                return self.emit("unknown", "super", node)
-            if kind == "super":
-                args = self.call_arguments[current]
-                if any(
-                    arg.type not in ("identifier", "optional_parameter") for arg in args
-                ):
-                    self.gap("unresolved forwarded arguments", node)
-                    return self.emit("unknown", "super", node)
-                values = [env.get(text(field(arg, "name") or arg)) for arg in args]
-            else:
-                args = _args(node)
-                values = [self.expr(arg, env) for arg in args]
-            return self.invoke(self.stack[current], parent, env, args, values)
-        if kind in ("constant", "scope_resolution"):
-            name = text(node)
-            key = self.emit("constant", name, node, [])
-            if self.index.model(name):
-                self.types[key] = name
-            return key
-        if kind == "element_reference":
-            source = self.expr(field(node, "object"), env)
-            return self.call(node, env, "[]", source, children(node)[1:])
-        if kind == "call":
-            name = text(field(node, "method"))
-            receiver = field(node, "receiver")
-            if (
-                ("request" not in env or text(receiver).startswith("self."))
-                and "self" not in env
-                and self.controller
-                and "request" not in self.controller.methods
-                and not _args(node)
-                and not field(node, "block")
-                and (
-                    (
-                        name == "raw_post"
-                        and text(receiver) in ("request", "self.request")
-                    )
-                    or (
-                        name == "read"
-                        and text(receiver) in ("request.body", "self.request.body")
-                    )
-                )
-            ):
-                if name == "read":
-                    self.gap("request stream position unknown", node)
-                return self.emit("input", "@request.body", node)
-            if receiver is None and name in ("render", "head", "respond_to"):
-                response(self, name, node, env)
-                return None
-            if name in ("find", "detect") and field(node, "block"):
-                result = reflection(self, node, env)
-                if result is not None:
-                    return result
-            source = self.expr(receiver, env) if receiver else env.get("self")
-            if text(field(node, "operator")) == "&.":
-                # The receiver is evaluated once. Keep the possible call and
-                # its dependencies, but do not certify its conditional effects.
-                self.gap("safe navigation may skip the call", node)
-                guard = self.emit("guard", "not nil", receiver, [source])
-                depth = len(self.guards)
-                self.guards.append(guard)
-                try:
-                    value = self.call(node, env, name, source, _args(node))
-                finally:
-                    del self.guards[depth:]
-                return self.emit("branch", "&.", node, [value, guard])
-            return self.call(node, env, name, source, _args(node))
+            return self._super(node, env)
         if kind in (
             "case",
             "if",
@@ -318,78 +207,26 @@ class Trace(Relations):
             "unless_modifier",
         ):
             return self.branch(node, env)
-        if kind == "hash":
-            entries = children(node)
-            value = self.mapping("hash", node, self.pairs(entries, env))
-            # A plain Ruby hash distinguishes symbol keys from strings.
-            keys = self.literal_keys[value] = {}
-            for entry in entries:
-                key = field(entry, "key")
-                name = name_of(key)
-                if name is not None:
-                    if name in keys and keys[name] != (key.type == "string"):
-                        self.gap("ambiguous string and symbol keys", entry)
-                    keys[name] = key.type == "string"
-            return value
-        if kind == "pair":
-            return self.pair_value(node, env)
-        if kind in ("array", "symbol_array", "string_array"):
-            items = [self.expr(item, env) for item in children(node)]
-            value = self.emit("transform", "array", node, items)
-            self.elements[value] = items
-            return value
-        if kind in (
-            "binary",
-            "unary",
-            "range",
-            "interpolation",
-            "string",
-            "regex",
-            "delimited_symbol",
-            "bare_string",
-            "bare_symbol",
-        ):
-            op = text(field(node, "operator")) or kind
-            if op == "<<":
-                source = self.expr(field(node, "left"), env)
-                item = self.expr(field(node, "right"), env)
-                if source in self.elements:
-                    return append_items(self, node, source, [item])
-                self.gap("possible mutation with <<", node)
-                return self.emit("transform", op, node, [source, item])
-            operands = [
-                self.expr(n, env) for n in children(node) if n.type != "string_content"
-            ]
-            result = self.emit("transform", op, node, operands)
-            if kind == "binary" and any(
-                v in self.elements or v in self.fields for v in operands
+        return evaluate(self, node, env)
+
+    def _super(self, node, env):
+        current = next(reversed(self.stack), None)
+        parent = self.controller.overridden.get(current) if self.controller else None
+        if parent is None or "self" in env or field(node, "block"):
+            self.gap("unresolved superclass call", node)
+            return self.emit("unknown", "super", node)
+        if node.type == "super":
+            args = self.call_arguments[current]
+            if any(
+                arg.type not in ("identifier", "optional_parameter") for arg in args
             ):
-                if op == "+" and all(
-                    isinstance(self.elements.get(v), list)
-                    and not self.nodes[v].get("guards")
-                    for v in operands
-                ):
-                    # Concatenation allocates a new array. Limit cumulative
-                    # expansion even when the same array is doubled repeatedly.
-                    self.steps += sum(len(self.elements[v]) for v in operands)
-                    require(self.steps <= 30000, "expression limit exceeded")
-                    self.elements[result] = [
-                        item for v in operands for item in self.elements[v]
-                    ]
-                else:
-                    self.gap("unresolved container operator: " + op, node)
-            return result
-        if kind in (
-            "integer",
-            "float",
-            "true",
-            "false",
-            "nil",
-            "simple_symbol",
-        ):
-            return self.emit("literal", name_of(node) or kind, node)
-        self.gap("unsupported expression: " + kind, node)
-        return self.emit("unknown", kind, node)
+                self.gap("unresolved forwarded arguments", node)
+                return self.emit("unknown", "super", node)
+            values = [env.get(text(field(arg, "name") or arg)) for arg in args]
+        else:
+            args = _args(node)
+            values = [self.expr(arg, env) for arg in args]
+        return self.invoke(self.stack[current], parent, env, args, values)
 
     def alternatives(self, node, env):
         if node.type == "case":
@@ -484,7 +321,7 @@ class Trace(Relations):
         # Jbuilder extracts attributes from individual records, even when
         # the collection was produced by a scope with the same name.
         if source in self.fields:
-            return self.call(node, env, "[]", source, [node])
+            return call(self, node, env, "[]", source, [node])
         if source in self.types:
             info = self.index.model(self.types[source])
             if info and key in info.methods:
@@ -507,14 +344,6 @@ class Trace(Relations):
             if info and info.record and key in ("to_key", "to_param"):
                 return record_identity(self, source, info, key, node, env)
         return self.property(source, key, node)
-
-    def call(self, node, env, name, source, args):
-        if source is not None:
-            result = parameters(self, node, name, source, args, env)
-            if result is not None:
-                return result
-        values = [self.expr(a, env) for a in args]
-        return dispatch(self, env, Call(node, name, source, args, values))
 
     def iteration_source(self, source, node):
         """Resolve a retained relation when it is consumed, before the block runs."""
