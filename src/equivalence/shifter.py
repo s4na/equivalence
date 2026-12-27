@@ -5,13 +5,12 @@ import subprocess
 from .inventory import route_pattern, scan_routes
 from .model import Unsupported, require
 from .observation_json import observation_key, read_json
-from .shifter_bundle import verified_bundle
+from .shifter_bundle import verified_bundles
+from .shifter_diff import aspects, changes
 from .shifter_guards import disabled_statuses
 from .shifter_sqlite import describe, http_status
 
-_SCOPE = (
-    "Generated handler candidates only. Dispatch and runtime behavior are unobserved."
-)
+_SCOPE = "Static plan and handler candidates only. Dispatch and runtime behavior are unobserved."
 _KINDS = ("list", "one", "write", "exec", "json", "empty", "text", "rails_health")
 
 
@@ -70,6 +69,7 @@ def _plan(directory, doc):
     bindings = _bindings(directory, doc)
     disabled = disabled_statuses(directory, doc["target"], bindings)
     rows = []
+    private = {}
     for pattern, (handler, endpoint) in bindings.items():
         row = {
             "pattern": pattern,
@@ -83,15 +83,25 @@ def _plan(directory, doc):
                 sqlite["write_disabled_status"] = disabled[handler]
             row["sqlite"] = sqlite
         rows.append(row)
-    return {"target": doc["target"], "routes": rows}
+        private[pattern] = aspects(handler, endpoint, doc["origin"])
+    return {"target": doc["target"], "routes": rows}, private
 
 
-def inspect_shifter(root, executable):
+def inspect_shifter(root, executable, *, against=None):
     """Keep uncertainty explicit and never return SQL, source paths or arguments."""
     report = {"version": 1, "scope": _SCOPE, "result": "unknown", "routes": []}
     try:
-        with verified_bundle(root, executable) as (directory, doc):
-            return {**report, **_plan(directory, doc), "result": "candidates"}
+        roots = [root] if against is None else [root, against]
+        with verified_bundles(roots, executable) as snapshots:
+            first, left = _plan(*snapshots[0])
+            result = {**report, **first, "result": "candidates"}
+            if against is not None:
+                second, right = _plan(*snapshots[1])
+                result["against"] = second
+                result["differences"] = changes(left, right)
+                if result["differences"]:
+                    result["result"] = "plan_difference"
+            return result
     except Unsupported as exc:
         return {**report, "reason": str(exc)}
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
