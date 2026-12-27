@@ -10,6 +10,10 @@ tests = [
 
 # Each entry gives the area, source module, intent, unique fragment and replacement.
 mutations = [
+    ['partial', "rails_views", "pick the first of multiple response formats",
+     'return len(items) == 1 and text(items[0]) == ":json"', 'return bool(items) and text(items[0]) == ":json"'],
+    ['partial', "rails_trace", "expose controller locals to the action template",
+     'render_view(self, self.action_template, _instance(env))', 'render_view(self, self.action_template, env)'],
     ['inputs', "rails_params", "confuse a named parameter with raw bytes",
      'return "@" + name if name.startswith("@") else name', 'return name'],
     ['partial', "rails_views", "infer a missing partial alias",

@@ -135,6 +135,14 @@ mutation preceding an attribute read. Field patterns use `/*` for collections,
 including a known relation or array passed to a named Jbuilder partial.
 A join may identify the element class while leaving the SQL unresolved.
 
+If a controller calls `render formats: [:json], layout: false` without
+naming a template, the reader follows the routed action's `.json.jbuilder`
+view. Use exactly those two options. A single `:json` symbol also works.
+The view receives the controller's instance variables. In a `json.array!`
+block or partial, follow the attribute nodes in `paths` to see how
+`json.extract!` copies fields or `json.size row.width` renames one.
+Dynamic, multiple or non-JSON template formats leave a gap.
+
 `@request.body` marks raw bytes read from the request. An initial `@` in
 a parameter name is doubled. With an explicit `wrap_parameters` root and
 allowlist, a nested field may also come from a flat JSON key. Both paths

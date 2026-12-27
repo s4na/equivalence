@@ -289,6 +289,14 @@ def _json_columns(args, opts):
     return None
 
 
+def _json_format(formats):
+    """Only a single literal JSON format can select a Jbuilder template."""
+    if formats is not None and formats.type == "array":
+        items = children(formats)
+        return len(items) == 1 and text(items[0]) == ":json"
+    return text(formats) == ":json"
+
+
 def response(ctx, name, node, env):
     args = children(field(node, "arguments"))
     if name == "respond_to":
@@ -316,8 +324,23 @@ def response(ctx, name, node, env):
     if "json" in opts:
         _json_value(ctx, opts["json"], env, "", _json_columns(args, opts))
         return
+    if "formats" in opts and not _json_format(opts["formats"]):
+        ctx.gap("unsupported render formats", node)
+        return
     if "partial" in opts:
         render_partial(ctx, node, env, opts)
+        return
+    if (
+        len(args) == 2
+        and set(opts) == {"formats", "layout"}
+        and all(field(a, "key").type == "hash_key_symbol" for a in args)
+        and text(opts["layout"]) == "false"
+        and not field(node, "block")
+        and "self" not in env
+        and ctx.controller
+        and "render" not in ctx.controller.methods
+    ):
+        ctx.render_action(env)
         return
     target = opts.get("template") or opts.get("action") or (args[0] if args else None)
     view = name_of(target)
