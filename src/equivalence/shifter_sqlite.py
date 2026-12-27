@@ -143,7 +143,12 @@ def describe(endpoint, *, origin=None):
             "missing SQLite record operation",
         )
         verbs = {"create": "insert", "update": "update", "destroy": "delete"}
-        return {"operation": verbs[record["action"]]}
+        info = {"operation": verbs[record["action"]]}
+        if "required_strings" in record:
+            # The binding check resolved each name against a distinct text column.
+            info["required_strings"] = len(record["required_strings"])
+            info["validation_status"] = 422
+        return info
     if kind in ("list", "one"):
         args = endpoint.get("args", [])
         operation = _statement(endpoint.get("sql"), args, write=False)

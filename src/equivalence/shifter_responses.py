@@ -73,10 +73,54 @@ def _go_object(endpoint, origin):
             )
 
 
+def _presence(endpoint, origin, write):
+    """Only conditional saves return 422 when a required text column is blank."""
+    action = write.get("action")
+    method = endpoint["route"].get("method")
+    status = endpoint["status"]
+    names = write["required_strings"]
+    fields = endpoint.get("fields")
+    require(
+        origin == "rails"
+        and endpoint.get("kind") == "write"
+        and write.get("record") is True
+        and (
+            (action == "create" and method == "POST" and status == 201)
+            or (action == "update" and method in ("PATCH", "PUT") and status == 200)
+        )
+        and isinstance(names, list)
+        and names
+        and all(isinstance(name, str) for name in names)
+        and len(set(names)) == len(names)
+        and isinstance(fields, list),
+        "invalid Rails presence validation",
+    )
+    columns = {}
+    for field in fields:
+        require(isinstance(field, dict), "invalid Rails column")
+        name = field.get("name")
+        require(
+            isinstance(name, str)
+            and re.fullmatch(r"[a-z_][a-z_0-9]*", name)
+            and name not in columns
+            and field.get("kind") in ("string", "integer", "boolean", "float"),
+            "invalid or duplicate Rails column",
+        )
+        columns[name] = field["kind"]
+    require(
+        all(columns.get(name) == "string" for name in names),
+        "unresolved Rails presence validation",
+    )
+
+
 def validate_response(endpoint, origin):
     """Called after matching the endpoint to a route in the verified plan."""
     http_status(endpoint.get("status"))
     kind = endpoint.get("kind")
+    write = endpoint.get("write")
+    require("required_strings" not in endpoint, "misplaced Rails presence validation")
+    if isinstance(write, dict) and "required_strings" in write:
+        _presence(endpoint, origin, write)
     if kind == "rails_redirect":
         _redirect(endpoint, origin)
     elif kind == "go_json_object":
