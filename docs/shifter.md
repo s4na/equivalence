@@ -3,7 +3,7 @@
 **English** · [日本語](shifter.ja.md) · [Guides](README.md)
 
 Use `equiv inspect-shifter` to find the handler assigned to each route
-in a complete server generated with `shifter app`. The check does not
+in a complete Shifter server. The check does not
 start either server, open a database or send requests.
 
 ## Try a single route
@@ -11,7 +11,7 @@ start either server, open a database or send requests.
 Install the [Equivalence CLI](development.md) on Linux or macOS. Set
 `SHIFTER` to the absolute path of a trusted local Shifter executable
 outside the application. Use the version that generated the server.
-Its reverse `app` inspection must regenerate and check every file.
+For `app` output, its reverse inspection must regenerate and check every file.
 The command runs this executable, so choose it independently of the input.
 
 ```sh
@@ -61,6 +61,39 @@ Expect `plan_difference 1` with exit code 1. Look for `response` under
 `differences`. Editing the generated server directly yields `unknown`.
 Keep the executable, temporary storage and output outside both inputs.
 
+## Reproduce the files from the original source
+
+Use `--source` with a complete `app` or an unedited, complete `project`.
+Choose either `--source` or `--against`. Continue with the same files.
+
+```sh
+"$SHIFTER" project to-rails "$work/source" "$work/project"
+equiv inspect-shifter --shifter "$SHIFTER" --root "$work/project" \
+  --source "$work/source" --json "$work/project.json"
+equiv inspect-shifter --shifter "$SHIFTER" --root "$work/restored" \
+  --source "$work/source" --json "$work/roundtrip.json"
+```
+
+Both commands print `candidates 1`. Each report contains
+`"reproduced_from_source": true`. Equivalence asks Shifter to regenerate
+the files from a private copy of the source, repeating both steps for a
+round trip. It checks the names and contents of every generated file,
+including any libraries, and independently compares the declared routes.
+A different source can still generate identical files.
+
+Use separate, stable directories for source and output. For Go, supply
+one HTTP package. Route discovery checks the files directly in that
+directory. Build constraints that hide registrations from Shifter may
+yield `unknown`. For Rails, supply the application root and pass
+`--ruby` with the absolute path of a trusted Ruby interpreter compatible
+with Shifter. Shifter uses Ruby to parse the source. Keep both executables
+outside all input directories.
+
+This check uses default generation options. Projects requiring a separate
+schema, SQL root or route table, unresolved routes or parts, edits and
+extra files can prevent verification. An isolated converted library
+cannot establish a handler's behavior.
+
 ## HTTP and SQLite evidence
 
 Each row identifies a handler and its planned status. For SQLite reads
@@ -85,11 +118,11 @@ on both sides stay visible.
 
 ## Interpret the result
 
-Equivalence makes a private temporary copy and checks the manifest
+For `app` output, Equivalence makes a private copy and checks the manifest
 digest. It runs Shifter in the reverse direction on the copy without
 specifying a destination. Shifter regenerates the files in memory and
-checks their contents. Equivalence checks the returned plan against
-the manifest, the generated route table and the declarations found by
+checks their contents. For both `app` and `project`, Equivalence compares
+the plan, the generated route table and the declarations found by
 [route inventory](source.md#list-route-candidates).
 
 - Exit **0** means every route has a unique candidate. A handler number
@@ -99,13 +132,14 @@ the manifest, the generated route table and the declarations found by
   with changes, including additions and removals. Runtime results can
   still agree.
 - Exit **2** means missing evidence or a command error. The report gives
-  `unknown` and no candidates for edited or incomplete bundles, editable
-  `project` output, unsupported declarations, duplicate patterns and
+  `unknown` and no candidates for edited or incomplete bundles, `project`
+  output without source, unsupported declarations, duplicate patterns and
   failed verification of either input. Argument and output errors can prevent a report.
 
 Use a stable directory with only regular files and directories. The
 check rejects symlinks, more than 128 entries, directories nested over
 five levels, files over 4 MiB, totals over 32 MiB and more than 4,096
 routes per application. SQL statements are limited to 16,384 characters.
-Each Shifter check gets 30 seconds. Keep the temporary directory
-outside the input. Use [runtime checks](runtime.md) for observed behavior.
+Each Shifter check gets 30 seconds. The original source may have up to 4,096
+entries and 16 directory levels, with the same file and total size limits.
+Keep temporary storage outside every input. Use [runtime checks](runtime.md) for observed behavior.
