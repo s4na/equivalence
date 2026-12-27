@@ -1,4 +1,4 @@
-"""Relate ordered Go integer checks to the arguments of a verified SQLite read."""
+"""Check how a Go handler reads path integers for SQLite or a JSON calculation."""
 
 from collections import defaultdict
 
@@ -42,8 +42,44 @@ def _positions(endpoint):
     return positions
 
 
+def _calculation_input(endpoint, origin):
+    """ParseInt bounds the input width but always returns int64."""
+    route = endpoint.get("route")
+    checks = endpoint.get("path_checks")
+    require(
+        origin == "go"
+        and isinstance(route, dict)
+        and route.get("method") == "GET"
+        and isinstance(route.get("path"), str)
+        and isinstance(checks, list)
+        and len(checks) == 1,
+        "expected one checked integer on a Go GET route",
+    )
+    check = checks[0]
+    require(
+        isinstance(check, dict)
+        and set(check) == {"name", "failure", "bits"}
+        and isinstance(check["name"], str)
+        and check["name"]
+        and type(check["bits"]) is int
+        and check["bits"] in (8, 16, 32, 64),
+        "invalid calculation path check",
+    )
+    parts = route["path"].split("/")
+    capture = ":" + check["name"]
+    require(parts.count(capture) == 1, "unresolved calculation path parameter")
+    return {
+        "segment": parts.index(capture),
+        "kind": "go_int64",
+        "bits": check["bits"],
+        "invalid_status": _status(check["failure"]),
+    }
+
+
 def path_checks(endpoint, origin):
-    """Return only positions, conversion kinds and failure statuses."""
+    """Return only positions, conversion metadata and failure statuses."""
+    if endpoint.get("kind") == "go_calculation":
+        return [_calculation_input(endpoint, origin)]
     positions = _positions(endpoint)
     if "path_checks" not in endpoint:
         require(not positions, "missing path checks")

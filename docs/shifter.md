@@ -223,6 +223,19 @@ timestamp. A change appears as `response` without disclosing the destination
 or the fields. An unbound redirect parameter or multiple clock fields give
 `unknown`. The check neither follows redirects nor compares live timestamps.
 
+For `go_calculation`, a GET handler reads one signed decimal path value
+and calculates JSON numbers or booleans. In `path_checks`, `bits` is the
+accepted input width (8, 16, 32 or 64). The result of parsing is always
+`go_int64`. Arithmetic wraps at 64 bits even for a narrower input.
+
+Equivalence checks up to 32 fields in ascending key order. Each expression
+must use the input and fit in 63 tokens. It accepts signed 64-bit integers,
+addition, subtraction, multiplication and an optional final comparison.
+An invalid plan gives `unknown`. Changing `>=` to `>` gives a `response`
+difference. Changing the accepted width gives `path_checks`. Reports omit
+the keys and expressions. This compares plans without evaluating the math,
+so different expressions can still produce the same values.
+
 To check actual effects, record the HTTP response and the committed
 SQLite rows for each case. Use [offline traces](runtime.md#offline-traces-and-screenshots)
 with `--require-layer http --require-layer sqlite` so missing observations
