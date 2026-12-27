@@ -1,11 +1,14 @@
-"""Follow explicit Jbuilder bindings without evaluating application templates."""
+"""Trace controller responses and Jbuilder fields without rendering templates."""
 
 import re
 
 from .discovery import children, field, literal, text
-from .model import Unsupported
-from .rails_params import name_of
+from .model import Unsupported, require
+from .rails_collections import collection_item, iteration_source
+from .rails_index import literal_names
+from .rails_params import name_of, options
 
+_NO_COLUMNS = ("only", ())
 _NAME = re.compile(r"[\w-]+(?:/[\w-]+)*")
 
 
@@ -138,10 +141,10 @@ class _View:
 
         if method == "array!" and len(args) == 1 and not options and not block:
             # Known arrays carry their own dimensions into serialization.
-            value = self.ctx.iteration_source(self.ctx.expr(args[0], env), node)
+            value = iteration_source(self.ctx, self.ctx.expr(args[0], env), node)
             if value not in self.ctx.elements:
                 prefix += "/*"
-            self.ctx.serialize(value, node, prefix)
+            _serialize(self.ctx, value, node, prefix)
             return
 
         collection = (
@@ -160,7 +163,7 @@ class _View:
             return
         value = self.ctx.expr(args[0], env) if args else None
         if collection:
-            value = self.ctx.iteration_source(value, node)
+            value = iteration_source(self.ctx, value, node)
         if block:
             local = env.copy()
             params = children(field(block, "parameters"))
@@ -169,7 +172,7 @@ class _View:
                     self.ctx.gap("unsupported JSON collection binding", node)
                     return
                 self.ctx.guards.append(self.ctx.collection_guard(value, node))
-                value = self.ctx.collection_item(value, node)
+                value = collection_item(self.ctx, value, node)
                 self.bind(local, text(params[0]), value, params[0])
             self.visit(field(block, "body"), local, prefix)
             if args:
@@ -177,7 +180,7 @@ class _View:
         elif len(args) > 1:
             if collection:
                 self.ctx.guards.append(self.ctx.collection_guard(value, node))
-                value = self.ctx.collection_item(value, node)
+                value = collection_item(self.ctx, value, node)
             # Supports json.(row, :a, :b), extract!, and array! with keys.
             for arg in args[1:]:
                 key = name_of(arg)
@@ -185,11 +188,11 @@ class _View:
                     self.ctx.gap("dynamic JSON attribute", arg)
                     continue
                 prop = self.ctx.read_attribute(value, key, arg, env)
-                self.ctx.serialize(prop, arg, pointer(prefix, key))
+                _serialize(self.ctx, prop, arg, pointer(prefix, key))
             if collection:
                 self.ctx.guards.pop()
         elif args and method not in ("", "extract!"):
-            self.ctx.serialize(value, node, prefix)
+            _serialize(self.ctx, value, node, prefix)
         else:
             self.ctx.gap("missing JSON value", node)
 
@@ -257,12 +260,115 @@ class _View:
                 collection = True
                 prefix += "/*"
             if collection and arg is source:
-                value = self.ctx.iteration_source(value, arg)
+                value = iteration_source(self.ctx, value, arg)
                 guard = self.ctx.collection_guard(value, arg)
-                value = self.ctx.collection_item(value, arg)
+                value = collection_item(self.ctx, value, arg)
             self.bind(local, key, value, arg)
         if guard is not None:
             self.ctx.guards.append(guard)
         self.render(template, local, prefix, node)
         if guard is not None:
             self.ctx.guards.pop()
+
+
+def _json_columns(args, opts):
+    """Active Model applies only before except. A dynamic filter may omit any column."""
+    if (
+        len(opts) != len(args)
+        or None in opts
+        or {"serializer", "each_serializer"} & opts.keys()
+    ):
+        return _NO_COLUMNS
+    for key in ("only", "except"):
+        if key not in opts or text(opts[key]) in ("nil", "false"):
+            continue
+        names = literal_names(opts[key])
+        if opts[key] is None or not all(names):
+            return _NO_COLUMNS
+        return (key, frozenset(names))
+    return None
+
+
+def response(ctx, name, node, env):
+    args = children(field(node, "arguments"))
+    if name == "respond_to":
+        block = field(node, "block")
+        params = children(field(block, "parameters"))
+        if len(params) != 1:
+            ctx.gap("dynamic respond_to", node)
+            return
+        for call in children(field(block, "body")):
+            if (
+                text(field(call, "receiver")) == text(params[0])
+                and text(field(call, "method")) == "json"
+            ):
+                ctx.expr(field(field(call, "block"), "body"), env)
+                return
+        ctx.gap("no literal JSON format", node)
+        ctx.implicit = None
+        return
+    ctx.implicit = None
+    opts = options(args)
+    status = args[0] if name == "head" and args else opts.get("status")
+    ctx.emit("response", name, node, [ctx.expr(status, env)] if status else [])
+    if name == "head":
+        return
+    if "json" in opts:
+        _json_value(ctx, opts["json"], env, "", _json_columns(args, opts))
+        return
+    if "partial" in opts:
+        render_partial(ctx, node, env, opts)
+        return
+    target = opts.get("template") or opts.get("action") or (args[0] if args else None)
+    view = name_of(target)
+    if not view:
+        ctx.gap("dynamic render target", node)
+        return
+    render_view(ctx, view if "/" in view else ctx.path + "/" + view, env)
+
+
+def _json_value(ctx, node, env, prefix, columns):
+    if node.type == "hash":
+        # A filtered hash first selects keys by Ruby type. Without that
+        # information we cannot tell if the record itself is included.
+        if columns:
+            columns = _NO_COLUMNS
+        for pair in children(node):
+            key = name_of(field(pair, "key"))
+            if not key:
+                ctx.gap("dynamic JSON key", pair)
+                continue
+            path = pointer(prefix, key)
+            if field(pair, "value"):
+                _json_value(ctx, field(pair, "value"), env, path, columns)
+            else:
+                _serialize(ctx, ctx.pair_value(pair, env), pair, path, columns=columns)
+        return
+    _serialize(ctx, ctx.expr(node, env), node, prefix, columns=columns)
+
+
+def _serialize(ctx, value, node, prefix, guards=(), columns=None):
+    ctx.steps += 1
+    require(ctx.steps <= 30000, "expression limit exceeded")
+    if value in ctx.elements or value in ctx.fields:
+        guards = (*guards, *ctx.nodes[value].get("guards", ()))
+        if value in ctx.elements:
+            for item in ctx.elements[value]:
+                _serialize(ctx, item, node, prefix + "/*", guards, columns)
+        else:
+            if columns:
+                columns = _NO_COLUMNS
+            for key, child in ctx.fields[value].items():
+                _serialize(ctx, child, node, pointer(prefix, key), guards, columns)
+        return
+    parents = [value, *guards]
+    if value in ctx.types or value is None:
+        ctx.gap("implicit serialization fields", node)
+    if (
+        ctx.writes
+        and value in ctx.types
+        and value not in ctx.many
+        and ctx.record_receiver(value)
+    ):
+        parents.extend(ctx.record_writes(value, columns))
+    ctx.emit("output", prefix, node, parents)
