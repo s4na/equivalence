@@ -14,6 +14,6 @@ mutations = [
     ['evidence', 'checkpoints', 'accept a contradictory effect log', 'if observation_key(analyze(statements)) != observation_key(mysql):', 'if False:'],
     ['evidence', 'checkpoints', 'accept writes to another table', 'if not state.keys() <= tables:', 'if False:'],
     ['evidence', 'checkpoints', 'include retries without separate traces', 'or job["attempts"] != 1', ''],
-    ['evidence', 'recording', 'discard publications without a worker', 'or self.raw.get("enqueues", []) != []', ''],
+    ['evidence', 'samples', 'discard publications without a worker', 'or self.raw.get("enqueues", []) != []', ''],
     ['evidence', 'flows', 'hide a violation when a peer is missing', '= _publication(capture, publish_after_commit)', '= _publication(capture, publish_after_commit) if row["layers"] else {"result":"unknown"}'],
 ]

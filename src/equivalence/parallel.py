@@ -8,8 +8,8 @@ from contextlib import ExitStack, suppress
 from secrets import token_hex
 
 from . import races, service_state
+from .driver import driver
 from .model import Unsupported, require
-from .recording import driver
 from .services import service_capture
 from .sql import analyze
 from .state import delta, fingerprint, mysql_reader
