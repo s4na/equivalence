@@ -48,7 +48,7 @@ class Evidence:
         require(
             not path.is_absolute()
             and ".." not in path.parts
-            and path.parts[:1] == ("app",)
+            and (path.parts[:1] == ("app",) or path == Path("db/schema.rb"))
             and path.suffix in (".rb", ".jbuilder"),
             "invalid application source path",
         )
