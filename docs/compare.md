@@ -48,6 +48,14 @@ your own code. It may contain route templates, function names, input keys and
 generated values. Output files are created only on request. Choose a fresh
 destination on each run.
 
+The `probes` array lists up to 32 candidate inputs per endpoint. If the solver
+finds a difference, its `witness` comes first. Other candidates vary one input
+at a time from zero. In addition to branch conditions, the generator checks
+comparisons in JSON values, including conditions inside helpers. When a
+simplified expression compares an input with an integer, the generator
+considers that number and its immediate neighbors within the shared range.
+These samples cannot establish equivalence or cover every combination.
+
 ## What the result covers
 
 ```mermaid

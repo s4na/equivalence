@@ -73,6 +73,39 @@ def prove(graphs, ranges):
     return {"result": "different", "witness": witness}
 
 
+def expression_nodes(roots):
+    """Visit each node of a shared Z3 expression graph only once."""
+    todo = list(roots)
+    seen = set()
+    while todo:
+        term = todo.pop()
+        if term.get_id() not in seen:
+            seen.add(term.get_id())
+            yield term
+            todo.extend(term.children())
+
+
+def probe_thresholds(ranges, graphs):
+    exits = [exit_ for graph in graphs for exit_ in graph.exits]
+    # Fold signed constants such as 0 - 7 before collecting guard hints.
+    guards = expression_nodes(z3.simplify(guard) for guard, _ in exits)
+    literals = {term.as_long() for term in guards if z3.is_int_value(term)}
+    thresholds = {key: literals.copy() for key in ranges}
+    # A comparison can appear directly in a JSON field or inside a helper's
+    # conditional result. Ignore ordinary arithmetic constants in the payload.
+    roots = [z3.simplify(v.value) for _, reply in exits for v in reply.fields.values()]
+    inputs = {z3.Int(key): key for key in ranges}
+    for term in expression_nodes(roots):
+        if not z3.is_bool(term) or term.num_args() != 2:
+            continue
+        a, b = term.children()
+        if z3.is_int_value(a):
+            a, b = b, a
+        if a in inputs and z3.is_int_value(b):
+            thresholds[inputs[a]].add(b.as_long())
+    return thresholds
+
+
 def probes(ranges, graphs, witness=None):
     """Vary one input at a time, plus the solver witness."""
     samples = []
@@ -85,23 +118,13 @@ def probes(ranges, graphs, witness=None):
         add(witness)
     base = dict.fromkeys(ranges, 0)
     add(base)
+    thresholds = probe_thresholds(ranges, graphs)
     for key, bounds in ranges.items():
         constants = {-1, 0, 1}
         if bounds:
             constants.update(bounds)
-        for graph in graphs:
-            for guard, _ in graph.exits:
-                todo = [guard]
-                seen = set()
-                while todo:
-                    term = todo.pop()
-                    if term.get_id() in seen:
-                        continue
-                    seen.add(term.get_id())
-                    if z3.is_int_value(term):
-                        n = term.as_long()
-                        constants.update((n - 1, n, n + 1))
-                    todo.extend(term.children())
+        for n in thresholds[key]:
+            constants.update((n - 1, n, n + 1))
         for v in sorted(constants, key=abs):
             if not bounds or bounds[0] <= v <= bounds[1]:
                 add({**base, key: v})
