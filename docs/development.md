@@ -37,6 +37,50 @@ the check. These cases cover selected regressions. CI splits the sorted list
 of suites between `python scripts/check_mutations.py --shard 1` and
 `python scripts/check_mutations.py --shard 2`. The Make target runs both sets.
 
+## Module size and dependencies
+
+From the repository root, inspect the report before and after a change.
+Use Python 3.11 or later and a locally available Git revision for `BASE`
+(default `origin/main`). The [checker](../scripts/module_checks) reads UTF-8
+Python files under `src/equivalence`, including untracked files in the
+working tree. It parses both trees without importing the measured modules
+or checking out the base. It rejects symlinks in this directory.
+
+```sh
+make report-modules
+make lint-modules BASE=origin/main
+```
+
+The report lists every module, all exceeded limits and all import edges that
+belong to a cycle. Look at the callers before changing a shared interface.
+
+- `lines` counts physical file lines, including comments and blanks.
+  `longest` counts the lines from the first decorator or function header to
+  the end of the longest function or method. Nested definitions also count
+  toward their enclosing function. For repeated definitions with the same
+  qualified name, the largest one counts.
+- `out` and `in` count distinct internal modules imported by this module
+  and importing it, respectively. Explicit imports inside functions and
+  conditional blocks count too. For a package member the checker prefers a
+  matching submodule. It skips self-imports, implicit package loading and
+  dynamic imports. These edges describe source references only.
+- `groups` counts connected groups of top-level functions and classes.
+  Reading another definition's name connects the two in either direction.
+  Shadowing may join unrelated groups and shared data may go unnoticed.
+  Use this estimate and `in` to guide review. Neither determines the result.
+
+`make lint` includes the module check. It fails if a file grows beyond **500**
+lines, a function beyond **100** lines or `out` beyond **8**. It also fails
+on further increases above a limit or newly cyclic edges. Comparison uses
+module and qualified function names, so moves and renames count as additions.
+Unchanged or improving measurements pass. PRs compare with the base commit
+and manual CI runs compare with the first parent.
+
+Both Make targets exit zero on success and nonzero on failure. For separate
+exit codes run `python -B -E -S -m scripts.module_checks --base origin/main`.
+It returns 1 for regressions and 2 for input errors such as a missing
+revision or a syntax error. Without `--base` it prints the report.
+
 ## Ruby and Rails compatibility
 
 CI pairs each [maintained Ruby series](https://www.ruby-lang.org/en/downloads/branches/)
