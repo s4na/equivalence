@@ -135,6 +135,13 @@ remain candidates because wrapping depends on the content type and the
 absence of the root. Controller calls through `super` and alternative
 attribute hashes can contribute separate inputs to each written column.
 
+When an action updates a loaded record and renders it as JSON, the reader
+includes the latest write to each column of that instance as a candidate
+dependency of the response. A literal `only` or `except` filters those writes
+for a record or an array of records. Dynamic filters, filtered hashes and
+custom serializers can hide fields, so the reader skips those extra paths.
+Implicit field names still leave the result `unknown`.
+
 For a record built from several inputs, the reader tracks individual
 attributes through the first save, simple assignments in unconditional
 before callbacks, and reads of related keys and collections. It also

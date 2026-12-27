@@ -96,6 +96,14 @@ def _name(node):
     return name_of(node) or ""
 
 
+def literal_names(value):
+    if value is None:
+        return []
+    if value.type in ("array", "symbol_array", "string_array"):
+        return [_name(item) for item in children(value)]
+    return [_name(value)]
+
+
 def _matches(action, options):
     for key in ("only", "except"):
         if key not in options:
@@ -425,13 +433,6 @@ class Index:
             members.wrap_json = False
             return
 
-        def names(value):
-            if value is None:
-                return []
-            if value.type in ("array", "symbol_array", "string_array"):
-                return [_name(item) for item in children(value)]
-            return [_name(value)]
-
         if "format" in opts:
             value = opts["format"]
             formats = (
@@ -451,7 +452,7 @@ class Index:
         if members.wrap_json is False:
             return
         root = _name(positional[0]) if len(positional) == 1 else None
-        allowed = names(opts.get("include"))
+        allowed = literal_names(opts.get("include"))
         if (
             not members.wrap_json
             or not root
