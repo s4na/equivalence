@@ -81,15 +81,26 @@ def _contract_layers(record):
                 valid.difference_update({"state", "jobs"})
         except (ValueError, TypeError):
             valid.difference_update({"state", "jobs"})
+    if "state" in valid and not acceptance.valid_state(record["state"]):
+        valid.discard("state")
     return valid
 
 
-def assess_contract(left, right, spec):
-    readings = {
-        side: acceptance.inspect(
-            capture, spec, _contract_layers(capture), changes, publication
+def assess_contracts(rows, left, right, contracts):
+    """Check references after all cases have passed input validation."""
+    for side, records in (("left", left), ("right", right)):
+        captures = {}
+        for row in rows:
+            case = row["case"]
+            record = records.get(case, {})
+            captures[case] = record, _contract_layers(record)
+        for row in rows:
+            case = row["case"]
+            row.setdefault("contract", {})[side] = acceptance.inspect(
+                captures, case, contracts.get(case), changes, publication
+            )
+    for row in rows:
+        contract = row["contract"]
+        contract["result"] = aggregate(
+            [contract[side]["result"] for side in ("left", "right")]
         )
-        for side, capture in (("left", left), ("right", right))
-    }
-    outcome = aggregate([item["result"] for item in readings.values()])
-    return {"result": outcome, **readings}

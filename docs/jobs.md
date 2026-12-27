@@ -93,10 +93,14 @@ For example, a rejected request should leave no work behind.
 
 - Supply a nonempty contract for each case. Omitted checks make no claim.
   A missing case, rule or required observation is unknown. The checks use
-  unprojected MySQL request or batch recordings. Pin inputs with an exact
-  `request` or `batch` object. `status` and `body` check the response separately.
+  unprojected MySQL request or batch recordings or the
+  [HTTP and row snapshots](record.md#compare-http-and-stored-rows-without-a-sql-probe)
+  profile. Pin inputs with an exact `request` or `batch` object. Check `status`
+  and the entire recorded `body` separately. A recorder that projects the
+  body cannot establish agreement on omitted fields.
 - `state` is the exact net delta after drained work. Include every changed row,
-  keyed by the compact JSON array of its primary key values. Use full rows
+  using the stable keys from your snapshots or, for MySQL, the compact
+  JSON array of each row's primary key values. Use full rows
   and null for a missing row. An empty delta also allows rolled-back writes.
 - `jobs` requires the exact ordered list of completed jobs, including a
   standalone batch root. Parents are zero-based indices or null for roots.
@@ -112,6 +116,47 @@ For example, a rejected request should leave no work behind.
 
 The [driver tests](../tests/probes/check.py) include two implementations that
 agree on a wrong update and a rejection that still publishes a job.
+
+### Check response headers and IDs across requests
+
+For example, a successful save can return a different ID from the one
+written to storage. Use the following contract with two `http+state` cases.
+Record the complete decoded body, just the selected headers and the rows
+read after commit. Here the stable row key is `A/B` and the second response
+is an array.
+
+```json
+{
+  "save": {
+    "status": 201,
+    "headers": {"Content-Type": "application/json"},
+    "same_ids": [[
+      "/save/http/body/id",
+      "/save/state/bins/A~1B/after/id",
+      "/view/request/query/id",
+      "/view/http/body/0/id"
+    ]]
+  },
+  "view": {"status": 200}
+}
+```
+
+- `headers` checks the exact selected map, including repeated values in order.
+  Names ignore case. A string equals a one-element list. A recorded empty map
+  means no selected headers were present. A missing map or ambiguous names
+  give `unknown`. A missing key in a recorded map can prove a violation.
+- Each `same_ids` group compares two or more distinct JSON pointers on one
+  side. Start with a case from this file, then `request`, `http/body` or
+  `state/<table>/<key>/before` or `after` and the field path. Include the
+  current case in every group. Escape `/` as `~1` and `~` as `~0`. Array
+  indices start at zero. IDs must be equal integers or equal nonblank strings.
+  A recorded null, a type mismatch or a different ID violates the contract.
+  Missing evidence gives `unknown` unless a violation is already known.
+- If both apps save ID 4 and return ID 5, the pair matches but the command
+  exits 1. The ID check identifies the group as `/same_ids/0`. It checks
+  only the named fields. Use `body` and `state` for exact expected contents.
+  Record operations in order on the same fixture. The check cannot verify
+  their execution order and does not remap IDs between apps.
 
 ## Compare standalone batches
 

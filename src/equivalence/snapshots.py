@@ -49,7 +49,7 @@ def scope(record):
         or not record.keys() <= _FIELDS
         or ("selection" in record and not _label(record["selection"]))
         or not isinstance(request, dict)
-        or ("headers" in request and _headers(request["headers"]) is None)
+        or ("headers" in request and normalized_headers(request["headers"]) is None)
     ):
         return None
     return _columns(record.get("scope"))
@@ -108,7 +108,7 @@ def same_start(left, right):
     )
 
 
-def _headers(data):
+def normalized_headers(data):
     if not isinstance(data, dict):
         return None
     result = {}
@@ -135,7 +135,7 @@ def http_changes(left, right, changes):
     for field in ("status", "body"):
         paths.extend(changes(left[field], right[field], "/" + field))
     if "headers" in left or "headers" in right:
-        a, b = (_headers(row.get("headers")) for row in (left, right))
+        a, b = (normalized_headers(row.get("headers")) for row in (left, right))
         if a is None or b is None:
             return paths, ["missing or ambiguous response headers"]
         paths.extend(changes(a, b, "/headers"))

@@ -299,7 +299,10 @@ so different expressions can still produce the same values.
 To check actual effects, record the HTTP response and the committed
 SQLite rows for each case. Use [offline traces](runtime.md#offline-traces-and-screenshots)
 with `--require-layer http --require-layer sqlite` so missing observations
-on both sides stay visible.
+on both sides stay visible. To catch an incorrect result shared by both
+apps, use `equiv flows` with `http+state` recordings and
+[independent contracts](jobs.md#check-response-headers-and-ids-across-requests)
+for headers, saved rows and IDs across requests.
 
 ## Interpret the result
 
