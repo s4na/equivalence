@@ -90,6 +90,14 @@ def register(commands):
                 metavar="KIND",
                 help="check one committed write transaction followed by one enqueue in this job or @request",
             )
+        if mode == "traces":
+            cmd.add_argument(
+                "--require-field",
+                metavar="/LAYER/FIELD",
+                action="append",
+                default=[],
+                help="require this JSON pointer in each trace case, including when absent on both sides",
+            )
         if mode in ("flows", "traces"):
             cmd.add_argument(
                 "--require-layer",
@@ -101,7 +109,8 @@ def register(commands):
             cmd.add_argument(
                 "--requirements",
                 type=Path,
-                help="JSON map of case names to required layers",
+                help="JSON map of case names to required layers"
+                + (" or field pointers" if mode == "traces" else ""),
             )
         if mode == "flows":
             cmd.add_argument(
@@ -221,6 +230,7 @@ def _traces(args):
         ),
         required=args.require_layer,
         requirements=_case_requirements(args.requirements),
+        fields=args.require_field,
     )
     counts = {}
     for item in rows:
