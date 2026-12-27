@@ -12,8 +12,10 @@ from equivalence.boundaries import (
     rails_candidates,
     statement_operations,
 )
+from equivalence.interventions import collect
 from equivalence.model import Unsupported
-from equivalence.reconcile import _edges, _input_name, _query_edges, reconcile
+from equivalence.reconcile import reconcile
+from equivalence.reconcile_trials import influence_edges, paired_trials
 from equivalence.recording import Sample
 
 READ = Operation("mysql", "read", "gauges")
@@ -133,26 +135,55 @@ class Operations(unittest.TestCase):
             "influence": {"http": ["/body/items/0/score"], "mysql": ["/statements/0"]},
         }
         spec = {"request": {"path": "/gauges/{slug}"}}
-        name = _input_name(trial["source"], TRACE, spec)
-        self.assertEqual(name, "id")
+        source = rails_candidates(TRACE, {})
+        baseline = ({}, {READ: [0, 1]})
         for body, expected in (
             ({"items": {"0": {"score": 1}}}, []),
             ({"items": [{"score": 1}]}, ["guard", "via_query"]),
         ):
+            current = (body, {READ: [1]})
+            result = influence_edges(trial, spec, TRACE, source, baseline, current)
+            self.assertEqual(result["measured_edges"][0]["candidates"], expected)
             self.assertEqual(
-                _edges(trial, name, TRACE, ({}, body))[0]["candidates"], expected
+                [
+                    (r["phase"], r["call"], r["candidates"])
+                    for r in result["query_edges"]
+                ],
+                [("baseline", 0, ["app.rb:12"])],
             )
-        self.assertIsNone(_input_name("/redis/x", TRACE, spec))
-        source = rails_candidates(TRACE, {})
-        sites = ({READ: [0, 1]}, {READ: [1]})
-        rows = _query_edges(trial, name, source, sites)
-        self.assertEqual(
-            [(r["phase"], r["call"], r["candidates"]) for r in rows],
-            [("baseline", 0, ["app.rb:12"])],
-        )
-        self.assertEqual(
-            _query_edges(trial, "rank", source, sites)[0]["candidates"], []
-        )
+        current = ({"items": [{"score": 1}]}, {READ: [1]})
+        for key in ("/redis/x", "baseline"):
+            unrelated = {**trial, "source": key}
+            self.assertEqual(
+                influence_edges(unrelated, spec, TRACE, source, baseline, current),
+                {"measured_edges": [], "query_edges": []},
+            )
+        other = {**trial, "source": "query.rank"}
+        result = influence_edges(other, spec, TRACE, source, baseline, current)
+        self.assertEqual(result["query_edges"][0]["candidates"], [])
+
+    def test_unverified_trial_keeps_both_controls_but_neither_record(self):
+        spec = {"request": {"method": "GET", "path": "/gauges/1"}}
+        fixture = {"tables": {"gauges": {"1": {"score": 3}}}}
+        changes = {"/tables/gauges/1/score": [5]}
+
+        def capture(request, initial):
+            tables = initial["tables"]
+            raw = {"http": {"status": 200, "body": {}}, "sql": []}
+            return initial, Sample(request, raw, tables, tables).record()
+
+        left = collect(spec, fixture, changes, capture)
+        right = deepcopy(left)
+        right["samples"]["1"].pop()
+        paired = paired_trials(left, right)
+        self.assertEqual(list(paired), ["0", "1"])
+        self.assertEqual(len(paired["0"][0]), 2)
+        records, controls = paired["1"]
+        self.assertIsNone(records)
+        self.assertEqual([row["result"] for row in controls], ["unchanged", "unknown"])
+        right["changes"] = {"/tables/gauges/1/score": [6]}
+        with self.assertRaisesRegex(Unsupported, "incompatible intervention plans"):
+            paired_trials(left, right)
 
 
 class Reconciliation(unittest.TestCase):
