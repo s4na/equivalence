@@ -132,10 +132,62 @@ class ImplicitFields(unittest.TestCase):
                 rows = self.trace(f"def index; render json: Probe.{method}; end")
                 self.assertEqual(set(rows), {""})
 
+    def test_filter_literals_select_record_and_list_fields(self):
+        for option, keys in (
+            ("only: :unit", ["unit"]),
+            ('only: ["id", "scale"]', ["id", "scale"]),
+            ("except: :scale", ["id", "unit"]),
+            ("except: %w[unit]", ["id", "scale"]),
+            ("only: %i[unit], except: :unit", ["unit"]),
+            ("only: []", []),
+            ("only: [:absent]", []),
+        ):
+            for expr, prefix in (
+                ("Probe.all", "/*/"),
+                ("Probe.find(params[:id])", "/"),
+            ):
+                with self.subTest(expr=expr, option=option):
+                    rows = self.trace(f"def index; render json: {expr}, {option}; end")
+                    self.assertEqual(set(rows), {""} | {prefix + name for name in keys})
+
+    def test_the_same_filter_applies_to_updates_and_schema_fields(self):
+        fields = self.trace(
+            """
+        def update
+          row = Probe.find(params[:id])
+          row.update!(unit: params[:code], scale: params[:gain])
+          render json: row, only: :unit
+        end
+        """,
+            "PATCH /probes/3",
+        )
+        self.assertEqual(set(fields), {"", "/unit"})
+        for field in fields.values():
+            self.assertEqual(field["inputs"], ["code", "id"])
+
+    def test_custom_renderer_does_not_supply_columns_or_writes(self):
+        fields = self.trace(
+            """
+        def render(**opts)
+          super(json: {hidden: true})
+        end
+        def update
+          row = Probe.find(params[:id])
+          row.update!(unit: params[:code])
+          render json: row, only: :unit
+        end
+        """,
+            "PATCH /probes/3",
+        )
+        self.assertEqual(set(fields), {""})
+        self.assertEqual(fields[""]["inputs"], ["id"])
+
     def test_custom_models_and_render_options_do_not_expand(self):
         for expression in (
             "Probe.select(:unit).first",
-            "Probe.all, only: [:unit]",
+            "Probe.all, only: params[:columns]",
+            "Probe.all, except: [:unit, selected]",
+            "Probe.all, only: :unit, **options",
             "Probe.all, root: true",
             "Probe.all, serializer: Custom",
             "Probe.create!([{unit: 'a'}, {unit: 'b'}])",
