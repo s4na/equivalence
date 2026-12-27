@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from equivalence import Capture, graphs
 from equivalence.cli import main
+from equivalence.graphs import project
 
 
 def edge(a, b, kind="data"):
@@ -63,6 +64,26 @@ class GraphComparison(unittest.TestCase):
         )
         self.assertEqual(layers["operations"]["result"], "match")
         self.assertEqual(graphs(a, a)["counts"], {"unknown": 1})
+
+    def test_chain_requires_the_same_query_to_reach_the_response(self):
+        graph = program()["graphs"]["GET /items"]
+        graph["nodes"].append(
+            {"kind": "statement", "effects": ["mysql"], "text": "other"}
+        )
+        graph["edges"].remove(edge(4, 5))
+        graph["edges"].extend([edge(0, 8, "call"), edge(8, 5)])
+        layers, _ = project(graph, {})
+        self.assertEqual(layers["dependencies"]["search → mysql"]["path"], [3, 4])
+        self.assertEqual(layers["dependencies"]["mysql → http.200"]["path"], [8, 5])
+        self.assertFalse(layers.get("chains"))
+
+    def test_data_path_keeps_terminal_expression_without_inventing_a_service(self):
+        graph = program()["graphs"]["GET /items"]
+        graph["nodes"].append({"kind": "statement", "text": "derived"})
+        graph["edges"].extend([edge(1, 8, "call"), edge(1, 8)])
+        layers, _ = project(graph, {})
+        self.assertEqual(layers["expressions"]["derived"]["path"], [8])
+        self.assertNotIn("derived", layers["operations"])
 
     def test_unstable_parameter_ids(self):
         a = program()

@@ -1,209 +1,27 @@
 """Compare endpoint-scoped compiler graphs and ordered request observations."""
 
-import json
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 
+from .graph_paths import DATA, SERVICES, STAGES, path, read_edges, walk
+from .graph_projection import encode, project
 from .model import Unsupported, require
 from .runtime import observation_key
 
-SERVICES = ("mysql", "search", "cache")
-STAGES = ("request", "application", *SERVICES, "response")
-DATA = {"argument", "data", "result", "member"}
-
-
-def encode(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
-
-
-def read_edges(graph):
-    size = len(graph["nodes"])
-    require(size > 0, "empty graph")
-    for link in graph["edges"]:
-        a, b = link["from"], link["to"]
-        require(all(type(i) is int and 0 <= i < size for i in (a, b)), "invalid edge")
-        yield a, b, link["kind"], link.get("label", "")
-
-
-def walk(adj, start):
-    prev = {start: None}
-    queue = deque([start])
-    while queue:
-        pos = queue.popleft()
-        for dest in adj.get(pos, ()):
-            if dest not in prev:
-                prev[dest] = pos
-                queue.append(dest)
-    return prev
-
-
-def path(prev, end):
-    trail = [end]
-    while prev[trail[-1]] is not None:
-        trail.append(prev[trail[-1]])
-    return trail[::-1]
-
-
-def project(graph, facts):
-    """Keep reachability evidence separate from syntax and speculative links."""
-    nodes = graph["nodes"]
-    root = graph["entry"]
-    require(type(root) is int and 0 <= root < len(nodes), "no handler entry")
-    control, data = defaultdict(list), defaultdict(list)
-    choices = defaultdict(list)
-    inferred = 0
-    for a, b, kind, label in read_edges(graph):
-        if kind in ("control", "call"):
-            control[a].append(b)
-            if kind == "control":
-                choices[a].append((label, b))
-        elif kind in DATA:
-            data[a].append(b)
-        else:
-            inferred += 1
-    reached = walk(control, root)
-    evidence = defaultdict(dict)
-    aliases = facts.get("path_aliases", {})
-
-    def add(layer, key, trail, loc=None):
-        record = evidence[layer].setdefault(
-            key, {"count": 0, "path": trail, "location": loc}
-        )
-        record["count"] += 1
-
-    ends = defaultdict(list)
-    starts = defaultdict(list)
-    for i in reached:
-        node = nodes[i]
-        loc = node.get("loc")
-        for key in sorted(set(node.get("inputs", []))):
-            key = aliases.get(key, key)
-            starts[i].append("input." + key)
-            add("request", key, [i], loc)
-        if node["kind"] == "branch":
-            add("guards", node["text"], [i], loc)
-            ends[i].append("branch")
-        for effect in node.get("effects", []):
-            ends[i].append(effect)
-            starts[i].append(effect)
-            add("operations", effect, path(reached, i), loc)
-            add(effect, node["text"], [i], loc)
-            if effect == "redis" and node.get("outcome"):
-                add("redis_outcomes", node["text"] + " " + node["outcome"], [i], loc)
-            if node.get("fingerprint"):
-                add(effect + "_arguments", node["fingerprint"], [i], loc)
-        if node.get("filter"):
-            add("search_filters", node["text"], [i], loc)
-            ends[i].append("search_filter")
-        if node.get("search_builder"):
-            add("search", node["text"], [i], loc)
-        for code in node.get("responses", []):
-            ends[i].append("http." + str(code))
-            add("response", str(code), path(reached, i), loc)
-    # Preserve branch polarity even if the two arms have the same set of nodes.
-    for i, arms in choices.items():
-        if i not in reached or len(arms) < 2:
-            continue
-        routes = [walk(control, b) for _, b in arms]
-        common = set.intersection(*(set(route) for route in routes))
-        for (label, _), route in zip(arms, routes, strict=True):
-            for j in route.keys() - common:
-                for sink in ends.get(j, ()):
-                    if sink != "branch":
-                        add(
-                            "branches",
-                            encode([nodes[i].get("text", ""), label, sink]),
-                            [i, *path(route, j)],
-                            nodes[i].get("loc"),
-                        )
-    # Stop at each service boundary. Its own result starts a new slice.
-    local = {
-        i: [j for j in targets if j in reached]
-        for i, targets in data.items()
-        if i in reached
-    }
-    # Compose only through the very same SQL node. Matching layer names
-    # alone cannot connect a search to an unrelated response.
-    bridges = {}
-    responses = []
-    for i, sources in starts.items():
-        prev = {i: None}
-        todo = deque([i])
-        while todo:
-            j = todo.popleft()
-            for source in sources:
-                for sink in ends[j]:
-                    if source != sink or i != j:
-                        if source == "search" and sink == "mysql":
-                            bridges.setdefault(j, path(prev, j))
-                        if source == "mysql" and sink.startswith("http."):
-                            responses.append((i, sink, path(prev, j)))
-                        add(
-                            "dependencies",
-                            source + " → " + sink,
-                            path(prev, j),
-                            nodes[j].get("loc"),
-                        )
-            if i != j and nodes[j].get("effects"):
-                continue
-            for k in local.get(j, ()):
-                if k not in prev:
-                    prev[k] = j
-                    todo.append(k)
-    for sql, sink, trail in responses:
-        if sql in bridges:
-            add(
-                "chains",
-                "search → mysql → " + sink,
-                bridges[sql][:-1] + trail,
-                nodes[trail[-1]].get("loc"),
-            )
-    for i in reached:
-        node = nodes[i]
-        if (
-            node["kind"] != "parameter"
-            and node.get("text")
-            and (i in local or i in ends or node.get("responses"))
-        ):
-            add("expressions", node["text"], [i], node.get("loc"))
-    if graph.get("executed"):
-        # A serial trace records one realized order, not alternative CFG arms.
-        order = []
-        for i in sorted(reached):
-            node = nodes[i]
-            if node["kind"] == "enter":
-                add("application", node["text"], [i], node.get("loc"))
-            for effect in node.get("effects", []):
-                order.append(effect)
-                add("control", f"{len(order)} {effect}", [i], node.get("loc"))
-    for key, paths in facts.get("data_flow", {}).items():
-        for item in paths:
-            if item["source"] in reached and item["target"] in reached:
-                add("application", key, item["path"], item.get("loc"))
-    for layer, key in (
-        ("declared_inputs", "inputs"),
-        ("sql", "queries"),
-        ("tables", "tables"),
-        ("cache_config", "cache_details"),
-    ):
-        for value, loc in facts.get(key, {}).items():
-            add(layer, value, [], loc)
-    for name, op in facts.get("search_ops", {}).items():
-        add(
-            "search_filters",
-            aliases.get(name, name) + " " + op["op"],
-            [],
-            op.get("loc"),
-        )
-    for key, paths in facts.get("control_flow", {}).items():
-        for item in paths:
-            if item["source"] in reached and item["target"] in reached:
-                add("control", key, item["path"], item.get("loc"))
-    return evidence, {
-        "nodes": len(nodes),
-        "reachable": len(reached),
-        "excluded_edges": inferred,
-        "unresolved": len(facts.get("unknown", {})),
-    }
+__all__ = [
+    "DATA",
+    "SERVICES",
+    "STAGES",
+    "Capture",
+    "encode",
+    "graphs",
+    "observed",
+    "path",
+    "project",
+    "read_edges",
+    "replay_graph",
+    "structural",
+    "walk",
+]
 
 
 def structural(a, b, fa, fb):
