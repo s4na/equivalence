@@ -16,7 +16,8 @@ from check import Store, expect, store_port
 from check_updates import edit, prices, settled
 from store_flow import measure_changes, normalize
 
-from equivalence.cli import output, report_html
+from equivalence.artifacts import output
+from equivalence.cli_html import report_html
 from equivalence.flows import flows
 from equivalence.recording import driver, observe, with_sources
 from equivalence.state import MySQLSnapshot

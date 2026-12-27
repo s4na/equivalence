@@ -162,7 +162,9 @@ class DriverTest(unittest.TestCase):
         )
         data.write_text(json.dumps({"<sample>": CASE}))
         record = self.run_case(lambda r: r.update(token="mismatch"))
-        with patch("equivalence.cli.run_cases", return_value={"<sample>": record}):
+        with patch(
+            "equivalence.cli_capture.run_cases", return_value={"<sample>": record}
+        ):
             self.assertEqual(
                 main(
                     [
