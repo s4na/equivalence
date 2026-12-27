@@ -1,5 +1,6 @@
 """Read the Rails declarations reachable from one controller or model."""
 
+from .rails_action_callbacks import CALLBACKS, ActionCallbacks
 from .rails_macros import _MODEL_CALLBACKS, ModelMacros
 from .rails_members import Members
 from .rails_names import (
@@ -18,11 +19,6 @@ from .syntax import children, field, text
 __all__ = ["Index", "classify", "literal_names", "singularize"]
 
 _MIXINS = {"include", "prepend", "extend"}
-_PREFIXES = ("", "append_", "prepend_", "skip_")
-_UNTRACED_CALLBACKS = {
-    f"{prefix}{phase}_action" for prefix in _PREFIXES for phase in ("around", "after")
-}
-_CALLBACKS = _UNTRACED_CALLBACKS | {prefix + "before_action" for prefix in _PREFIXES}
 
 
 def _conditional_declarations(node):
@@ -34,26 +30,6 @@ def _conditional_declarations(node):
             yield item
         elif item.type not in ("class", "module", "lambda"):
             pending.extend(children(item))
-
-
-def _matches(action, options):
-    for key in ("only", "except"):
-        if key not in options:
-            continue
-        value = options[key]
-        items = (
-            children(value)
-            if value and value.type in ("array", "symbol_array", "string_array")
-            else [value]
-        )
-        names = [_name(item) for item in items]
-        if not all(names):
-            return None
-        if (action in names) != (key == "only"):
-            return False
-    if options.keys() - {"only", "except", "raise"}:
-        return None
-    return True
 
 
 class Index:
@@ -74,7 +50,9 @@ class Index:
             if source[1].type != "class":
                 self.ctx.gap("expected controller class", source[1])
             else:
-                self._load(source, members, action, set())
+                callbacks = ActionCallbacks(self.ctx, action)
+                self._load(source, members, callbacks, set())
+                members.callbacks = callbacks.before()
         return members
 
     def model(self, name):
@@ -104,7 +82,7 @@ class Index:
             self.files[filename] = definitions[0] if len(definitions) == 1 else None
         return self.files[filename]
 
-    def _resolve(self, reference, namespace, action):
+    def _resolve(self, reference, namespace, callbacks):
         name = text(reference)
         if name.startswith("::"):
             namespace, name = "", name[2:]
@@ -117,19 +95,19 @@ class Index:
             "ActiveRecord::Base",
         ):
             return
-        folder = "controllers" if action else "models"
+        folder = "controllers" if callbacks else "models"
         for prefix in dict.fromkeys((namespace, "")):
             path = _path(prefix + name)
             for location in ("", "concerns/"):
                 item = self._file(f"app/{folder}/{location}{path}.rb", path)
                 if item:
                     return item
-        if action and name != "ApplicationController":
+        if callbacks and name != "ApplicationController":
             self.ctx.gap("unresolved controller ancestor", reference)
-        elif not action and name != "ApplicationRecord":
+        elif not callbacks and name != "ApplicationRecord":
             self.ctx.gap("unresolved model ancestor", reference)
 
-    def _inherit(self, source, members, action, seen):
+    def _inherit(self, source, members, callbacks, seen):
         _, declaration, namespace = source
         for ref in children(field(declaration, "superclass")):
             if text(ref).removeprefix("::") in (
@@ -137,11 +115,11 @@ class Index:
                 "ApplicationRecord",
             ):
                 members.record = True
-            parent = self._resolve(ref, namespace, action)
+            parent = self._resolve(ref, namespace, callbacks)
             if parent:
-                self._load(parent, members, action, seen)
+                self._load(parent, members, callbacks, seen)
 
-    def _load(self, source, members, action, seen, direct=None, host_name=None):
+    def _load(self, source, members, callbacks, seen, direct=None, host_name=None):
         owner, declaration, namespace = source
         if owner in seen:
             return
@@ -149,7 +127,7 @@ class Index:
             self.ctx.gap("too many Ruby ancestors", declaration)
             return
         seen.add(owner)
-        self._inherit(source, members, action, seen)
+        self._inherit(source, members, callbacks, seen)
         macros = ModelMacros(self.ctx, self._association_target)
         # Each class has a fresh singleton table over its inherited methods.
         # A concern's included block writes directly to the host at the point
@@ -168,7 +146,7 @@ class Index:
                 if left.type == "constant":
                     own.constants[text(left)] = field(node, "right")
                 elif (
-                    not action
+                    not callbacks
                     and not singleton
                     and text(field(left, "receiver")) == "self"
                     and text(field(left, "method")) == "primary_key"
@@ -185,7 +163,7 @@ class Index:
             elif node.type == "call":
                 method = text(field(node, "method"))
                 receiver = field(node, "receiver")
-                if not action and text(receiver) in ("", "self"):
+                if not callbacks and text(receiver) in ("", "self"):
                     if singleton and method == "define_method":
                         target = (
                             own.class_methods if singleton == "extension" else direct
@@ -199,16 +177,19 @@ class Index:
                         continue
                 if singleton:
                     continue
-                if not action and macros.attribute(members, node, method, defaults):
+                if not callbacks and macros.attribute(members, node, method, defaults):
                     continue
                 if (
-                    action
+                    callbacks
                     and method == "wrap_parameters"
                     and text(receiver) in ("", "self")
                 ):
                     self._wrapper(members, node, defaults)
                     continue
-                if receiver and method not in _UNTRACED_CALLBACKS:
+                if callbacks and method in CALLBACKS:
+                    callbacks.register(node, method, defaults)
+                    continue
+                if receiver:
                     continue
                 raw = children(field(node, "arguments"))
                 args = [arg for arg in raw if arg.type != "pair"]
@@ -216,16 +197,14 @@ class Index:
                 if method == "include":
                     # Ruby includes arguments right to left.
                     for ref in reversed(args):
-                        module = self._resolve(ref, owner + "::", action)
+                        module = self._resolve(ref, owner + "::", callbacks)
                         if module:
-                            self._load(module, members, action, seen, direct, host_name)
+                            self._load(
+                                module, members, callbacks, seen, direct, host_name
+                            )
                 elif method in ("private", "protected", "public"):
                     own.visibility(method, args)
-                elif action and method in _CALLBACKS:
-                    self._callback(
-                        node, members.callbacks, action, method, args, keywords
-                    )
-                elif not action and args:
+                elif not callbacks and args:
                     macros.declare(
                         members,
                         direct,
@@ -235,7 +214,9 @@ class Index:
                         field(node, "block"),
                         host_name,
                     )
-        members.merge(own, action, direct if host else None)
+        members.merge(
+            own, callbacks.action if callbacks else None, direct if host else None
+        )
 
     def _wrapper(self, members, node, defaults):
         """Rails inherits the formats, but replaces the name and attribute list."""
@@ -376,7 +357,7 @@ class Index:
                         or method in ("scope", "define_singleton_method")
                     ):
                         self.ctx.gap("conditional class method declaration", call)
-                    elif method in _CALLBACKS:
+                    elif method in CALLBACKS:
                         self.ctx.gap("conditional callback declaration", node)
                     elif method == "wrap_parameters":
                         self.ctx.gap("conditional parameter wrapping", call)
@@ -417,24 +398,3 @@ class Index:
                     return candidate
             owner = owner.rpartition("::")[0]
         return name
-
-    def _callback(self, node, callbacks, action, method, args, options):
-        active = _matches(action, options)
-        # Around and after callbacks can change the response, skip the
-        # action, or perform writes. Never run them as ordinary preconditions.
-        if method in _UNTRACED_CALLBACKS:
-            if active is not False:
-                self.ctx.gap("unsupported controller callback: " + method, node)
-            return
-        skip = method == "skip_before_action"
-        names = [_name(arg) for arg in args]
-        if active is None or (active and (not names or not all(names))):
-            self.ctx.gap("conditional or dynamic callback", node)
-        for name in names:
-            if name in callbacks and (active is not False or not skip):
-                callbacks.remove(name)
-            if name and active and not skip:
-                if method == "prepend_before_action":
-                    callbacks.insert(0, name)
-                else:
-                    callbacks.append(name)

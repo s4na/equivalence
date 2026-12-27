@@ -1,5 +1,6 @@
 # Keep these suites local to one interpreter, without live applications or services.
 tests = [
+    "test_rails_action_callbacks",
     "test_rails_association_writes",
     "test_rails_builders",
     "test_rails_boundaries",
@@ -10,6 +11,10 @@ tests = [
 
 # Each entry gives the area, source module, intent, unique fragment and replacement.
 mutations = [
+    ['callback', "rails_action_callbacks", "require both skip filters to match",
+     'if skip and any(selected):', 'if skip and selected and all(selected):'],
+    ['callback', "rails_action_callbacks", "collapse the phases for a named callback",
+     'key = phase, name', 'key = "before", name'],
     ['partial', "rails_views", "pick the first of multiple response formats",
      'return len(items) == 1 and text(items[0]) == ":json"', 'return bool(items) and text(items[0]) == ":json"'],
     ['partial', "rails_trace", "expose controller locals to the action template",
