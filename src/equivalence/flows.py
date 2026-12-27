@@ -2,9 +2,9 @@
 
 from collections import Counter
 
-from . import batches, checkpoints, races, snapshots
+from . import batches, races, snapshots
 from . import contracts as acceptance
-from .contract_result import aggregate
+from .flow_contracts import assess_contract, publication
 from .flow_fields import (
     ALL_LAYERS,
     EVIDENCE,
@@ -304,82 +304,6 @@ def _variation(base, current):
     return {"paths": paths, "unknown": gaps}
 
 
-def _publication(capture, target):
-    # A missing peer or a different initial state prevents comparison,
-    # but cannot erase a verified violation in this execution.
-    unknown = {"result": "unknown"}
-    if (
-        not valid_digest(capture.get("initial"))
-        or capture.get("profile") not in ("mysql", batches.PROFILE)
-        or capture.get("projection", "sql") != "sql"
-        or capture.get("issues")
-        or capture.keys() & {"scenario", "races"}
-        or not all(
-            complete(name, capture) for name in ("jobs", "mysql", "order", "state")
-        )
-    ):
-        return unknown
-    if capture["profile"] == batches.PROFILE:
-        if capture.keys() & {
-            "request",
-            "http",
-            "projection",
-            "sources",
-            "fixtures",
-        } or not batches.consistent(capture):
-            return unknown
-    elif (
-        "batch" in capture
-        or not acceptance.valid_request(capture.get("request"))
-        or not complete("http", capture)
-    ):
-        return unknown
-    return checkpoints.assess(capture, target)
-
-
-def _contract_layers(record):
-    profile = record.get("profile")
-    if profile == snapshots.PROFILE and not snapshots.scope(record):
-        return set()
-    if (
-        not valid_digest(record.get("initial"))
-        or profile not in ("mysql", batches.PROFILE, snapshots.PROFILE)
-        or record.get("projection", "sql") != "sql"
-        or record.keys() & {"races", "scenario"}
-    ):
-        return set()
-    valid = {
-        name
-        for name in ("http", "mysql", "order", "jobs", "state")
-        if complete(name, record) and name not in record.get("issues", {})
-    }
-    if profile == batches.PROFILE:
-        if (
-            "jobs" not in valid
-            or record.keys() & {"request", "http", "projection", "sources", "fixtures"}
-            or not batches.consistent(record)
-        ):
-            return set()
-        valid.add("batch")
-    elif "batch" in record or not acceptance.valid_request(record.get("request")):
-        return set()
-    else:
-        valid.add("request")
-    if "jobs" in valid:
-        jobs = record["jobs"]
-        if any(job.get("issues") for job in jobs["events"]):
-            valid.difference_update({"jobs", "state"})
-        try:
-            net = batches._net_state([{"state": jobs["foreground"]}, *jobs["events"]])
-            if "state" in valid and observation_key(net) != observation_key(
-                record["state"]
-            ):
-                valid.difference_update({"state", "jobs"})
-        except (ValueError, TypeError):
-            valid.difference_update({"state", "jobs"})
-    return valid
-
-
 def flows(
     left,
     right,
@@ -390,10 +314,10 @@ def flows(
     publish_after_commit=None,
     contracts=None,
 ):
+    """Compare the cases and report independent contract and publication checks."""
     if contracts is not None:
         acceptance.validate(contracts)
         require(publish_after_commit is None, "select one source of publication checks")
-    """Adapters supply normalized values, producer links and any coverage issues."""
     require(
         isinstance(left, dict)
         and isinstance(right, dict)
@@ -428,18 +352,7 @@ def flows(
         a, b = left.get(case, {}), right.get(case, {})
         row = compare_case(a, b, required=needed)
         if contracts is not None:
-            readings = {
-                side: acceptance.inspect(
-                    capture,
-                    contracts.get(case),
-                    _contract_layers(capture),
-                    changes,
-                    _publication,
-                )
-                for side, capture in (("left", a), ("right", b))
-            }
-            outcome = aggregate([item["result"] for item in readings.values()])
-            row["contract"] = {"result": outcome, **readings}
+            row["contract"] = assess_contract(a, b, contracts.get(case))
         if publish_after_commit is not None:
             require(
                 isinstance(publish_after_commit, str) and publish_after_commit.strip(),
@@ -447,7 +360,7 @@ def flows(
             )
             row["publication"] = {"target": publish_after_commit}
             for side, capture in (("left", a), ("right", b)):
-                row["publication"][side] = _publication(capture, publish_after_commit)
+                row["publication"][side] = publication(capture, publish_after_commit)
         if baseline is not None and case != baseline:
             row["variation"] = {
                 "baseline": baseline,
