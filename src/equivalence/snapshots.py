@@ -4,7 +4,7 @@ import re
 from copy import deepcopy
 
 from .runtime import observation_key
-from .state import delta
+from .state import delta, fingerprint
 
 PROFILE = "http+state"
 _FIELDS = {
@@ -72,8 +72,6 @@ def covers(columns, changes):
 
 def evidence(scope, before, after):
     """Build the storage portion of a capture from two complete row projections."""
-    from .recording import fingerprint
-
     columns = _columns(scope)
     for image in (before, after):
         if not (

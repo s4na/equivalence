@@ -1,7 +1,9 @@
 """Observe persisted rows through an independent reader of a small test database."""
 
+import hashlib
 import json
 import re
+import subprocess
 from binascii import unhexlify
 
 from .runtime import observation_key
@@ -143,6 +145,28 @@ class MySQLSnapshot:
         if tuple(next(records, ())) != ("end",) or next(records, None) is not None:
             raise ValueError("incomplete snapshot or unexpected data")
         return snapshot
+
+
+def mysql_reader(command):
+    """Create an independent reader using an explicit MySQL CLI command."""
+
+    def query(sql):
+        result = subprocess.run(
+            command,
+            input=sql,
+            text=True,
+            stdout=subprocess.PIPE,
+            check=True,
+            timeout=30,
+        )
+        return [line.split("\t") for line in result.stdout.splitlines()]
+
+    return MySQLSnapshot(query)
+
+
+def fingerprint(snapshot):
+    data = json.dumps(snapshot, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
 
 
 def delta(before, after):

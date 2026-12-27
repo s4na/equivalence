@@ -9,10 +9,10 @@ from secrets import token_hex
 
 from . import races, service_state
 from .model import Unsupported, require
-from .recording import driver, fingerprint, mysql_reader
+from .recording import driver
 from .services import service_capture
 from .sql import analyze
-from .state import delta
+from .state import delta, fingerprint, mysql_reader
 
 
 def _completion(reply, identity, stops, *, services=False):

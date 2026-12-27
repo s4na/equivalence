@@ -1,6 +1,5 @@
 """Request-local MySQL evidence. No route, table or response field conventions."""
 
-import hashlib
 import json
 import os
 import shlex
@@ -24,12 +23,7 @@ from .model import require
 from .runtime import observation_key, read_json
 from .services import service_capture
 from .sql import analyze
-from .state import MySQLSnapshot, delta, source_changes
-
-
-def fingerprint(snapshot):
-    data = json.dumps(snapshot, sort_keys=True, allow_nan=False, separators=(",", ":"))
-    return hashlib.sha256(data.encode()).hexdigest()
+from .state import MySQLSnapshot, delta, fingerprint, mysql_reader, source_changes
 
 
 @dataclass
@@ -210,23 +204,6 @@ def with_sources(baseline, repeat, trials, adapter=None, *, required_paths=()):
     if gaps:
         record["issues"]["sources"] = gaps
     return record
-
-
-def mysql_reader(command):
-    """Create an independent reader using an explicit MySQL CLI command."""
-
-    def query(sql):
-        result = subprocess.run(
-            command,
-            input=sql,
-            text=True,
-            stdout=subprocess.PIPE,
-            check=True,
-            timeout=30,
-        )
-        return [line.split("\t") for line in result.stdout.splitlines()]
-
-    return MySQLSnapshot(query)
 
 
 @contextmanager

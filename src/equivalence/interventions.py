@@ -7,8 +7,8 @@ from copy import deepcopy
 from . import boundaries, contracts, flows, snapshots
 from .generate import generate
 from .model import Unsupported, require
-from .recording import fingerprint
 from .runtime import observation_key
+from .state import fingerprint
 
 
 def _field(initial, pointer):

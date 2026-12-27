@@ -1,8 +1,9 @@
 """Test the reader's wire format with an independent two-table schema."""
 
+import hashlib
 import unittest
 
-from equivalence.state import MySQLSnapshot, delta, source_changes
+from equivalence.state import MySQLSnapshot, delta, fingerprint, source_changes
 
 COLUMNS = [
     ["bays", "InnoDB", "number", "int", "1", "2", "5", "41"],
@@ -21,6 +22,13 @@ def reader(*captures):
 
 
 class TestState(unittest.TestCase):
+    def test_snapshot_fingerprint_preserves_the_capture_format(self):
+        snapshot = {"bays": {"[2]": {"zone": "A", "number": 2}}}
+        canonical = b'{"bays":{"[2]":{"number":2,"zone":"A"}}}'
+        self.assertEqual(fingerprint(snapshot), hashlib.sha256(canonical).hexdigest())
+        with self.assertRaises(ValueError):
+            fingerprint({"value": float("nan")})
+
     def test_composite_key_newlines_binary_and_null(self):
         read = reader(COLUMNS + [["rows", "2"], ROW, ["V33", "V41", "V", "N"]] + EMPTY)
         bays = read()
